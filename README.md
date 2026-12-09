@@ -28,14 +28,14 @@ and stays smooth with millions of rows or a busy terminal.
 
 <!-- Download links: scripts/tag-release.sh updates the version in these on every release. -->
 <p>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS (Apple Silicon)"></a>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-windows-x64.msi"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (x64)"></a>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-windows-arm64.msi"><img src="https://img.shields.io/badge/Windows-ARM64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (ARM64)"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS (Apple Silicon)"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-windows-x64.msi"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (x64)"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-windows-arm64.msi"><img src="https://img.shields.io/badge/Windows-ARM64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (ARM64)"></a>
 </p>
 <p>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-ubuntu-amd64.deb"><img src="https://img.shields.io/badge/Ubuntu%20%2F%20Debian-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download for Ubuntu or Debian"></a>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-fedora-x86_64.rpm"><img src="https://img.shields.io/badge/Fedora-.rpm-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Download for Fedora"></a>
-  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-arch-x86_64.pkg.tar.zst"><img src="https://img.shields.io/badge/Arch%20Linux-package-1793D1?style=for-the-badge&logo=archlinux&logoColor=white" alt="Download for Arch Linux"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-ubuntu-amd64.deb"><img src="https://img.shields.io/badge/Ubuntu%20%2F%20Debian-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download for Ubuntu or Debian"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-fedora-x86_64.rpm"><img src="https://img.shields.io/badge/Fedora-.rpm-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Download for Fedora"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.3.0/Thumbi-0.3.0-arch-x86_64.pkg.tar.zst"><img src="https://img.shields.io/badge/Arch%20Linux-package-1793D1?style=for-the-badge&logo=archlinux&logoColor=white" alt="Download for Arch Linux"></a>
 </p>
 
 Free and open source · Portable Windows `.zip`, Linux `.tar.gz` and checksums on the **[Releases page](https://github.com/flyweightsoft/thumbi/releases/latest)**
