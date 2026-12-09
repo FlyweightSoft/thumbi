@@ -1,0 +1,52 @@
+name: 📦 Installation problem
+description: Trouble downloading, installing, opening or updating Thumbi.
+labels: [installation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sorry you hit a snag! Two quick things to try first:
+        - **macOS** says Thumbi "can't be opened"? See [Opening Thumbi on macOS for the first time](https://github.com/flyweightsoft/thumbi#opening-thumbi-on-macos-for-the-first-time).
+        - **Windows** shows "Windows protected your PC"? Click **More info › Run anyway**.
+  - type: dropdown
+    id: package
+    attributes:
+      label: What did you download?
+      options:
+        - macOS .dmg
+        - Windows .msi installer
+        - Windows portable .zip
+        - Ubuntu / Debian .deb
+        - Fedora .rpm
+        - Arch Linux package
+        - Linux .tar.gz
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Thumbi version
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: "macOS 15.6 · Windows 11 24H2 (ARM64) · Fedora 44 (KDE, Wayland)"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The exact error message or a screenshot helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output (if any)
+      description: For Linux packages or source builds, the command you ran and what it printed.
+      render: text

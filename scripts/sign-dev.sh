@@ -1,0 +1,16 @@
+#!/bin/bash
+# Sign a dev build with a stable identity so the macOS Keychain's "Always
+# Allow" sticks across rebuilds. Ad-hoc signatures change every build, and
+# Keychain ACLs trust a binary's code requirement, so an unsigned dev build
+# re-prompts for the saved password on every launch.
+#
+# Identity: $THUMBI_SIGN_IDENTITY, else the first "Apple Development" identity.
+# No identity → leave the binary as is (the prompt just comes back).
+set -euo pipefail
+bin="$1"
+id="${THUMBI_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+  | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$id" ]; then
+  codesign --force --sign "$id" --identifier com.internal.thumbi "$bin" 2>/dev/null || \
+    echo "sign-dev: codesign failed, running unsigned" >&2
+fi

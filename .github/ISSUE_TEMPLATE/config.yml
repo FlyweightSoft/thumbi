@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Question or help
+    url: https://github.com/flyweightsoft/thumbi/discussions/categories/q-a
+    about: Ask how to do something, or get help from the community.
+  - name: 💡 Idea to talk through
+    url: https://github.com/flyweightsoft/thumbi/discussions/categories/ideas
+    about: Share an idea and discuss it before it becomes a feature request.
+  - name: 🔒 Security vulnerability
+    url: https://github.com/flyweightsoft/thumbi/security/advisories/new
+    about: Please report it privately, never in a public issue.
+  - name: 💖 Sponsor Thumbi
+    url: https://github.com/sponsors/flyweightsoft
+    about: Help keep Thumbi free. Sponsors' requests are looked at first.

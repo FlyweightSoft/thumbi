@@ -1,0 +1,88 @@
+name: 🐞 Bug report
+description: Something in Thumbi doesn't work the way it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this! 🙏
+        Please search [existing issues](https://github.com/flyweightsoft/thumbi/issues?q=is%3Aissue) first.
+        Trouble downloading, installing or opening Thumbi? Use the **Installation problem** form instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Where in Thumbi did it happen?
+      options:
+        - Databases (grid, SQL editor, structure)
+        - AI assistant
+        - SSH terminal
+        - SFTP file browser
+        - Port forwarding / tunnels
+        - Kubernetes
+        - S3 storage
+        - Workspaces and connections list
+        - Local services
+        - Settings, themes, shortcuts
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots or a short recording help a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to …
+        2. Open …
+        3. Click …
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Database or service (if it's about one)
+      options:
+        - Not specific
+        - PostgreSQL
+        - MySQL
+        - MariaDB
+        - MongoDB
+        - Redis
+        - Firestore
+        - SSH server
+        - Kubernetes cluster
+        - S3 or S3-compatible storage
+  - type: input
+    id: version
+    attributes:
+      label: Thumbi version
+      description: 'Thumbi ▸ About Thumbi on macOS, or "app: about thumbi" in the command palette.'
+      placeholder: "0.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [macOS (Apple Silicon), Windows x64, Windows ARM64, Linux]
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS version
+      description: For Linux, the distribution and desktop too.
+      placeholder: "macOS 15.6 · Windows 11 24H2 · Ubuntu 24.04 (GNOME, Wayland)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error messages or logs
+      description: Anything Thumbi showed, or printed when started from a terminal. Remove passwords, hostnames and other private details first.
+      render: text

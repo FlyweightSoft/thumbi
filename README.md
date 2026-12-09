@@ -1,0 +1,449 @@
+<div align="center">
+
+<img src="assets/icon/thumbi-1024.png" width="128" alt="Thumbi icon">
+
+# Thumbi
+
+### One app for everything a developer connects to.
+
+**Databases. SSH servers. Kubernetes. S3. Your whole project, in one fast native window.**
+
+Stop juggling a database client, a terminal app, an SFTP tool, a Kubernetes dashboard and an
+S3 browser. Thumbi does all of it, beautifully, in one place, so you spend your day building
+instead of switching windows.
+
+Thumbi (தும்பி, Tamil for *dragonfly*) is light, quick and keyboard-driven, and it runs on
+macOS, Windows and Linux. It's written in Rust and drawn on the GPU, so it opens in an instant
+and stays smooth with millions of rows or a busy terminal.
+
+[![Website](https://img.shields.io/badge/website-thumbi.flyweightsoft.com-2DD4BF?logo=googlechrome&logoColor=white)](https://thumbi.flyweightsoft.com)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-FlyweightSoft-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/flyweightsoft)
+[![Docs: Wiki](https://img.shields.io/badge/docs-wiki-0FA3A3?logo=readthedocs&logoColor=white)](https://github.com/flyweightsoft/thumbi/wiki)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-black)
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-FCC624)
+
+<h3>⬇️ Download Thumbi</h3>
+
+<!-- Download links: scripts/tag-release.sh updates the version in these on every release. -->
+<p>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-macos-arm64.dmg"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS (Apple Silicon)"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-windows-x64.msi"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (x64)"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-windows-arm64.msi"><img src="https://img.shields.io/badge/Windows-ARM64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows (ARM64)"></a>
+</p>
+<p>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-ubuntu-amd64.deb"><img src="https://img.shields.io/badge/Ubuntu%20%2F%20Debian-.deb-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Download for Ubuntu or Debian"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-fedora-x86_64.rpm"><img src="https://img.shields.io/badge/Fedora-.rpm-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Download for Fedora"></a>
+  <a href="https://github.com/flyweightsoft/thumbi/releases/download/v0.2.1/Thumbi-0.2.1-arch-x86_64.pkg.tar.zst"><img src="https://img.shields.io/badge/Arch%20Linux-package-1793D1?style=for-the-badge&logo=archlinux&logoColor=white" alt="Download for Arch Linux"></a>
+</p>
+
+Free and open source · Portable Windows `.zip`, Linux `.tar.gz` and checksums on the **[Releases page](https://github.com/flyweightsoft/thumbi/releases/latest)**
+
+🌐 **[thumbi.flyweightsoft.com](https://thumbi.flyweightsoft.com)** · 📖 New to Thumbi? Start with the **[guides in the wiki](https://github.com/flyweightsoft/thumbi/wiki)** · ⚖️ [How Thumbi compares](https://thumbi.flyweightsoft.com/alternatives/)
+
+<details>
+<summary><b>🍎 On a Mac? The first launch needs one extra click.</b> Here's why, and how.</summary>
+<br>
+
+**Why:** macOS only skips its security warning for apps signed with a paid Apple Developer
+membership. Thumbi is free and independent, and isn't signed by Apple yet. Nothing is wrong with
+your download: every line of code is open right here, and every release is built in public by
+GitHub Actions.
+
+**How** (only once):
+
+1. Drag **Thumbi** into **Applications** and try to open it.
+2. Open **System Settings › Privacy & Security**, scroll down, click **Open Anyway**, then **Open**.
+
+Or run this in Terminal: `xattr -dr com.apple.quarantine /Applications/Thumbi.app`
+
+💖 [Sponsorships](https://github.com/sponsors/flyweightsoft) will pay for Apple signing, so this step disappears.
+
+</details>
+
+<img src="docs/screenshots/sql.png" alt="Thumbi: SQL editor with query results" width="100%">
+
+<br>
+
+<a href="https://github.com/sponsors/flyweightsoft"><img src="docs/sponsor-banner.svg" width="100%" alt="Love Thumbi? Help keep it free. Sponsor on GitHub"></a>
+
+<h3>💖 Sponsored by</h3>
+
+<!--
+  Adding a sponsor:
+  - Company partner / Company: save their logo as docs/sponsors/<name>.svg (or .png), then
+    replace one placeholder with:
+      <a href="https://their-site.example"><img src="docs/sponsors/<name>.svg" width="360" alt="<Name>"></a>
+    (width 360 for partners, 240 for companies). Keep one placeholder at the end of each row.
+  - Supporter / Power user: add their GitHub name as a link, e.g. [@name](https://github.com/name).
+-->
+
+<h4 align="center">🌟 Company partners</h4>
+
+<p align="center">
+  <a href="https://github.com/sponsors/flyweightsoft"><img src="docs/sponsors/partner-placeholder.svg" width="360" alt="Your logo here: become a Thumbi Company partner"></a>
+</p>
+
+<h4 align="center">🏢 Companies</h4>
+
+<p align="center">
+  <a href="https://github.com/sponsors/flyweightsoft"><img src="docs/sponsors/company-placeholder.svg" width="240" alt="Your logo here: sponsor Thumbi as a company"></a>
+  <a href="https://github.com/sponsors/flyweightsoft"><img src="docs/sponsors/company-placeholder.svg" width="240" alt="Your logo here: sponsor Thumbi as a company"></a>
+</p>
+
+<h4 align="center">🪰 Supporters</h4>
+
+<p align="center">
+  <i>Your name here.</i> <a href="https://github.com/sponsors/flyweightsoft">Become a supporter →</a>
+</p>
+
+</div>
+
+## Why Thumbi
+
+> **No more separate apps.** One download replaces the tools you keep open all day.
+
+| Instead of… | Thumbi gives you |
+|---|---|
+| A database client | PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore |
+| A terminal and SSH app | SSH terminals with tabs and split panes |
+| An SFTP / file transfer app | A file browser with uploads, downloads and progress |
+| A tunnel manager | Saved port forwards, started with one click |
+| A Kubernetes dashboard | Namespaces, pods, logs, scaling and apply |
+| An S3 browser | Buckets, folders, uploads and share links |
+| Docker, just to run a local database | One-click local PostgreSQL, MySQL, MongoDB, Redis and Mailpit |
+
+And it's built the way developers like their tools:
+
+- **Everything in one connection list.** Databases, servers, clusters and buckets sit side by side, ready in one click.
+- **Projects stay together.** A workspace holds a project's connections, code folders, environment profiles and scripts, so switching clients is one click.
+- **Native and light.** No Electron and no web view. Everything is drawn on the GPU, so a table with millions of rows or a busy terminal stays smooth.
+- **Keyboard first.** Every action is in the command palette (<kbd>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd>), and the common ones have shortcuts.
+- **AI that never takes the wheel.** The assistant reads your schema and writes a query into a new tab. You review it and run it.
+- **Private by default.** No account and no telemetry. Passwords live in your system's keychain.
+
+## What's inside
+
+<p align="center"><img src="docs/screenshots/new-connection.png" alt="New connection: databases, SSH, Kubernetes and S3" width="600"></p>
+
+## Start where you left off
+
+<img src="docs/screenshots/welcome.png" alt="Welcome screen with workspaces" width="100%">
+
+The start screen lists your workspaces and groups. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
+
+<img src="docs/screenshots/connections.png" alt="Saved connections across PostgreSQL, MySQL, Redis and MongoDB" width="100%">
+
+## Databases
+
+### A data grid you can edit
+
+<img src="docs/screenshots/grid.png" alt="Data grid" width="100%">
+
+- Double-click a cell to edit it with a typed editor (dates, enums, numbers, JSON). Edits and deletes are highlighted and saved together in **one transaction** with <kbd>⌘</kbd><kbd>S</kbd>, with full undo and redo.
+- Filter by any column, or write a raw SQL condition, and export what's shown.
+- Right-click a row to copy it as TSV, CSV, JSON, `INSERT`, `UPDATE` or Markdown.
+- Tables that share a name prefix (`ai_messages`, `ai_settings`) sit together in one sidebar folder. Drag folders into the order you like.
+
+### Structure and indexes
+
+<img src="docs/screenshots/structure.png" alt="Structure editor" width="100%">
+
+Change columns, types, defaults, nullability, comments and indexes in place. Thumbi writes each engine's own DDL and tells you before you save if an engine can't make a change in place. New tables and views can be designed from the sidebar's `+` menu.
+
+### SQL editor
+
+- Completions and diagnostics come from bundled language servers: [postgres-language-server](https://github.com/supabase-community/postgres-language-server) for PostgreSQL and [sqls](https://github.com/sqls-server/sqls) for MySQL and MariaDB. MongoDB and Redis complete from the live catalog.
+- **Run Current** (<kbd>⌘</kbd><kbd>↵</kbd>) runs the statement under the cursor; **Run All** (<kbd>⌘</kbd><kbd>⇧</kbd><kbd>↵</kbd>) gives each `SELECT` its own result tab.
+- When a query fails, **Ask AI to Fix** hands the error and the query to the assistant.
+
+### An AI assistant that shows its work
+
+Open the AI panel with <kbd>⌘</kbd><kbd>L</kbd> and ask in plain language. The agent looks at the tables it needs, writes a query into a new tab and explains its assumptions. Thumbi never lets it run SQL.
+
+Agents connect over the [Agent Client Protocol](https://agentclientprotocol.com), so you can use Claude, Codex, Gemini CLI or your own, and they reach your open connection through Thumbi's built-in MCP server. The agent runs on your machine under its CLI's own account; Thumbi sends nothing anywhere itself.
+
+### More database tools
+
+- **Backup and restore** for PostgreSQL and MySQL, and user management for MySQL.
+- **Export** tables and results as CSV, JSON or SQL, and **import** from CSV.
+- **Process list** with cancel and kill for every engine.
+- **Audit columns last:** one click writes the script that moves `created_at`, `updated_by` and friends back to the end of a table.
+
+## SSH servers
+
+<img src="docs/screenshots/ssh-terminal.png" alt="SSH terminal with split panes: shell on the left, htop on the right" width="100%">
+
+Connect to a server once and everything runs on that one signed-in session:
+
+- **Terminals** in tabs and split panes, with a real terminal emulator (colors, mouse, full-screen programs).
+- **Files**: browse, upload and download over SFTP with progress. Servers without SFTP are browsed over `scp`.
+- **Tunnels**: saved port forwards that lead from your machine to anything the server can reach.
+- **Snippets**: commands you keep by name and type into a terminal with one click.
+- **Projects**: note which client's project lives where on a shared machine (folder, address, ports).
+
+Hosts import from `~/.ssh/config`, and host keys are checked against `~/.ssh/known_hosts`.
+
+## Kubernetes
+
+<img src="docs/screenshots/kubernetes.png" alt="Kubernetes cluster: pods, deployments and services in a namespace" width="100%">
+
+Open a kubeconfig, pick a context and namespace, and run `get`, `describe`, `logs`, `scale`, `rollout restart`, `delete` and `apply`. Anything that changes the cluster asks first, and a production cluster makes you type its name. Thumbi can also open the **Kubernetes Dashboard** through a local proxy and sign you in.
+
+## S3 storage
+
+Amazon S3 and compatible stores such as MinIO: buckets, folders, upload, download, delete and time-limited share links. The secret key stays in the keychain.
+
+## Workspaces
+
+A workspace is a project: the connections that belong to it, its code folders (opened in VSCodium or Visual Studio Code), and its environments. One connection can be in several workspaces, and workspaces can be grouped by client.
+
+**Profiles** (dev, staging, prod…) keep a project's variables in the keychain and give each ticked CLI (`aws`, `gcloud`, `kubectl`, `helm`, `docker`, `firebase`…) its own private config folder, so a login in one project is never seen by another. **Open Terminal** starts your shell in the project with all of it set, and `WORKSPACE_NAME` / `WORKSPACE_ENV` are there for your prompt.
+
+**Scripts** come from a `workspace.scripts.json` file at the root of a linked code folder:
+
+```json
+{
+  "scripts": [
+    { "name": "Setup Project", "run": "./scripts/setup.sh", "undo": "./scripts/teardown.sh" },
+    { "name": "Seed Data", "run": "npm run seed", "confirm": true }
+  ]
+}
+```
+
+Each one runs in a terminal tab with the profile you pick. A script with `undo` gets an **Undo** button once it has run.
+
+## Local services
+
+**Local Services** installs and runs database servers and Mailpit on your Mac, without Homebrew or Docker: PostgreSQL 16–18, MySQL 8.4 and 9.7, MongoDB 7.0 and 8.0, Redis 7.4 and 8.2, and Mailpit to catch the mail your project sends. Each download is checked against its SHA-256, and servers listen on `127.0.0.1` only.
+
+## Across the app
+
+### Everything is one keystroke away
+
+<img src="docs/screenshots/palette.png" alt="Command palette" width="100%">
+
+The command palette lists every action with its shortcut and switches connections, databases, schemas and themes. The console shows every statement Thumbi sends, and history keeps every query you've run.
+
+### Make it yours
+
+<img src="docs/screenshots/theme-dark.png" alt="Thumbi in the Tokyo Night theme" width="49%"> <img src="docs/screenshots/settings.png" alt="Settings" width="49%">
+
+More than 30 light and dark themes, an accent color, your own UI and table fonts, editor and grid settings, and **Safe Mode** confirmations before destructive statements.
+
+A theme is a JSON file in the themes folder (**Settings › Appearance › Open Themes Folder**). Only `background` and `foreground` are required; every other color is worked out from those two. Saving the file re-themes the app while you watch, and **Duplicate Current Theme** writes out the one on screen as a starting point.
+
+```json
+{
+  "name": "Harbor",
+  "mode": "dark",
+  "background": "#101418",
+  "foreground": "#d8dee9",
+  "accent": "#4fb3d9"
+}
+```
+
+## Keyboard shortcuts
+
+On Windows and Linux, use <kbd>Ctrl</kbd> wherever the table shows <kbd>⌘</kbd>. The full list is in the [wiki](https://github.com/flyweightsoft/thumbi/wiki/Keyboard-shortcuts).
+
+| Action | Shortcut |
+| --- | --- |
+| Command palette | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd> |
+| Quick open table | <kbd>⌘</kbd><kbd>P</kbd> |
+| New connection / Open connection | <kbd>⌘</kbd><kbd>N</kbd> / <kbd>⌘</kbd><kbd>⇧</kbd><kbd>O</kbd> |
+| New SQL tab | <kbd>⌘</kbd><kbd>T</kbd> |
+| Run current / Run all | <kbd>⌘</kbd><kbd>↵</kbd> / <kbd>⌘</kbd><kbd>⇧</kbd><kbd>↵</kbd> |
+| Save pending changes | <kbd>⌘</kbd><kbd>S</kbd> |
+| Undo / Redo | <kbd>⌘</kbd><kbd>Z</kbd> / <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Z</kbd> |
+| AI panel | <kbd>⌘</kbd><kbd>L</kbd> |
+| Settings | <kbd>⌘</kbd><kbd>,</kbd> |
+
+## Getting started
+
+Thumbi runs on macOS 14 (Sonoma) or later on Apple Silicon, Windows 10 or 11 (x64 or ARM64), and x86_64 Linux on a Wayland desktop (Xwayland works as a fallback).
+
+> 📖 **The [Thumbi wiki](https://github.com/flyweightsoft/thumbi/wiki) has step-by-step guides:** [Installation](https://github.com/flyweightsoft/thumbi/wiki/Installation),
+> [First steps](https://github.com/flyweightsoft/thumbi/wiki/First-steps), [Databases](https://github.com/flyweightsoft/thumbi/wiki/Databases), [SSH](https://github.com/flyweightsoft/thumbi/wiki/SSH-SFTP-and-tunnels),
+> [Kubernetes](https://github.com/flyweightsoft/thumbi/wiki/Kubernetes), [S3](https://github.com/flyweightsoft/thumbi/wiki/S3-storage), [Workspaces](https://github.com/flyweightsoft/thumbi/wiki/Workspaces),
+> [Keyboard shortcuts](https://github.com/flyweightsoft/thumbi/wiki/Keyboard-shortcuts) and [Troubleshooting](https://github.com/flyweightsoft/thumbi/wiki/Troubleshooting).
+
+### Download
+
+Grab the latest version from the **[Releases page](https://github.com/flyweightsoft/thumbi/releases/latest)**:
+
+| Your system | Download |
+|---|---|
+| **macOS** (Apple Silicon) | `Thumbi-<version>-macos-arm64.dmg` |
+| **Windows** (x64 or ARM64) | `Thumbi-<version>-windows-x64.msi` installer, or the portable `.zip` (use `arm64` on ARM PCs) |
+| **Ubuntu / Debian** | `Thumbi-<version>-ubuntu-amd64.deb` |
+| **Fedora** | `Thumbi-<version>-fedora-x86_64.rpm` |
+| **Arch Linux** | `Thumbi-<version>-arch-x86_64.pkg.tar.zst` |
+| **Any other Linux** | `Thumbi-<version>-linux-x86_64.tar.gz` |
+
+**macOS:** open the DMG and drag Thumbi into Applications. The first launch needs one extra
+click, explained [just below](#opening-thumbi-on-macos-for-the-first-time).
+
+**Windows:** run the `.msi`. If SmartScreen says *"Windows protected your PC"*, click
+**More info › Run anyway**. Thumbi isn't code-signed yet, for the same reason as on macOS.
+
+**Linux:** install the package for your distribution:
+
+```sh
+sudo apt install ./Thumbi-*-ubuntu-amd64.deb              # Ubuntu, Debian
+sudo dnf install ./Thumbi-*-fedora-x86_64.rpm             # Fedora
+sudo pacman -U ./Thumbi-*-arch-x86_64.pkg.tar.zst         # Arch
+```
+
+Every release is built in the open by [GitHub Actions](.github/workflows/release.yml) straight
+from the tagged source. To check that a file is genuine, compare it with `SHA256SUMS.txt` on the
+release page, or verify its build attestation with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify Thumbi-<version>-macos-arm64.dmg --repo flyweightsoft/thumbi
+```
+
+### Opening Thumbi on macOS for the first time
+
+When you open a downloaded copy of Thumbi for the first time, macOS may say
+that Thumbi *"can't be opened because Apple cannot check it for malicious software."* Don't worry,
+nothing is wrong with your download.
+
+**Why this happens:** Apple only skips that warning for apps signed with a paid Apple Developer
+membership. Thumbi is a free, independent project and isn't signed by Apple yet. All of its code
+is open right here for anyone to read, and you can always build it yourself instead.
+
+**To open it (you only need to do this once):**
+
+1. Move **Thumbi** to your **Applications** folder and try to open it once.
+2. Open **System Settings › Privacy & Security**, scroll down, and click **Open Anyway** next to the message about Thumbi.
+3. Confirm with **Open**. From then on, Thumbi opens like any other app.
+
+If you prefer the Terminal, this does the same thing:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Thumbi.app
+```
+
+> 💡 **Help make this step disappear.** [Sponsorships](https://github.com/sponsors/flyweightsoft)
+> will pay for an Apple Developer membership, so future versions open with no warning at all.
+
+### Build from source
+
+Prefer to build it yourself? `rust-toolchain.toml` pins the Rust version and
+[rustup](https://rustup.rs) installs it on the first build.
+
+#### macOS
+
+You need the Xcode Command Line Tools.
+
+```sh
+git clone https://github.com/flyweightsoft/thumbi.git && cd thumbi
+cargo run --release
+```
+
+For a standalone `Thumbi.app` with the SQL language servers and PostgreSQL client tools bundled:
+
+```sh
+scripts/bundle.sh            # → target/release/bundle/Thumbi.app
+```
+
+#### Windows
+
+Install the Visual Studio Build Tools with the **Desktop development with C++** workload, [LLVM](https://github.com/llvm/llvm-project/releases) (for `clang`), CMake, Git and Rust. Then:
+
+```sh
+git clone https://github.com/flyweightsoft/thumbi.git && cd thumbi
+cargo build --release          # → target\release\thumbi.exe
+```
+
+Backup and restore use the PostgreSQL client tools from `C:\Program Files\PostgreSQL\<version>\bin`, `PATH` or `THUMBI_PG_BIN`. To use the SQL language servers, point `THUMBI_PGLS` and `THUMBI_SQLS` at `postgres-language-server.exe` and `sqls.exe`.
+
+#### Linux
+
+You need a C/C++ compiler, CMake, Go (for the SQL language server), `pkg-config`, and GPUI's Wayland, font and Vulkan libraries.
+
+```sh
+# Arch
+sudo pacman -S --needed base-devel clang cmake go git curl pkgconf wayland libxkbcommon-x11 fontconfig vulkan-icd-loader dbus gnome-keyring postgresql-libs
+# Ubuntu 24.04
+sudo apt install clang cmake golang-go git curl pkg-config libasound2-dev libdbus-1-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan-dev
+# Fedora
+sudo dnf install clang cmake golang git curl pkgconf-pkg-config alsa-lib-devel dbus-devel fontconfig-devel wayland-devel libxcb-devel libxkbcommon-x11-devel vulkan-loader-devel
+
+git clone https://github.com/flyweightsoft/thumbi.git && cd thumbi
+cargo run --release
+```
+
+`scripts/install-linux.sh` installs the binary, the SQL language servers and a desktop launcher under `~/.local`. Saved passwords go to your desktop's Secret Service (GNOME Keyring or a compatible KWallet). Pick the GPU under **Settings › General › Graphics Device**.
+
+### Try it with sample data
+
+The repo includes a Docker Compose file that starts PostgreSQL 17 with a seeded demo database: three schemas, views, functions and a 500,000-row `events` table.
+
+```sh
+docker compose up -d       # PostgreSQL on localhost:55432
+```
+
+In Thumbi, choose **Import from Docker Compose…** on the start screen and pick this repo's `docker-compose.yml`.
+
+### Run the tests
+
+```sh
+cargo test
+```
+
+Some integration tests need the Docker database above; the ones for other engines skip when their containers aren't running.
+
+## Where your data lives
+
+| What | Where |
+| --- | --- |
+| Connections, groups, workspaces, settings, history | macOS `~/Library/Application Support/thumbi/` · Windows `%APPDATA%\thumbi\` · Linux `~/.local/share/thumbi/` |
+| Passwords and SSH passphrases | macOS Keychain, Windows Credential Manager or Linux Secret Service |
+
+Set `THUMBI_DATA_DIR` to use another folder, for example a clean test profile.
+
+## 💖 Sponsor Thumbi
+
+Thumbi is made by one independent developer, and it's free for everyone. No ads, no account,
+no telemetry, and no paid tier hiding the good parts. Sponsorship is what keeps it that way.
+
+<div align="center">
+
+<a href="https://github.com/sponsors/flyweightsoft"><img src="docs/sponsor-banner.svg" width="100%" alt="Love Thumbi? Help keep it free. Sponsor on GitHub"></a>
+
+</div>
+
+### For companies
+
+If your team uses Thumbi every day, sponsoring is one of the best-value tools in your budget:
+
+- **It pays for itself.** One app instead of five means fewer licences to buy and less context switching for every engineer.
+- **You keep a tool your team relies on alive.** Sponsorship funds new features, fixes and support for the databases and platforms you use.
+- **You help shape what comes next.** Sponsors' requests and bug reports get looked at first.
+- **Your support is seen.** Company sponsors are thanked right here, with your logo, in front of every developer who visits.
+
+### For individuals
+
+Every sponsorship counts, from the price of a coffee a month to a one-time thank-you. It tells me
+Thumbi is worth the late nights, and it goes straight back into making it better.
+
+### Our sponsors
+
+Sponsors are thanked with their logo **[at the top of this page](#thumbi)**, the first thing every visitor sees.
+Every spot is open: yours could be the first. 🙏
+
+### Other ways to help
+
+Not able to sponsor right now? That's completely fine. Star the repo, tell a friend, report a
+bug or share an idea. See [CONTRIBUTING.md](CONTRIBUTING.md). It all helps.
+
+## Built with
+
+[GPUI](https://github.com/zed-industries/zed) and [gpui-component](https://github.com/longbridge/gpui-component) for the UI, [sqlx](https://github.com/launchbadge/sqlx) and a native driver per engine, [russh](https://github.com/warp-tech/russh) for SSH and SFTP, [alacritty_terminal](https://github.com/alacritty/alacritty) for the terminal, [kube-rs](https://github.com/kube-rs/kube) for Kubernetes, [rust-s3](https://github.com/durch/rust-s3) for S3, and [tree-sitter](https://tree-sitter.github.io) for highlighting. Small patches to `gpui-component` and `gpui-base` live in `vendor/` under their Apache-2.0 licenses.
+
+## License
+
+[MIT](LICENSE). See also [NOTICE](NOTICE).

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Thumbi
+Comment=Databases, SSH servers, Kubernetes and S3 in one native app
+Exec=thumbi
+Icon=thumbi
+StartupWMClass=thumbi
+Categories=Development;Database;
+Terminal=false

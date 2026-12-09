@@ -1,0 +1,422 @@
+name: release
+
+# Builds Thumbi for every platform and publishes the downloads.
+#
+#   - Push a tag `v<version>` (scripts/tag-release.sh): every platform is built,
+#     and when all of them succeed a GitHub release is published with the
+#     installers, SHA256SUMS.txt and build-provenance attestations.
+#   - Run it by hand (Actions ▸ release ▸ Run workflow): the same builds as a
+#     dry run. The packages are kept as workflow artifacts; nothing is published.
+#
+# Downloads:
+#   macOS    Thumbi-<v>-macos-arm64.dmg            (Apple Silicon)
+#   Windows  Thumbi-<v>-windows-<x64|arm64>.msi    (installer)
+#            Thumbi-<v>-windows-<x64|arm64>.zip    (portable)
+#   Linux    Thumbi-<v>-ubuntu-amd64.deb           (Ubuntu, Debian)
+#            Thumbi-<v>-fedora-x86_64.rpm          (Fedora)
+#            Thumbi-<v>-arch-x86_64.pkg.tar.zst    (Arch)
+#            Thumbi-<v>-linux-x86_64.tar.gz        (any distribution)
+#
+# macOS signing is optional. With the secrets MACOS_CERTIFICATE_P12,
+# MACOS_CERTIFICATE_PASSWORD, NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER_ID
+# set, the app and DMG are signed with the Developer ID and notarized; without
+# them the app is ad-hoc signed and opens after Privacy & Security ▸ Open Anyway.
+'on':
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# One release at a time, never cancelled half-way through.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# The build number shown beside the version (About, and the Mac app's build
+# version): this workflow's run count, one higher on every run.
+env:
+  THUMBI_BUILD: ${{ github.run_number }}
+
+jobs:
+  # The tag matches Cargo.toml, and the release isn't already out (GitHub can
+  # deliver one tag push twice; the second run stops here).
+  check:
+    name: Check version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      published: ${{ steps.check.outputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME but Cargo.toml says $version"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is already published"
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  macos:
+    name: macOS (Apple Silicon)
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+    # scripts/setup-release.sh stores the signing secrets in the "release"
+    # environment, which tag builds use; a dry run builds unsigned.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    env:
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      # scripts/setup-updates.sh stores the update signing key.
+      UPDATES: ${{ secrets.SPARKLE_ED_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No build cache: a release builds from a clean tree.
+      - name: Toolchain and bundled tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          brew install --quiet libpq go
+
+      - name: Signing keychain
+        if: env.SIGNED == 'true'
+        run: .github/scripts/keychain.sh
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+
+      - name: Build, sign and notarize
+        if: env.SIGNED == 'true'
+        run: scripts/release.sh
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+
+      - name: Build (ad-hoc signed)
+        if: env.SIGNED != 'true'
+        run: scripts/dmg.sh
+
+      # The in-app update: the DMG signed with the update key, and the feed
+      # (appcast.xml) that points copies of Thumbi at it.
+      - name: Update feed
+        if: github.ref_type == 'tag' && env.UPDATES == 'true'
+        run: .github/scripts/appcast.sh
+        env:
+          SPARKLE_ED_KEY: ${{ secrets.SPARKLE_ED_KEY }}
+          VERSION: ${{ needs.check.outputs.version }}
+
+      - name: Remove the signing keychain
+        if: always() && env.SIGNED == 'true'
+        run: |
+          [ -n "${RELEASE_KEYCHAIN:-}" ] && security delete-keychain "$RELEASE_KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP"/notary.p8
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-arm64
+          path: |
+            target/release/bundle/Thumbi-*-macos-arm64.dmg
+            target/release/bundle/appcast.xml
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ring needs clang; the arm64 image doesn't ship LLVM.
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) { choco install llvm -y --no-progress }
+          rustup show active-toolchain
+          if ($LASTEXITCODE -ne 0) { rustup toolchain install }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          cargo build --release --locked
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          $stage = "Thumbi-$env:VERSION-windows-$env:ARCH"
+          New-Item -ItemType Directory -Force -Path $stage, target\release\bundle | Out-Null
+          Copy-Item target\release\thumbi.exe "$stage\Thumbi.exe"
+          Copy-Item LICENSE "$stage\LICENSE.txt"
+          Copy-Item NOTICE "$stage\NOTICE.txt"
+          Compress-Archive -Path "$stage\*" -DestinationPath "target\release\bundle\$stage.zip" -Force
+
+      # WiX v5 (v6 and later need a maintenance-fee EULA accepted).
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: MSI installer
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          wix build packaging\windows\thumbi.wxs -arch $env:ARCH `
+            -d Version=$env:VERSION `
+            -d ExePath="$PWD\target\release\thumbi.exe" `
+            -d LicensePath="$PWD\LICENSE" `
+            -d NoticePath="$PWD\NOTICE" `
+            -d IconPath="$PWD\assets\windows\thumbi.ico" `
+            -o "target\release\bundle\Thumbi-$env:VERSION-windows-$env:ARCH.msi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: |
+            target/release/bundle/Thumbi-*-windows-*.msi
+            target/release/bundle/Thumbi-*-windows-*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  linux:
+    name: Linux (deb, tar.gz)
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and package
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake golang-go pkg-config libasound2-dev libdbus-1-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan-dev
+          rustup show active-toolchain || rustup toolchain install
+          scripts/install-linux.sh
+          install -Dm644 LICENSE "$HOME/.local/share/doc/thumbi/LICENSE"
+          install -Dm644 NOTICE "$HOME/.local/share/doc/thumbi/NOTICE"
+          mkdir -p target/release/bundle
+          tar -C "$HOME/.local" -czf "target/release/bundle/Thumbi-${VERSION}-linux-x86_64.tar.gz" \
+            bin/thumbi bin/postgres-language-server bin/sqls \
+            share/applications/thumbi.desktop share/icons/hicolor/1024x1024/apps/thumbi.png \
+            share/icons/hicolor/scalable/apps/thumbi.svg \
+            share/doc/thumbi/LICENSE share/doc/thumbi/NOTICE
+          scripts/package-linux.sh deb
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-build
+          path: |
+            target/release/bundle/Thumbi-*-linux-x86_64.tar.gz
+            target/release/bundle/Thumbi-*-ubuntu-amd64.deb
+          if-no-files-found: error
+          compression-level: 0
+
+  fedora:
+    name: Linux (Fedora rpm)
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: fedora:44@sha256:be9d65e2344d805cc11114319c685ecaa96b6d9b4350a0a6460cdb931babbd19
+    timeout-minutes: 15
+    steps:
+      - run: dnf install -y git tar gzip rpm-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-build
+          path: target/release/bundle
+      - run: scripts/package-linux.sh rpm
+      - run: dnf install -y target/release/bundle/Thumbi-*-fedora-x86_64.rpm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fedora-rpm
+          path: target/release/bundle/Thumbi-*-fedora-x86_64.rpm
+          if-no-files-found: error
+
+  arch:
+    name: Linux (Arch package)
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel@sha256:8edb44f40a0cb5d3e44ef474f02780098ce0084e591c8641bdc01f02f185cc40
+    timeout-minutes: 20
+    steps:
+      - run: pacman -Syu --noconfirm git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-build
+          path: target/release/bundle
+      - name: Build and install package
+        run: |
+          useradd -m builder
+          chown -R builder:builder target/release/bundle
+          runuser -u builder -- scripts/package-linux.sh arch
+          pacman -U --noconfirm target/release/bundle/Thumbi-*-arch-x86_64.pkg.tar.zst
+          ldd /usr/bin/thumbi > /tmp/thumbi-ldd.txt
+          ! grep 'not found' /tmp/thumbi-ldd.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arch-pkg
+          path: target/release/bundle/Thumbi-*-arch-x86_64.pkg.tar.zst
+          if-no-files-found: error
+
+  # The Windows and Linux in-app updates: each download signed with the
+  # update key and listed in updates.json (Sparkle's signing tool runs on
+  # macOS).
+  update-feed:
+    name: Update feed (Windows, Linux)
+    needs: [check, windows, linux]
+    if: github.ref_type == 'tag' && needs.check.outputs.published != 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    environment: release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: windows-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-build
+          path: dist
+
+      - name: Sign and list
+        run: .github/scripts/update-feed.sh
+        env:
+          SPARKLE_ED_KEY: ${{ secrets.SPARKLE_ED_KEY }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: update-feed
+          path: dist/updates.json
+          if-no-files-found: ignore
+
+  # Only when every platform built: a release never goes out half-finished.
+  publish:
+    name: Publish the release
+    needs: [check, macos, windows, update-feed, linux, fedora, arch]
+    if: github.ref_type == 'tag' && needs.check.outputs.published != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the build attestations
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum Thumbi-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # Lets anyone check a download was built here, from this tag:
+      #   gh attestation verify <file> --repo flyweightsoft/thumbi
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'dist/Thumbi-*'
+
+      # Hand-written notes (docs/release-notes/<version>.md) when present,
+      # otherwise GitHub's generated changelog. A downloads table goes first.
+      - name: Release notes
+        run: |
+          {
+            echo "## Download"
+            echo
+            echo "| Platform | File |"
+            echo "|---|---|"
+            echo "| macOS (Apple Silicon) | [Thumbi-$VERSION-macos-arm64.dmg](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-macos-arm64.dmg) |"
+            echo "| Windows (x64) | [Installer (.msi)](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-windows-x64.msi) · [Portable (.zip)](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-windows-x64.zip) |"
+            echo "| Windows (ARM64) | [Installer (.msi)](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-windows-arm64.msi) · [Portable (.zip)](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-windows-arm64.zip) |"
+            echo "| Ubuntu / Debian | [Thumbi-$VERSION-ubuntu-amd64.deb](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-ubuntu-amd64.deb) |"
+            echo "| Fedora | [Thumbi-$VERSION-fedora-x86_64.rpm](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-fedora-x86_64.rpm) |"
+            echo "| Arch Linux | [Thumbi-$VERSION-arch-x86_64.pkg.tar.zst](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-arch-x86_64.pkg.tar.zst) |"
+            echo "| Other Linux | [Thumbi-$VERSION-linux-x86_64.tar.gz](https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Thumbi-$VERSION-linux-x86_64.tar.gz) |"
+            echo
+            echo "On a Mac, the first launch may need **System Settings › Privacy & Security › Open Anyway**: see [Opening Thumbi on macOS](https://github.com/$GITHUB_REPOSITORY#opening-thumbi-on-macos-for-the-first-time)."
+            echo
+            echo "🌐 Website and guides: [thumbi.flyweightsoft.com](https://thumbi.flyweightsoft.com) · [Wiki](https://github.com/$GITHUB_REPOSITORY/wiki)"
+            echo
+            echo "💖 Thumbi is free and open source. If it helps you, please consider [sponsoring](https://github.com/sponsors/flyweightsoft)."
+            echo
+            notes="docs/release-notes/$VERSION.md"
+            if [ -f "$notes" ]; then
+              cat "$notes"
+            else
+              gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+                -f tag_name="$GITHUB_REF_NAME" --jq .body
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Publish
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "Thumbi $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

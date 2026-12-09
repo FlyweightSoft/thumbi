@@ -1,0 +1,93 @@
+[package]
+name = "thumbi"
+version = "0.2.1"
+edition = "2024"
+license = "MIT"
+description = "Databases, SSH servers, Kubernetes and S3 in one native app"
+repository = "https://github.com/flyweightsoft/thumbi"
+
+[dependencies]
+gpui-kit = { version = "0.6", features = ["tree-sitter-sql"] }
+anyhow = "1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sqlx = { version = "0.8", features = ["postgres", "mysql", "runtime-tokio-rustls", "chrono", "uuid", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "sync", "fs", "net"] }
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+lsp-types = { version = "0.97", features = ["proposed"] }
+russh = "0.63"
+# Agent registry checksums (acp_registry), backup compression (backup).
+md5 = "0.8"
+ring = "0.17"
+sha2 = { version = "0.10", features = ["oid"] }
+flate2 = "1"
+hex = "0.4"
+# Clients for the non-SQL engines.
+redis = { version = "0.32", features = ["tokio-comp", "aio", "connection-manager"] }
+mongodb = "3.9.1"
+# Cloud Firestore speaks REST (drivers::firestore); service-account sign-in
+# is signed with rsa + sha2 below.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# Random bytes for the MCP bridge token (mcp_bridge).
+rsa = { version = "0.9", features = ["getrandom"] }
+# Docker Compose import (compose).
+serde_norway = "0.9"
+alacritty_terminal = "0.26"
+russh-sftp = "4"
+kube = { version = "0.95", default-features = false, features = ["client", "rustls-tls", "config", "ws"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false }
+rust-s3 = { version = "0.37", default-features = false, features = ["tokio-rustls-tls", "tags"] }
+k8s-openapi = { version = "0.23", features = ["latest"] }
+thiserror = "1"
+base64 = "0.22"
+
+# Local patch of gpui-component 0.6.6: Zed-style LSP completion rows
+# (kind glyph, kind-colored label, bold match, non-italic detail).
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }
+# Inline Markdown code at the text size (see vendor/gpui-base, "Thumbi patch").
+gpui-base = { path = "vendor/gpui-base" }
+# Don't swap a closing window's content view back to its original class under
+# AppKit's KVO; it aborted on macOS 14 (see vendor/accesskit_macos, "Thumbi patch").
+accesskit_macos = { path = "vendor/accesskit_macos" }
+
+# Dependencies (GPUI above all) optimized even in `cargo run` builds: an
+# unoptimized UI framework is visibly slow. Our own crate still builds fast.
+[profile.dev.package."*"]
+opt-level = 3
+
+# The shipped app (DMG): whole-program optimization.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[target.'cfg(unix)'.dependencies]
+# The local terminal's PTY (already built for alacritty_terminal).
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+objc2 = "0.6"
+raw-window-handle = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSProcessInfo", "NSString", "NSObject", "NSGeometry"] }
+# PDF previews in the S3 browser: pages drawn by Core Graphics.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGPDFDocument", "CGPDFPage", "CGDataProvider", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFCGTypes"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+# The Windows exe's icon (assets/windows/thumbi.ico) and version info.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

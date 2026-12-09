@@ -1,0 +1,55 @@
+<!--
+  The Windows installer (WiX Toolset v5). Built by .github/workflows/release.yml:
+    wix build packaging/windows/thumbi.wxs -arch x64|arm64 -d Version=<x.y.z>
+      -d ExePath=<thumbi.exe> -d LicensePath=LICENSE -d NoticePath=NOTICE
+      -d IconPath=assets/windows/thumbi.ico
+      -o Thumbi-<version>-windows-<arch>.msi
+  Installs for all users into Program Files\Thumbi with a Start menu shortcut.
+  Never change the UpgradeCode: it is how a newer installer finds and replaces
+  the older version.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Thumbi"
+      Manufacturer="flyweightsoft"
+      Version="$(var.Version)"
+      UpgradeCode="{31817679-3A33-4E43-A0C7-82C79706E172}"
+      Scope="perMachine"
+      Language="1033">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Thumbi is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Apps & Features: icon and links. -->
+    <Icon Id="ThumbiIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ThumbiIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/flyweightsoft/thumbi" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/flyweightsoft/thumbi/issues" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Thumbi" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Component>
+        <File Source="$(var.ExePath)" Name="Thumbi.exe" KeyPath="yes" />
+        <Shortcut
+            Name="Thumbi"
+            Description="Databases, SSH servers, Kubernetes and S3 in one native app"
+            Directory="ProgramMenuFolder"
+            Target="[INSTALLFOLDER]Thumbi.exe"
+            WorkingDirectory="INSTALLFOLDER" />
+      </Component>
+      <Component>
+        <File Source="$(var.LicensePath)" Name="LICENSE.txt" />
+      </Component>
+      <Component>
+        <File Source="$(var.NoticePath)" Name="NOTICE.txt" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="App" />
+    </Feature>
+  </Package>
+</Wix>

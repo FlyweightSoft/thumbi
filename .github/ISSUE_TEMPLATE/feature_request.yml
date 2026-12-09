@@ -1,0 +1,47 @@
+name: ✨ Feature request
+description: Suggest something Thumbi should do.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are very welcome! ✨ Not sure yet, or want to talk it through first?
+        Start in [Discussions › Ideas](https://github.com/flyweightsoft/thumbi/discussions/categories/ideas).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Databases
+        - AI assistant
+        - SSH, SFTP and tunnels
+        - Kubernetes
+        - S3 storage
+        - Workspaces
+        - Local services
+        - A new kind of connection
+        - Look and feel
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or problem, in your own words. Why doesn't Thumbi handle it well today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you picture it working. Screenshots or links to how other tools do it are welcome.
+  - type: dropdown
+    id: sponsor
+    attributes:
+      label: Are you a sponsor?
+      description: Sponsors' requests are looked at first. Not a sponsor? No problem, every idea is read.
+      options:
+        - "No"
+        - "Yes, as an individual"
+        - "Yes, as a company"
