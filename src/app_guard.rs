@@ -1,0 +1,184 @@
+//! Asking before work is thrown away (child module of `app`): quitting,
+//! switching database, discarding changes. One rule for all of them — say
+//! what would be lost, and let Esc keep it.
+
+use super::*;
+
+impl ThumbiApp {
+    /// A query tab whose text exists nowhere else: never saved to a file, or
+    /// changed since its file was read or written.
+    pub(super) fn query_unsaved(&self, ix: usize, cx: &App) -> bool {
+        match self.tabs.get(ix) {
+            Some(WorkspaceTab::Sql(t)) if t.view_draft.is_none() => {
+                let text = t.editor.read(cx).text().to_string();
+                match &t.file {
+                    None => !text.trim().is_empty(),
+                    Some(_) => t.saved_text.as_deref() != Some(text.as_str()),
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// A query tab opened from (or saved to) a file, changed since. Closing
+    /// a tab asks only about these: a scratch query closes without a word.
+    pub(super) fn file_unsaved(&self, ix: usize, cx: &App) -> bool {
+        matches!(self.tabs.get(ix), Some(WorkspaceTab::Sql(t)) if t.file.is_some())
+            && self.query_unsaved(ix, cx)
+    }
+
+    /// What a tab is called in a question about it.
+    pub(super) fn tab_name(&self, ix: usize) -> String {
+        match self.tabs.get(ix) {
+            Some(WorkspaceTab::Sql(t)) => t.title.clone(),
+            Some(WorkspaceTab::Grid(g)) => g.table.name.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// Database menu / ⌘K: switching closes every tab, so ask first when
+    /// that would throw work away.
+    pub fn switch_database_guarded(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .active_conn
+            .as_ref()
+            .is_none_or(|(c, _)| c.database == name)
+        {
+            return;
+        }
+        let Some(lost) = self.lost_work(cx) else {
+            self.switch_database(name, window, cx);
+            return;
+        };
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Warning,
+            &format!("Switch to “{name}”?"),
+            Some(&format!("{lost} will be discarded.")),
+            "Switch",
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            if !answer.await {
+                return;
+            }
+            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                this.switch_database(name, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// ⇧⌘⌫: discarding can't be taken back, so it says how much goes.
+    pub(super) fn discard_changes_guarded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self.pending_summary(cx) else {
+            self.toast_info("No changes to discard");
+            cx.notify();
+            return;
+        };
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Warning,
+            "Discard changes?",
+            Some(&format!(
+                "{summary} will be discarded. This can’t be undone."
+            )),
+            "Discard",
+            cx,
+        );
+        cx.spawn_in(window, async move |weak, cx| {
+            if !answer.await {
+                return;
+            }
+            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                this.discard_changes(window, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+impl ThumbiApp {
+    /// ⌘.: stop waiting for the active tab's query, and ask the server to
+    /// cancel the statement where the engine can.
+    pub(super) fn stop_query(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.active_tab else { return };
+        let Some(WorkspaceTab::Sql(tab)) = self.tabs.get_mut(ix) else {
+            return;
+        };
+        if !tab.running {
+            return;
+        }
+        let waited = tab
+            .run_started
+            .take()
+            .map_or_else(Default::default, |t| t.elapsed());
+        let secs = waited.as_secs();
+        tab.run = None;
+        tab.running = false;
+        tab.output = crate::sql::QueryOutput {
+            message: Some(format!("Stopped after {secs} s")),
+            ms: waited.as_millis(),
+            ..crate::sql::QueryOutput::empty()
+        };
+        let sql = tab.last_sql.clone().unwrap_or_default();
+        cx.notify();
+        let Some(pool) = self.pool.clone() else {
+            return;
+        };
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let cancelled = db::cancel_statements(&pool, &sql).await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                match cancelled {
+                    Ok(n) if n > 0 => this.toast_info("Query stopped"),
+                    _ => this
+                        .toast_info("Stopped waiting — the server may still finish the statement"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// ⌘Q: quit, asking in the main window first when unsaved changes or
+/// queries would go with it.
+pub fn quit_guarded(cx: &mut App) {
+    let lost = cx
+        .try_global::<ThumbiHandle>()
+        .map(|h| h.0.clone())
+        .and_then(|view| view.read(cx).lost_work(cx));
+    let (Some(lost), Some(main)) = (lost, cx.try_global::<crate::MainWindow>().map(|w| w.0)) else {
+        cx.quit();
+        return;
+    };
+    // Deferred: the action arrives while the window is being updated, when
+    // it can't be reached from here.
+    cx.defer(move |cx| {
+        let asked = main.update(cx, |_, window, cx| {
+            window.activate_window();
+            let answer = crate::dialog_keys::confirm(
+                window,
+                PromptLevel::Warning,
+                "Quit Thumbi?",
+                Some(&format!("{lost} will be discarded.")),
+                "Quit",
+                cx,
+            );
+            cx.spawn(async move |cx| {
+                if answer.await {
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
+        if asked.is_err() {
+            cx.quit();
+        }
+    });
+}

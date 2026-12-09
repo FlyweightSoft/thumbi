@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:17
+    container_name: thumbi-postgres
+    restart: unless-stopped
+    ports:
+      - "55432:5432"
+    environment:
+      POSTGRES_USER: database
+      POSTGRES_PASSWORD: database
+      POSTGRES_DB: database_dev
+    volumes:
+      - database-pgdata:/var/lib/postgresql/data
+      - ./seed:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U database -d database_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  database-pgdata:
