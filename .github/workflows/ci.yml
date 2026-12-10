@@ -70,7 +70,8 @@ jobs:
 
       - name: Shell scripts
         if: ${{ !cancelled() }}
-        run: mise exec -- shellcheck --severity=warning scripts/*.sh promo/*.sh
+        # (promo/ is kept out of the repository: only scripts/ is checked.)
+        run: mise exec -- shellcheck --severity=warning scripts/*.sh
 
       - name: Secrets in the pull request
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}

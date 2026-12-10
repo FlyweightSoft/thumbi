@@ -9,9 +9,11 @@ use gpui_kit::{Image, ImageFormat, RenderImage};
 pub const TEXT_MAX: u64 = 1024 * 1024;
 /// Images and PDFs bigger than this are not fetched just to look at them.
 pub const VIEW_MAX: u64 = 60 * 1024 * 1024;
-/// PDF pages drawn, at most.
+/// PDF pages drawn, at most (macOS draws them).
+#[cfg(target_os = "macos")]
 const PDF_PAGES: usize = 50;
 /// A PDF page's width in pixels (crisp at 2x in a ~700pt pane).
+#[cfg(target_os = "macos")]
 const PDF_WIDTH: f64 = 1400.;
 
 /// What a file is, by its name.

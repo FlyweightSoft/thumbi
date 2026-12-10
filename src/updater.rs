@@ -35,6 +35,8 @@ pub struct Updater {
 }
 impl Global for Updater {}
 
+// (Elsewhere than macOS the early return can be the last statement.)
+#[cfg_attr(not(target_os = "macos"), allow(clippy::needless_return))]
 pub fn init(cx: &mut App) {
     cx.set_global(Updater::default());
     // `THUMBI_FAKE_UPDATE=0.2.0`: pretend an update is ready (UI checks).

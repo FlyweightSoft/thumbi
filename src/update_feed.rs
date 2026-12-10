@@ -52,6 +52,7 @@ pub enum Install {
     /// with no window, after Windows asks for permission once.
     Msi,
     /// The portable zip, in a folder of the user's: replaced in place.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Portable,
     /// Linux, the tar.gz unpacked into a folder of the user's (`~/.local`):
     /// its files swapped for the new ones. The folder is the one holding
@@ -64,6 +65,7 @@ pub enum Install {
 
 impl Install {
     /// From where the program runs: under Program Files it was installed.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn of(exe: &Path, program_files: &[&Path]) -> Self {
         if program_files.iter().any(|p| exe.starts_with(p)) {
             Install::Msi

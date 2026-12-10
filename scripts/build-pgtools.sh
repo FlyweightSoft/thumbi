@@ -21,7 +21,8 @@ rm -rf "$prefix"
 
 # fetch <url> <sha256>: download into $work once, check it, unpack it fresh.
 fetch() {
-  local file="$work/$(basename "$1")"
+  local file
+  file="$work/$(basename "$1")"
   [ -f "$file" ] || curl -fsSL -o "$file" "$1"
   echo "$2  $file" | shasum -a 256 -c - >/dev/null \
     || { echo "build-pgtools: checksum mismatch for $file" >&2; exit 1; }
