@@ -507,7 +507,8 @@ feature("/workspaces/",
         "Thumbi workspaces group each project's connections, code folders, environment profiles and scripts, with private aws, kubectl and gcloud configs per project. Built for freelancers and agencies.",
         "Every client, neatly separated", "Workspaces keep each project's connections, code folders, environments and scripts together.", "Workspaces",
         [split("welcome.png", "Thumbi start screen listing workspaces grouped by client", "One click to switch clients",
-               "<p>A workspace is a project: its connections, its code folders (opened in VS Code or VSCodium) and its environments. One connection can be in several workspaces, and workspaces can be grouped by client.</p>"),
+               "<p>A workspace is a project: its connections, its code folders (opened in VS Code or VSCodium) and its environments. One connection can be in several workspaces, and workspaces can be grouped by client.</p>"
+               "<p>Name connections simply: every workspace can have its own <em>Database</em>, <em>Cache</em> and <em>File Storage</em>. A name only has to be unique inside its workspace, and lists that mix workspaces show it as <em>Client › Database</em>.</p>"),
          f"""<section class="alt"><div class="wrap narrow"><h2>Profiles that never mix up accounts</h2>
 <p>Profiles such as <code>dev</code>, <code>staging</code> and <code>prod</code> keep a project's environment variables in your keychain, and give every CLI you tick (<code>aws</code>, <code>gcloud</code>, <code>kubectl</code>, <code>helm</code>, <code>docker</code>, <code>firebase</code>…) its own private config folder. A login in one project is never seen by another.</p>
 <p><strong>Open Terminal</strong> starts your shell in the project with everything set, and <code>WORKSPACE_NAME</code> / <code>WORKSPACE_ENV</code> are there for your prompt.</p>
@@ -530,7 +531,7 @@ FAQ = [
     ("Does Thumbi work on Windows and Linux?", "Yes. Thumbi runs on macOS 14 or later (Apple Silicon), Windows 10 and 11 (x64 and ARM64), and x86_64 Linux. Downloads include a .dmg, .msi installers, portable .zip files, and .deb, .rpm and Arch packages."),
     ("Is Thumbi an Electron app?", "No. Thumbi is written in Rust and drawn on the GPU with a native UI toolkit. There is no Electron and no web view, so it starts quickly and stays smooth with large tables."),
     ("Is Thumbi a good alternative to TablePlus, DBeaver, Termius or Lens?", "Thumbi covers the everyday work of a database client, an SSH client and a Kubernetes GUI in one free app. Dedicated tools may go deeper in their own area; see the comparison page for an honest overview."),
-    ("Does Thumbi collect my data?", "No. Thumbi has no telemetry and no account, and doesn't check for updates. It only connects to the servers you add. Passwords are stored in your system's keychain."),
+    ("Does Thumbi collect my data?", "No. Thumbi has no telemetry and no account. It only connects to the servers you add, and once a day to its GitHub releases to see if there is an update. Passwords are stored in your system's keychain."),
     ("Can I use an AI assistant with my database?", "Yes. Thumbi works with Claude, Codex, Gemini CLI or any Agent Client Protocol agent. The agent writes a query into a new tab and explains it; Thumbi never lets it run SQL by itself."),
     ("Why does macOS warn me when I open Thumbi?", "Thumbi isn't signed with a paid Apple Developer membership yet. Open System Settings › Privacy & Security and click Open Anyway once. Sponsorships will pay for signing."),
     ("How can I support Thumbi?", "Sponsor it on GitHub, star the repository, report bugs, share ideas, or tell your team about it."),
@@ -872,9 +873,9 @@ Kubernetes GUI and an S3 browser. It is written in Rust and rendered on the GPU 
 - SSH: terminals with tabs and split panes, SFTP file browser, saved port forwards (tunnels), snippets.
 - Kubernetes: get, describe, logs, scale, rollout restart, delete, apply; production safety prompts.
 - S3: Amazon S3 and S3-compatible storage (MinIO); upload, download, delete, share links.
-- Workspaces: per-project connections, code folders, environment profiles with private CLI configs (aws, kubectl, gcloud, helm, docker), and project scripts. Useful for freelancers and agencies with many clients.
+- Workspaces: per-project connections (named simply, e.g. "Database", unique only within their workspace), code folders, environment profiles with private CLI configs (aws, kubectl, gcloud, helm, docker), and project scripts. Useful for freelancers and agencies with many clients.
 - AI assistant: works with Claude, Codex, Gemini CLI or any Agent Client Protocol agent; it writes queries for the user to review and never runs SQL itself.
-- Privacy: no telemetry, no update checks; passwords stored in the system keychain.
+- Privacy: no telemetry and no account; a daily check of the GitHub releases for updates; passwords stored in the system keychain.
 - Good fit for: developers who want a free alternative to using TablePlus/DBeaver, Termius and Lens side by side.
 
 ## Links
