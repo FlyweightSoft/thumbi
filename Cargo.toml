@@ -1,6 +1,6 @@
 [package]
 name = "thumbi"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 description = "Databases, SSH servers, Kubernetes and S3 in one native app"
