@@ -130,7 +130,12 @@ impl ThumbiApp {
     }
 
     fn delete_connection(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.form.saved.get(ix).map(|c| c.name.clone()) else {
+        let Some((id, name)) = self
+            .form
+            .saved
+            .get(ix)
+            .map(|c| (c.id.clone(), c.name.clone()))
+        else {
             return;
         };
         let answer = crate::dialog_keys::confirm(
@@ -138,7 +143,7 @@ impl ThumbiApp {
             PromptLevel::Critical,
             &format!("Delete “{name}”?"),
             Some(
-                &match crate::workspaces::using(&self.workspaces, &name, &self.form.saved).len() {
+                &match crate::workspaces::using(&self.workspaces, &id, &self.form.saved).len() {
                     0 => "The saved profile and its stored passwords are removed.".to_string(),
                     1 => "The saved profile and its stored passwords are removed. It also \
                       leaves the workspace that uses it."
@@ -157,17 +162,17 @@ impl ThumbiApp {
                 return;
             }
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
-                if let Some(pos) = this.form.saved.iter().position(|c| c.name == name) {
-                    this.form.saved.remove(pos);
+                if let Some(pos) = this.form.saved.iter().position(|c| c.id == id) {
+                    let gone = this.form.saved.remove(pos);
                     // A tunnel that went through it keeps the address it
                     // had, as fields of its own.
                     for ssh in this.form.saved.iter_mut().filter_map(|c| c.ssh.as_mut()) {
-                        if ssh.server.as_deref() == Some(name.as_str()) {
+                        if ssh.server.as_deref() == Some(id.as_str()) {
                             ssh.server = None;
                         }
                     }
-                    db::delete_secrets(&name);
-                    this.forget_in_workspaces(&name, cx);
+                    db::delete_secrets(&gone);
+                    this.forget_in_workspaces(&id, cx);
                     this.persist_saved(cx);
                 }
             });

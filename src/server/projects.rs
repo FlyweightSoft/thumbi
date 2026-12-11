@@ -30,7 +30,8 @@ struct Row {
 }
 
 pub struct ProjectsView {
-    conn_name: String,
+    /// The server's saved connection (its id).
+    conn_id: String,
     /// What the profile holds, entries of workspaces not listed included.
     projects: Vec<ServerProject>,
     rows: Vec<Row>,
@@ -96,7 +97,7 @@ impl ProjectsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
-            conn_name: conn.name.clone(),
+            conn_id: conn.id.clone(),
             projects: conn.projects.clone(),
             rows: Vec::new(),
             problem: None,
@@ -114,7 +115,7 @@ impl ProjectsView {
         let saved = crate::db::load_connections();
         let workspaces = crate::workspaces::load();
         let mut old = std::mem::take(&mut self.rows);
-        for workspace in crate::workspaces::using(&workspaces, &self.conn_name, &saved) {
+        for workspace in crate::workspaces::using(&workspaces, &self.conn_id, &saved) {
             if let Some(at) = old.iter().position(|row| row.workspace == workspace.id) {
                 let mut row = old.remove(at);
                 row.name = workspace.name.clone();
@@ -183,11 +184,11 @@ impl ProjectsView {
         }
         self.projects = projects.clone();
         self.problem = None;
-        let name = self.conn_name.clone();
+        let id = self.conn_id.clone();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { crate::db::set_projects(&name, projects) })
+                .spawn(async move { crate::db::set_projects(&id, projects) })
                 .await;
             cx.update(|cx| {
                 match saved {

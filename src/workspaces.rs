@@ -163,7 +163,7 @@ pub struct Workspace {
     /// entries, so a rename keeps them.
     pub id: String,
     pub name: String,
-    /// Saved connections, by name.
+    /// Saved connections, by id (by name in files from before ids).
     pub connections: Vec<String>,
     pub code: Vec<CodeLink>,
     /// Sets of keys and private CLI config (dev, staging, prod…).
@@ -231,9 +231,9 @@ pub fn using<'a>(
     connection: &str,
     saved: &[crate::db::SavedConnection],
 ) -> Vec<&'a Workspace> {
-    let through = |name: &String| {
+    let through = |id: &String| {
         saved.iter().any(|c| {
-            c.name == *name && c.ssh.as_ref().and_then(|s| s.server.as_deref()) == Some(connection)
+            c.id == *id && c.ssh.as_ref().and_then(|s| s.server.as_deref()) == Some(connection)
         })
     };
     all.iter()
@@ -241,24 +241,12 @@ pub fn using<'a>(
         .collect()
 }
 
-/// A connection got a new name: workspaces follow it.
-pub fn rename_connection(all: &mut [Workspace], old: &str, new: &str) -> bool {
-    let mut changed = false;
-    for name in all.iter_mut().flat_map(|w| w.connections.iter_mut()) {
-        if name == old {
-            *name = new.to_string();
-            changed = true;
-        }
-    }
-    changed
-}
-
-/// A connection was deleted: it leaves every workspace.
-pub fn forget_connection(all: &mut [Workspace], name: &str) -> bool {
+/// A connection (by id) was deleted: it leaves every workspace.
+pub fn forget_connection(all: &mut [Workspace], id: &str) -> bool {
     let mut changed = false;
     for workspace in all.iter_mut() {
         let before = workspace.connections.len();
-        workspace.connections.retain(|c| c != name);
+        workspace.connections.retain(|c| c != id);
         changed |= workspace.connections.len() != before;
     }
     changed
@@ -347,29 +335,97 @@ pub fn load() -> Vec<Workspace> {
         workspace.id = env::new_id();
         added = true;
     }
+    // …and links to connections by name (from before connections had ids)
+    // point at the id.
+    if link_by_id(&mut all, &crate::db::load_connections()) {
+        added = true;
+    }
     if added {
         let _ = save(&all);
     }
     all
 }
 
-pub fn save(all: &[Workspace]) -> anyhow::Result<()> {
-    crate::db::write_atomic(&path(), &serde_json::to_string_pretty(all)?)
+/// Turn links that name a connection into links to its id. A link is
+/// changed only when no connection has it as an id and exactly one has it as
+/// a name. True when something changed.
+pub fn link_by_id(all: &mut [Workspace], saved: &[crate::db::SavedConnection]) -> bool {
+    let mut changed = false;
+    for link in all.iter_mut().flat_map(|w| w.connections.iter_mut()) {
+        if saved.iter().any(|c| c.id == *link) {
+            continue;
+        }
+        let mut named = saved.iter().filter(|c| c.name == *link);
+        if let (Some(c), None) = (named.next(), named.next()) {
+            *link = c.id.clone();
+            changed = true;
+        }
+    }
+    changed
 }
 
-/// Apply a change to the file itself (for the places that hold no list).
-pub fn update_file(change: impl FnOnce(&mut Vec<Workspace>) -> bool) {
-    let mut all = load();
-    if change(&mut all) {
-        let _ = save(&all);
+/// Whether a connection other than `except` (an id) is called `name` where
+/// the two meet: in a workspace of `within` (by name), or, with `within`
+/// empty, among the connections in no workspace.
+pub fn name_clash(
+    saved: &[crate::db::SavedConnection],
+    all: &[Workspace],
+    name: &str,
+    except: Option<&str>,
+    within: &[String],
+) -> bool {
+    let name = name.trim();
+    saved
+        .iter()
+        .filter(|c| c.name.trim() == name && Some(c.id.as_str()) != except)
+        .any(|other| {
+            let mut its = all.iter().filter(|w| w.connections.contains(&other.id));
+            if within.is_empty() {
+                its.next().is_none()
+            } else {
+                its.any(|w| within.contains(&w.name))
+            }
+        })
+}
+
+/// The workspaces (by name) a connection is in.
+pub fn holding(all: &[Workspace], id: &str) -> Vec<String> {
+    all.iter()
+        .filter(|w| w.connections.iter().any(|c| c == id))
+        .map(|w| w.name.clone())
+        .collect()
+}
+
+/// A connection's name with the workspace it is in, for places that list
+/// connections from every workspace: "Athang One › Database". One in no
+/// workspace, or in several, is just its name.
+pub fn qualified_name(all: &[Workspace], conn: &crate::db::SavedConnection) -> String {
+    let mut its = all.iter().filter(|w| w.connections.contains(&conn.id));
+    match (its.next(), its.next()) {
+        (Some(w), None) => format!("{} › {}", w.name, conn.name),
+        _ => conn.name.clone(),
     }
+}
+
+pub fn save(all: &[Workspace]) -> anyhow::Result<()> {
+    crate::db::write_atomic(&path(), &serde_json::to_string_pretty(all)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CodeLink, Editor, Workspace, forget_connection, free_name, rename_connection, using,
+        CodeLink, Editor, Workspace, forget_connection, free_name, link_by_id, name_clash,
+        qualified_name, using,
     };
+
+    /// A saved connection with this id and name.
+    fn conn(id: &str, name: &str) -> crate::db::SavedConnection {
+        crate::db::SavedConnection {
+            id: id.into(),
+            name: name.into(),
+            ..crate::db::dev_default()
+        }
+    }
 
     #[test]
     fn says_which_workspaces_use_a_connection() {
@@ -384,7 +440,8 @@ mod tests {
         // "pg" goes through the saved server "vm": both of pg's
         // workspaces use that server, though neither lists it.
         let pg = crate::db::SavedConnection {
-            name: "pg".into(),
+            id: "pg".into(),
+            name: "Database".into(),
             ssh: Some(crate::db::SshConfig {
                 host: "10.0.0.1".into(),
                 port: 22,
@@ -432,15 +489,70 @@ mod tests {
     }
 
     #[test]
-    fn follows_connections_that_are_renamed_or_deleted() {
+    fn follows_connections_that_are_deleted() {
         let mut all = sample();
-        assert!(rename_connection(&mut all, "pg", "postgres"));
-        assert_eq!(all[0].connections, ["postgres", "box"]);
-        assert_eq!(all[1].connections, ["postgres"]);
-        assert!(!rename_connection(&mut all, "missing", "x"));
-        assert!(forget_connection(&mut all, "postgres"));
+        assert!(forget_connection(&mut all, "pg"));
         assert_eq!(all[0].connections, ["box"]);
         assert!(all[1].connections.is_empty());
+        assert!(!forget_connection(&mut all, "missing"));
+    }
+
+    #[test]
+    fn links_by_name_from_old_files_become_ids() {
+        let mut all = sample();
+        // "pg" is an id already; "box" is a name (an old file).
+        let saved = [conn("pg", "Postgres"), conn("b1", "box")];
+        assert!(link_by_id(&mut all, &saved));
+        assert_eq!(all[0].connections, ["pg", "b1"]);
+        assert!(
+            !link_by_id(&mut all, &saved),
+            "a second pass changes nothing"
+        );
+        // A name two connections have is left alone (it can't be told apart).
+        let mut all = sample();
+        let twice = [conn("pg", "Postgres"), conn("b1", "box"), conn("b2", "box")];
+        assert!(!link_by_id(&mut all, &twice));
+        assert_eq!(all[0].connections, ["pg", "box"]);
+    }
+
+    #[test]
+    fn names_need_only_be_unique_where_they_meet() {
+        let ws = |name: &str, ids: &[&str]| Workspace {
+            name: name.into(),
+            connections: ids.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let all = vec![ws("Shop", &["a"]), ws("Blog", &["b"])];
+        let saved = [
+            conn("a", "Database"),
+            conn("b", "Cache"),
+            conn("c", "Loose"),
+        ];
+        let clash = |name: &str, except: Option<&str>, within: &[&str]| {
+            let within: Vec<String> = within.iter().map(|s| s.to_string()).collect();
+            name_clash(&saved, &all, name, except, &within)
+        };
+        // Blog may have a "Database" too; Shop may not have a second one.
+        assert!(!clash("Database", None, &["Blog"]));
+        assert!(clash("Database", None, &["Shop"]));
+        assert!(clash(" Database ", None, &["Shop"]), "spaces don't count");
+        // Renaming the one Shop already has to its own name is fine.
+        assert!(!clash("Database", Some("a"), &["Shop"]));
+        // Outside every workspace only the loose ones count.
+        assert!(!clash("Database", None, &[]));
+        assert!(clash("Loose", None, &[]));
+        assert!(!clash("Loose", None, &["Shop"]));
+    }
+
+    #[test]
+    fn qualifies_a_name_with_its_one_workspace() {
+        let mut all = sample();
+        all[0].connections = vec!["a".into()];
+        all[1].connections = vec!["b".into(), "a".into()];
+        assert_eq!(qualified_name(&all, &conn("b", "Cache")), "Other › Cache");
+        // In two workspaces, or none: just the name.
+        assert_eq!(qualified_name(&all, &conn("a", "Database")), "Database");
+        assert_eq!(qualified_name(&all, &conn("c", "Loose")), "Loose");
     }
 
     #[test]

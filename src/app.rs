@@ -306,7 +306,11 @@ pub struct ThumbiApp {
     lsp_epoch: u64,
     /// Catalog completion for engines without a language server.
     completer: Option<crate::complete::SchemaCompletion>,
+    /// The open connection's name, as the title bar shows it (with its
+    /// workspace: "Shop › Database").
     active_name: String,
+    /// The open connection's id: what settings kept for it are under.
+    active_id: String,
     /// Right-side status label, e.g. "PostgreSQL 17 · name @ host:port".
     /// None while disconnected (right side stays empty).
     server_label: Option<String>,
@@ -508,6 +512,7 @@ impl ThumbiApp {
             lsp_epoch: 0,
             completer: None,
             active_name: String::new(),
+            active_id: String::new(),
             server_label: None,
             focus: cx.focus_handle(),
             palette: None,
@@ -783,13 +788,7 @@ impl ThumbiApp {
             .dropdown_menu(move |menu, _, cx| {
                 let mut menu = menu;
                 let app = cx.global::<ThumbiHandle>().0.clone();
-                let names: Vec<String> = app
-                    .read(cx)
-                    .form
-                    .saved
-                    .iter()
-                    .map(|c| c.name.clone())
-                    .collect();
+                let names: Vec<String> = app.read(cx).connection_labels();
                 for (ix, name) in names.into_iter().enumerate() {
                     let checked = name == active;
                     menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
@@ -1218,7 +1217,7 @@ impl ThumbiApp {
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let password =
-                crate::conn::ConnectionForm::password_in_background(cx, &conn.name, typed).await;
+                crate::conn::ConnectionForm::password_in_background(cx, &conn.id, typed).await;
             let result = db::test_connect(conn, password, None).await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 this.form.busy = false;
@@ -1237,8 +1236,8 @@ impl ThumbiApp {
         let Some((conn, typed)) = self.read_form_or_notice(cx) else {
             return;
         };
-        let password = crate::conn::ConnectionForm::password_or_keychain(&conn.name, typed);
-        match db::save_password(&conn.name, &password) {
+        let password = crate::conn::ConnectionForm::password_or_keychain(&conn.id, typed);
+        match db::save_password(&conn.id, &password) {
             Ok(()) => {}
             Err(e) => {
                 self.form.notice = Some((false, format!("{} error: {e}", db::CREDENTIAL_STORE)));
@@ -1248,7 +1247,7 @@ impl ThumbiApp {
         }
         // Verify the write by reading back (see dialog.rs: environments that
         // silently drop Keychain writes must not get a false "Saved").
-        let keychain_warning = match db::load_password(&conn.name) {
+        let keychain_warning = match db::load_password(&conn.id) {
             Ok(back) if back == password => None,
             Ok(_) => Some(format!(
                 "the {} gave back a different password",
@@ -1259,7 +1258,7 @@ impl ThumbiApp {
                 db::CREDENTIAL_STORE
             )),
         };
-        match db::upsert_connection(conn.clone(), None) {
+        match db::upsert_connection(conn.clone()) {
             Ok((list, ix)) => {
                 self.form.saved = list;
                 self.form.selected = Some(ix);
@@ -1290,7 +1289,7 @@ impl ThumbiApp {
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let password =
-                crate::conn::ConnectionForm::password_in_background(cx, &conn.name, typed).await;
+                crate::conn::ConnectionForm::password_in_background(cx, &conn.id, typed).await;
             let result = db::open(conn.clone(), password.clone(), None).await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 this.form.busy = false;
@@ -1491,7 +1490,7 @@ impl ThumbiApp {
             GridDelegate::new(pool, table.schema.clone(), table.name.clone(), editable);
         delegate.width_key = Some(format!(
             "{}/{}/{}.{}",
-            self.active_name,
+            self.active_id,
             self.current_database(),
             table.schema,
             table.name
@@ -1967,7 +1966,7 @@ impl ThumbiApp {
         let (hist_conn, hist_db) = self
             .active_conn
             .as_ref()
-            .map(|(c, _)| (c.name.clone(), c.database.clone()))
+            .map(|(c, _)| (c.id.clone(), c.database.clone()))
             .unwrap_or_default();
         let run_schema = self.current_schema.clone();
         let task = cx.spawn(async move |_weak, cx: &mut AsyncApp| {
@@ -2812,7 +2811,7 @@ impl ThumbiApp {
     pub fn palette_context(&self) -> crate::palette::PaletteContext {
         crate::palette::PaletteContext {
             connected: self.screen == AppScreen::Workspace,
-            saved: self.form.saved.iter().map(|c| c.name.clone()).collect(),
+            saved: self.connection_labels(),
             active_connection: self.active_name.clone(),
             databases: self.databases.clone(),
             current_database: self.current_database(),
@@ -2880,7 +2879,7 @@ impl ThumbiApp {
                     .cloned();
                 self.palette = None;
                 if let Some(ix) =
-                    name.and_then(|n| self.form.saved.iter().position(|c| c.name == n))
+                    name.and_then(|n| self.connection_labels().iter().position(|l| *l == n))
                 {
                     self.switch_connection_guarded(ix, window, cx);
                 }
@@ -3021,6 +3020,7 @@ impl ThumbiApp {
         // row count on the welcome screen.
         this.reset_workspace();
         this.active_name.clear();
+        this.active_id.clear();
         this.server_label = None;
         this.screen = AppScreen::Connection;
         this.status_line = "Not connected".to_string();
@@ -3087,10 +3087,10 @@ impl ThumbiApp {
         self.clear_conn_search = true;
         self.conn_manager = false;
         db::remember_last_connection(conn);
-        self.touch_last_used(&conn.name);
+        self.touch_last_used(&conn.id);
         // (No password kept: the one session is shared.)
         self.active_conn = Some((conn.clone(), String::new()));
-        self.active_name = conn.name.clone();
+        self.set_active(conn);
         self.status_line.clear();
         self.form.notice = None;
     }
@@ -3120,7 +3120,6 @@ impl ThumbiApp {
         password: &str,
         cx: &mut Context<Self>,
     ) {
-        let name = conn.name.clone();
         self.server = None;
         self.cluster = None;
         self.storage = None;
@@ -3131,7 +3130,7 @@ impl ThumbiApp {
         let same = self
             .active_conn
             .as_ref()
-            .is_some_and(|(c, _)| c.name == conn.name && c.database == conn.database);
+            .is_some_and(|(c, _)| c.id == conn.id && c.database == conn.database);
         if !same {
             self.reset_workspace();
         }
@@ -3145,7 +3144,7 @@ impl ThumbiApp {
         self.tunnel = tunnel;
         db::set_engine(pool.engine());
         db::remember_last_connection(conn);
-        self.touch_last_used(&conn.name);
+        self.touch_last_used(&conn.id);
         self.completer = Some({
             let schema = pool.driver().default_schema().unwrap_or_default();
             crate::complete::SchemaCompletion::new(pool.clone(), schema)
@@ -3163,7 +3162,7 @@ impl ThumbiApp {
         })
         .detach();
         self.pool = Some(pool);
-        self.active_name = name.clone();
+        self.set_active(conn);
         // Connections tree: show the new connection by unfolding its group.
         if let Some(folder) = conn.folder.as_deref()
             && crate::settings::group_collapsed(folder)
@@ -3171,8 +3170,9 @@ impl ThumbiApp {
             crate::settings::toggle_group_collapsed(cx, folder);
         }
         self.server_label = Some(format!(
-            "{} · {name} @ {}",
+            "{} · {} @ {}",
             conn.engine.label(),
+            conn.name,
             conn.endpoint()
         ));
         self.status_line.clear();
@@ -3248,10 +3248,10 @@ impl ThumbiApp {
         self.form.busy = true;
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
-            let name = conn.name.clone();
+            let id = conn.id.clone();
             let password = cx
                 .background_executor()
-                .spawn(async move { db::load_password(&name) })
+                .spawn(async move { db::load_password(&id) })
                 .await;
             let pw = password.unwrap_or_default();
             let result = db::open(conn.clone(), pw.clone(), None)
@@ -3278,13 +3278,30 @@ impl ThumbiApp {
         .detach();
     }
 
+    /// The open connection is `conn`: its id, and its name with its
+    /// workspace for the title bar.
+    fn set_active(&mut self, conn: &SavedConnection) {
+        self.active_id = conn.id.clone();
+        self.active_name = crate::workspaces::qualified_name(&self.workspaces, conn);
+    }
+
+    /// Every saved connection's name for lists that mix workspaces (the
+    /// switcher, the command palette): "Shop › Database".
+    pub(crate) fn connection_labels(&self) -> Vec<String> {
+        self.form
+            .saved
+            .iter()
+            .map(|c| crate::workspaces::qualified_name(&self.workspaces, c))
+            .collect()
+    }
+
     /// Stamp a saved profile as just used ("Recent" is ordered by this).
-    fn touch_last_used(&mut self, name: &str) {
+    fn touch_last_used(&mut self, id: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let mut list = db::load_connections();
-        if let Some(c) = list.iter_mut().find(|c| c.name == name) {
+        if let Some(c) = list.iter_mut().find(|c| c.id == id) {
             c.last_used = Some(now);
             let _ = db::save_connections(&list);
         }
@@ -3549,7 +3566,7 @@ impl ThumbiApp {
         let names = match mode {
             PaletteMode::Databases => self.databases.clone(),
             PaletteMode::Tabs => self.tabs.iter().map(|t| t.label()).collect(),
-            _ => self.form.saved.iter().map(|c| c.name.clone()).collect(),
+            _ => self.connection_labels(),
         };
         self.open_palette(mode, w, cx);
         if let Some(p) = self.palette.as_mut() {
@@ -3774,7 +3791,7 @@ impl ThumbiApp {
         let tint: Option<gpui::Hsla> = conn.status_rgb().map(|c| rgb(c).into());
         // One connection in several workspaces (a server many projects
         // run on) says so: how many, and on hover which.
-        let users = crate::workspaces::using(&self.workspaces, &conn.name, &self.form.saved);
+        let users = crate::workspaces::using(&self.workspaces, &conn.id, &self.form.saved);
         let shared = (users.len() > 1).then(|| {
             let here = self.collection.as_deref().filter(|_| scope == "ws-conn");
             let label = match here {
@@ -3879,7 +3896,14 @@ impl ThumbiApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .font_family(crate::settings::ui_font())
                                     .text_color(fg)
-                                    .child(conn.name.clone()),
+                                    // On its workspace's page just its name;
+                                    // in the connection manager, with whose
+                                    // it is.
+                                    .child(if scope == "ws-conn" {
+                                        conn.name.clone()
+                                    } else {
+                                        crate::workspaces::qualified_name(&self.workspaces, conn)
+                                    }),
                             )
                             // The connection's status color, when it has one.
                             .children(
@@ -4665,7 +4689,7 @@ impl ThumbiApp {
         if self
             .active_conn
             .as_ref()
-            .is_some_and(|(c, _)| c.name == conn.name)
+            .is_some_and(|(c, _)| c.id == conn.id)
         {
             return;
         }
@@ -4677,7 +4701,7 @@ impl ThumbiApp {
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
             let password =
-                crate::conn::ConnectionForm::password_in_background(cx, &conn.name, String::new())
+                crate::conn::ConnectionForm::password_in_background(cx, &conn.id, String::new())
                     .await;
             let result = db::open(conn.clone(), password.clone(), None).await;
             let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {

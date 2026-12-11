@@ -147,7 +147,9 @@ pub fn servers(text: &str, me: &str) -> Vec<SavedConnection> {
                 .unwrap_or_else(|| name.clone());
             out.push(SavedConnection {
                 engine: Engine::Ssh,
+                id: crate::db::new_connection_id(),
                 name: name.clone(),
+                keychain_name: None,
                 host,
                 port: option("port").and_then(|p| p.parse().ok()).unwrap_or(22),
                 database: String::new(),

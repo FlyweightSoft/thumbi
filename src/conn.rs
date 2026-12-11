@@ -24,7 +24,8 @@ pub struct ConnectionForm {
     pub status_color: Option<usize>,
     // ---- SSH tunnel ----
     pub ssh_enabled: bool,
-    /// The saved server the tunnel goes through, in place of the fields.
+    /// The saved server (its id) the tunnel goes through, in place of the
+    /// fields.
     pub ssh_server: Option<String>,
     pub ssh_use_key: bool,
     pub ssh_host: Entity<InputState>,
@@ -36,8 +37,14 @@ pub struct ConnectionForm {
     /// SSH server: sign in with a key file instead of a password.
     pub key_use: bool,
     pub key: Entity<InputState>,
-    /// Name of the saved connection being edited (None = new).
+    /// Id of the saved connection being edited (None = new).
     pub editing: Option<String>,
+    /// The id the profile is saved under: its own when editing, a fresh one
+    /// for a new profile (kept while the form is open, so testing and then
+    /// saving use the same Keychain item).
+    pub id: String,
+    /// Carried through from the profile (see `SavedConnection`).
+    pub keychain_name: Option<String>,
     pub saved: Vec<SavedConnection>,
     pub selected: Option<usize>,
     pub busy: bool,
@@ -157,6 +164,12 @@ impl ConnectionForm {
                 initial.key_path.clone().unwrap_or_default(),
             ),
             editing: None,
+            id: if initial.id.is_empty() {
+                db::new_connection_id()
+            } else {
+                initial.id.clone()
+            },
+            keychain_name: initial.keychain_name.clone(),
             saved: db::load_connections(),
             selected: None,
             busy: false,
@@ -269,14 +282,14 @@ impl ConnectionForm {
             .unwrap_or(0);
         let folder = Self::text(&self.folder, cx).trim().to_string();
         let ssh = self.ssh_enabled.then(|| {
-            // Through a saved server: its name, and what it is now.
+            // Through a saved server: its id, and what it is now.
             if let Some(server) = self.tunnel_server() {
                 return SshConfig {
                     host: server.host.clone(),
                     port: server.port,
                     user: server.user.clone(),
                     key_path: server.key_path.clone(),
-                    server: Some(server.name.clone()),
+                    server: Some(server.id.clone()),
                 };
             }
             let key = Self::text(&self.ssh_key, cx).trim().to_string();
@@ -291,7 +304,9 @@ impl ConnectionForm {
         });
         let mut conn = SavedConnection {
             engine: self.engine,
+            id: self.id.clone(),
             name: Self::text(&self.name, cx).trim().to_string(),
+            keychain_name: self.keychain_name.clone(),
             host: Self::text(&self.host, cx).trim().to_string(),
             port,
             database: Self::text(&self.database, cx).trim().to_string(),
@@ -392,20 +407,32 @@ impl ConnectionForm {
     /// Typed SSH password / passphrase (empty = use the Keychain's).
     /// The saved server the tunnel is set to go through, if it still is one.
     pub fn tunnel_server(&self) -> Option<&SavedConnection> {
-        let name = self.ssh_server.as_ref()?;
+        let id = self.ssh_server.as_ref()?;
         self.saved
             .iter()
-            .find(|c| c.engine == crate::engine::Engine::Ssh && c.name == *name)
+            .find(|c| c.engine == crate::engine::Engine::Ssh && c.id == *id)
     }
 
-    /// The saved servers a tunnel could go through (never the one being
-    /// edited: a server isn't its own jump host).
-    pub fn tunnel_servers(&self) -> Vec<String> {
-        let editing = self.editing.as_ref();
-        self.saved
+    /// The saved servers a tunnel could go through, as (id, label) (never
+    /// the one being edited: a server isn't its own jump host). Two servers
+    /// with one name (in different workspaces) are told apart by address.
+    pub fn tunnel_servers(&self) -> Vec<(String, String)> {
+        let servers: Vec<&SavedConnection> = self
+            .saved
             .iter()
-            .filter(|c| c.engine == crate::engine::Engine::Ssh && Some(&c.name) != editing)
-            .map(|c| c.name.clone())
+            .filter(|c| c.engine == crate::engine::Engine::Ssh && c.id != self.id)
+            .collect();
+        servers
+            .iter()
+            .map(|c| {
+                let twin = servers.iter().any(|o| o.id != c.id && o.name == c.name);
+                let label = if twin {
+                    format!("{} — {}@{}", c.name, c.user, c.host)
+                } else {
+                    c.name.clone()
+                };
+                (c.id.clone(), label)
+            })
             .collect()
     }
 
@@ -414,9 +441,9 @@ impl ConnectionForm {
     }
 
     /// The typed password, or the saved one from the Keychain.
-    pub fn password_or_keychain(conn_name: &str, typed: String) -> String {
+    pub fn password_or_keychain(id: &str, typed: String) -> String {
         if typed.is_empty() {
-            load_password(conn_name).unwrap_or_default()
+            load_password(id).unwrap_or_default()
         } else {
             typed
         }
@@ -424,13 +451,13 @@ impl ConnectionForm {
 
     /// [`Self::password_or_keychain`] off the UI thread: a Keychain read can
     /// wait on a macOS access prompt, and the window must not freeze.
-    pub async fn password_in_background(cx: &AsyncApp, conn_name: &str, typed: String) -> String {
+    pub async fn password_in_background(cx: &AsyncApp, id: &str, typed: String) -> String {
         if !typed.is_empty() {
             return typed;
         }
-        let name = conn_name.to_string();
+        let id = id.to_string();
         cx.background_executor()
-            .spawn(async move { load_password(&name).unwrap_or_default() })
+            .spawn(async move { load_password(&id).unwrap_or_default() })
             .await
     }
 
@@ -497,7 +524,9 @@ impl ConnectionForm {
         self.last_used = conn.last_used;
         self.forwards = conn.forwards.clone();
         self.projects = conn.projects.clone();
-        self.editing = Some(conn.name.clone());
+        self.editing = Some(conn.id.clone());
+        self.id = conn.id.clone();
+        self.keychain_name = conn.keychain_name.clone();
         self.notice = None;
         if conn.engine == crate::engine::Engine::MongoDb {
             self.fill_mongo(&crate::conn_mongo::uri_of(conn), true, window, cx);

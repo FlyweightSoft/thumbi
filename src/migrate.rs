@@ -128,7 +128,9 @@ pub fn plan(existing: &[String]) -> Result<Plan, String> {
         let engine = engine.unwrap_or_default();
         let conn = SavedConnection {
             engine,
+            id: db::new_connection_id(),
             name: name.clone(),
+            keychain_name: None,
             host: s(c, "DatabaseHost"),
             port: s(c, "DatabasePort").parse().unwrap_or(5432),
             database: s(c, "DatabaseName"),
@@ -167,14 +169,14 @@ pub fn import_one(conn: &SavedConnection, id: &str) -> Result<bool, String> {
     };
     let mut copied = false;
     if let Some(pw) = read(format!("{id}_database"))
-        && db::save_password(&conn.name, &pw).is_ok()
+        && db::save_password(&conn.id, &pw).is_ok()
     {
         copied = true;
     }
     if conn.ssh.is_some()
         && let Some(pw) = read(format!("{id}_server"))
     {
-        let _ = db::save_ssh_secret(&conn.name, &pw);
+        let _ = db::save_ssh_secret(&conn.id, &pw);
     }
     save_profile(conn)?;
     Ok(copied)

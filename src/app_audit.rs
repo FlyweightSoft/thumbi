@@ -18,7 +18,7 @@ impl ThumbiApp {
             d if schema_is_database || d.is_empty() => self.current_schema.clone(),
             d => d,
         };
-        format!("{}/{database}", self.active_name)
+        format!("{}/{database}", self.active_id)
     }
 
     /// Is there an engine here whose columns a script can reorder?

@@ -288,7 +288,7 @@ impl StoreView {
             Some(store.default_bucket.clone())
         };
         let buckets = store.buckets.clone();
-        let places = super::places::load(&conn.name);
+        let places = super::places::load(&conn.id);
         let mut view = Self {
             store,
             conn,
@@ -1401,25 +1401,43 @@ impl StoreView {
         format!("{base} · {bucket}")
     }
 
+    /// The id of the saved connection that opens `bucket`, if there is one:
+    /// this one, or a copy saved for it before (by its name).
+    fn bucket_connection_id(&self, bucket: &str) -> Option<String> {
+        if self.conn.s3.as_ref().is_some_and(|p| p.bucket == bucket) {
+            return Some(self.conn.id.clone());
+        }
+        let name = self.bucket_connection_name(bucket);
+        crate::db::load_connections()
+            .into_iter()
+            .find(|c| c.engine == crate::engine::Engine::S3 && c.name == name)
+            .map(|c| c.id)
+    }
+
     /// Save a copy of this connection that opens `bucket` (its secret
-    /// copied in the Keychain). Returns its name.
+    /// copied in the Keychain). Returns its id.
     fn save_bucket_connection(&mut self, bucket: &str, cx: &mut Context<Self>) -> Option<String> {
         let name = self.bucket_connection_name(bucket);
         let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-        let exists = crate::db::load_connections().iter().any(|c| c.name == name);
+        let existing = self.bucket_connection_id(bucket);
+        let exists = existing.is_some();
+        let new_id = existing.unwrap_or_else(crate::db::new_connection_id);
         let result = if exists {
             Ok(())
         } else {
             let mut conn = self.conn.clone();
+            // A connection of its own: its own id and Keychain item.
+            conn.id = new_id.clone();
+            conn.keychain_name = None;
             conn.name = name.clone();
             conn.database = bucket.to_string();
             if let Some(profile) = conn.s3.as_mut() {
                 profile.bucket = bucket.to_string();
             }
             conn.last_used = None;
-            let secret = crate::db::load_password(&self.conn.name).unwrap_or_default();
-            crate::db::save_password(&name, &secret).and_then(|_| {
-                crate::db::upsert_connection(conn, None)
+            let secret = crate::db::load_password(&self.conn.id).unwrap_or_default();
+            crate::db::save_password(&conn.id, &secret).and_then(|_| {
+                crate::db::upsert_connection(conn)
                     .map(|_| ())
                     .map_err(|e| format!("{e:#}"))
             })
@@ -1430,7 +1448,7 @@ impl StoreView {
             Ok(()) => {
                 app.update(cx, |app, cx| app.reload_saved_connections(cx));
                 let what = if exists { "saved already" } else { "saved" };
-                (JobState::Done(what.into()), Some(name.clone()))
+                (JobState::Done(what.into()), Some(new_id))
             }
             Err(e) => (JobState::Failed(e), None),
         };
@@ -1447,11 +1465,11 @@ impl StoreView {
     /// Save the bucket's connection (when it isn't) and put it in a
     /// workspace.
     fn add_bucket_to_workspace(&mut self, bucket: &str, workspace: &str, cx: &mut Context<Self>) {
-        let Some(name) = self.save_bucket_connection(bucket, cx) else {
+        let Some(id) = self.save_bucket_connection(bucket, cx) else {
             return;
         };
         let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-        app.update(cx, |app, cx| app.add_to_workspace(workspace, &name, cx));
+        app.update(cx, |app, cx| app.add_to_workspace(workspace, &id, cx));
         if let Some(job) = self.jobs.last_mut() {
             job.state = JobState::Done(format!("in the workspace “{workspace}”"));
         }
@@ -1469,7 +1487,6 @@ impl StoreView {
         let buckets = self.buckets.clone();
         let current = self.bucket.clone();
         let no_bucket = self.bucket.is_none();
-        let bucket_conn = current.as_ref().map(|b| self.bucket_connection_name(b));
         let bucket_button = Button::new("s3-bucket")
             .small()
             .icon(Icon::new(IconName::HardDrive).size(px(13.)))
@@ -1537,13 +1554,14 @@ impl StoreView {
                         }
                     }),
                 );
-                let workspaces = bucket_conn
-                    .as_ref()
-                    .map(|name| {
-                        let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                        app.read(cx).workspaces_with(name)
-                    })
+                // (Read when the menu opens. Its id: "" when it isn't saved
+                // yet, so no workspace holds it.)
+                let bucket_conn = this
+                    .read(cx)
+                    .bucket_connection_id(&bucket)
                     .unwrap_or_default();
+                let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
+                let workspaces = app.read(cx).workspaces_with(&bucket_conn);
                 if workspaces.is_empty() {
                     return menu;
                 }

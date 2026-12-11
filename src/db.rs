@@ -87,7 +87,7 @@ pub struct SshConfig {
     /// Private key file; `None` = password authentication.
     #[serde(default)]
     pub key_path: Option<String>,
-    /// A saved server (by name) to go through, in place of the fields
+    /// A saved server (by id) to go through, in place of the fields
     /// above: its address, user, key and password as they are when
     /// connecting. The fields then hold what it was when saved, used
     /// only if that server is gone.
@@ -96,13 +96,13 @@ pub struct SshConfig {
 }
 
 /// What a tunnel really goes through: the saved server it names, as that
-/// is now (with that server's name, whose password signs in), or its own
+/// is now (with that server's id, whose password signs in), or its own
 /// fields when it names none or the one it names is gone.
 pub fn resolve_tunnel(ssh: &SshConfig, saved: &[SavedConnection]) -> (SshConfig, Option<String>) {
-    let server = ssh.server.as_ref().and_then(|name| {
+    let server = ssh.server.as_ref().and_then(|id| {
         saved
             .iter()
-            .find(|c| c.engine == crate::engine::Engine::Ssh && c.name == *name)
+            .find(|c| c.engine == crate::engine::Engine::Ssh && c.id == *id)
     });
     match server {
         Some(s) => (
@@ -113,26 +113,26 @@ pub fn resolve_tunnel(ssh: &SshConfig, saved: &[SavedConnection]) -> (SshConfig,
                 key_path: s.key_path.clone(),
                 server: ssh.server.clone(),
             },
-            Some(s.name.clone()),
+            Some(s.id.clone()),
         ),
         None => (ssh.clone(), None),
     }
 }
 
 /// A saved server that a tunnel's own fields already describe (same host,
-/// port and user): the one it could go through by name instead.
+/// port and user): the one (its id) it could go through instead.
 pub fn matching_server(conn: &SavedConnection, saved: &[SavedConnection]) -> Option<String> {
     let ssh = conn.ssh.as_ref().filter(|s| s.server.is_none())?;
     saved
         .iter()
         .find(|c| {
             c.engine == crate::engine::Engine::Ssh
-                && c.name != conn.name
+                && c.id != conn.id
                 && c.host == ssh.host
                 && c.port == ssh.port
                 && c.user == ssh.user
         })
-        .map(|c| c.name.clone())
+        .map(|c| c.id.clone())
 }
 
 /// The tunnel of a profile and the secret that opens it, read off the UI
@@ -143,7 +143,7 @@ async fn tunnel_of(
     typed: Option<String>,
 ) -> Option<(SshConfig, Option<String>)> {
     let ssh = conn.ssh.clone()?;
-    let name = conn.name.clone();
+    let id = conn.id.clone();
     let typed = typed.filter(|s| !s.is_empty());
     RUNTIME
         .spawn_blocking(move || {
@@ -154,7 +154,7 @@ async fn tunnel_of(
             let secret = match server {
                 // A saved server signs in with its own password.
                 Some(server) => load_password(&server).ok(),
-                None => typed.or_else(|| load_ssh_secret(&name)),
+                None => typed.or_else(|| load_ssh_secret(&id)),
             };
             (cfg, secret)
         })
@@ -168,7 +168,17 @@ pub struct SavedConnection {
     /// Which database engine (older files: Postgres).
     #[serde(default)]
     pub engine: crate::engine::Engine,
+    /// Never changes, and is what everything else (workspaces, tunnels, the
+    /// Keychain) knows the connection by. Given on first load or save.
+    #[serde(default)]
+    pub id: String,
+    /// What it is called. Unique within each workspace it is in (and among
+    /// the connections in none), so every workspace can have a "Database".
     pub name: String,
+    /// The name its Keychain items were saved under before connections had
+    /// ids: read once, then copied to the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keychain_name: Option<String>,
     pub host: String,
     pub port: u16,
     pub database: String,
@@ -414,7 +424,9 @@ impl SavedConnection {
 pub fn dev_default() -> SavedConnection {
     SavedConnection {
         engine: crate::engine::Engine::Postgres,
+        id: String::new(),
         name: "Local Docker".to_string(),
+        keychain_name: None,
         host: "127.0.0.1".to_string(),
         port: 55432,
         database: "database_dev".to_string(),
@@ -502,7 +514,26 @@ fn load_connections_from(path: &std::path::Path) -> Vec<SavedConnection> {
         Err(_) => return Vec::new(),
     };
     match serde_json::from_str::<Vec<SavedConnection>>(&text) {
-        Ok(list) => list,
+        Ok(mut list) => {
+            let renames: Vec<(String, String)> = list
+                .iter()
+                .filter(|c| c.id.is_empty())
+                .map(|c| (c.name.clone(), id_from_name(&c.name)))
+                .collect();
+            if give_ids(&mut list) {
+                // What was kept per connection under its name now is under
+                // its id (before the list is written: a reader that sees ids
+                // finds them there).
+                rekey_scoped_files(path, &renames);
+                // Written back at once, so every reader after this one sees
+                // the same ids (and the ids are the old names' own, so two
+                // readers racing here agree anyway).
+                if let Ok(text) = serde_json::to_string_pretty(&list) {
+                    let _ = write_atomic(path, &text);
+                }
+            }
+            list
+        }
         Err(e) => {
             // Unreadable (another build's format, a hand edit…): keep the
             // file under another name, or the next save would wipe the
@@ -530,6 +561,130 @@ fn load_connections_from(path: &std::path::Path) -> Vec<SavedConnection> {
     }
 }
 
+/// A new connection's id.
+pub fn new_connection_id() -> String {
+    crate::workspaces::env::new_id()
+}
+
+/// The id a connection saved before ids existed gets: from its name, which
+/// was unique then, so the same file always gives the same ids.
+pub(crate) fn id_from_name(name: &str) -> String {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::digest(format!("thumbi-connection:{name}").as_bytes());
+    hex::encode(&hash[..6])
+}
+
+/// Give connections from before ids one, and point tunnels that name their
+/// server at its id. True when something changed.
+pub(crate) fn give_ids(list: &mut [SavedConnection]) -> bool {
+    let mut changed = false;
+    for c in list.iter_mut().filter(|c| c.id.is_empty()) {
+        c.id = id_from_name(&c.name);
+        c.keychain_name = Some(c.name.clone());
+        changed = true;
+    }
+    let servers: Vec<(String, String)> = list
+        .iter()
+        .filter(|c| c.engine == crate::engine::Engine::Ssh)
+        .map(|c| (c.id.clone(), c.name.clone()))
+        .collect();
+    for ssh in list.iter_mut().filter_map(|c| c.ssh.as_mut()) {
+        let Some(server) = ssh.server.as_mut() else {
+            continue;
+        };
+        if servers.iter().any(|(id, _)| id == server) {
+            continue;
+        }
+        if let Some((id, _)) = servers.iter().find(|(_, name)| name == server) {
+            *server = id.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Settings kept per connection, by `name` or `name/…`: object groups and
+/// their order, audit columns, column widths, S3 places.
+const SCOPED_FILES: [&str; 5] = [
+    "sidebar_groups.json",
+    "sidebar_group_order.json",
+    "audit_columns.json",
+    "column_widths.json",
+    "s3-places.json",
+];
+
+/// Connections got ids (`renames`: old name → id): move what the files
+/// beside `connections` keep under each name (or `name/…`) to the id, and
+/// the query history's entries too.
+fn rekey_scoped_files(connections: &std::path::Path, renames: &[(String, String)]) {
+    if renames.is_empty() {
+        return;
+    }
+    // Longest name first, so "prod/eu" is not taken for "prod" + "/eu".
+    let mut renames = renames.to_vec();
+    renames.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    let rekey = |key: &str| -> Option<String> {
+        renames.iter().find_map(|(name, id)| {
+            if key == name {
+                Some(id.clone())
+            } else {
+                key.strip_prefix(name.as_str())
+                    .filter(|rest| rest.starts_with('/'))
+                    .map(|rest| format!("{id}{rest}"))
+            }
+        })
+    };
+    for file in SCOPED_FILES {
+        let path = connections.with_file_name(file);
+        let Some(serde_json::Value::Object(map)) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+        else {
+            continue;
+        };
+        let mut changed = false;
+        let map: serde_json::Map<String, serde_json::Value> = map
+            .into_iter()
+            .map(|(key, value)| match rekey(&key) {
+                Some(new) => {
+                    changed = true;
+                    (new, value)
+                }
+                None => (key, value),
+            })
+            .collect();
+        if changed && let Ok(text) = serde_json::to_string_pretty(&map) {
+            let _ = write_atomic(&path, &text);
+        }
+    }
+    let history = connections.with_file_name("history.json");
+    if let Some(serde_json::Value::Array(mut items)) = std::fs::read_to_string(&history)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+    {
+        let mut changed = false;
+        for item in &mut items {
+            let new = item
+                .get("connection")
+                .and_then(|c| c.as_str())
+                .and_then(|name| renames.iter().find(|(n, _)| n == name))
+                .map(|(_, id)| id.clone());
+            if let Some(id) = new {
+                item["connection"] = serde_json::Value::String(id);
+                changed = true;
+            }
+        }
+        if changed && let Ok(text) = serde_json::to_string(&items) {
+            let _ = write_atomic(&history, &text);
+        }
+    }
+}
+
+/// The saved connection with this id.
+pub fn by_id<'a>(saved: &'a [SavedConnection], id: &str) -> Option<&'a SavedConnection> {
+    saved.iter().find(|c| c.id == id)
+}
+
 pub fn save_connections(list: &[SavedConnection]) -> anyhow::Result<()> {
     write_atomic(&connections_path(), &serde_json::to_string_pretty(list)?)
 }
@@ -548,17 +703,13 @@ pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> anyhow::Result
     Ok(())
 }
 
-/// Put `conn` into `list`: in place of `replacing` (the profile being
-/// edited, maybe renamed) or of one with the same name, else at the end.
-/// Returns its index.
-fn upsert(
-    list: &mut Vec<SavedConnection>,
-    conn: SavedConnection,
-    replacing: Option<&str>,
-) -> usize {
-    let slot = replacing
-        .and_then(|old| list.iter().position(|c| c.name == old))
-        .or_else(|| list.iter().position(|c| c.name == conn.name));
+/// Put `conn` into `list`: in place of the one with its id, else at the end
+/// (a connection without an id gets one). Returns its index.
+fn upsert(list: &mut Vec<SavedConnection>, mut conn: SavedConnection) -> usize {
+    if conn.id.is_empty() {
+        conn.id = new_connection_id();
+    }
+    let slot = list.iter().position(|c| c.id == conn.id);
     match slot {
         Some(ix) => {
             list[ix] = conn;
@@ -574,34 +725,20 @@ fn upsert(
 /// Save one profile into the list as it is on disk *now* — writing back a
 /// list read earlier would undo changes made since (imports, last-used
 /// stamps, other windows). Returns the new list and the profile's index.
-pub fn upsert_connection(
-    conn: SavedConnection,
-    replacing: Option<&str>,
-) -> anyhow::Result<(Vec<SavedConnection>, usize)> {
+///
+/// Workspaces and tunnels know it by its id, so a rename changes nothing
+/// else.
+pub fn upsert_connection(conn: SavedConnection) -> anyhow::Result<(Vec<SavedConnection>, usize)> {
     let mut list = load_connections();
-    // A renamed profile keeps its place in every workspace.
-    if let Some(old) = replacing.filter(|old| *old != conn.name) {
-        let new = conn.name.clone();
-        crate::workspaces::update_file(|all| crate::workspaces::rename_connection(all, old, &new));
-    }
-    // …and stays the server of every tunnel that goes through it.
-    if let Some(old) = replacing.filter(|old| *old != conn.name) {
-        for ssh in list.iter_mut().filter_map(|c| c.ssh.as_mut()) {
-            if ssh.server.as_deref() == Some(old) {
-                ssh.server = Some(conn.name.clone());
-            }
-        }
-    }
-    let ix = upsert(&mut list, conn, replacing);
+    let ix = upsert(&mut list, conn);
     save_connections(&list)?;
     Ok((list, ix))
 }
 
-/// Whether a saved profile other than `except` is called `name`.
 /// Keep a server's tunnels with its profile.
-pub fn set_forwards(name: &str, forwards: Vec<Forward>) -> anyhow::Result<()> {
+pub fn set_forwards(id: &str, forwards: Vec<Forward>) -> anyhow::Result<()> {
     let mut list = load_connections();
-    if let Some(conn) = list.iter_mut().find(|c| c.name == name) {
+    if let Some(conn) = list.iter_mut().find(|c| c.id == id) {
         conn.forwards = forwards;
         save_connections(&list)?;
     }
@@ -609,19 +746,21 @@ pub fn set_forwards(name: &str, forwards: Vec<Forward>) -> anyhow::Result<()> {
 }
 
 /// Write the projects on a server to its profile.
-pub fn set_projects(name: &str, projects: Vec<ServerProject>) -> anyhow::Result<()> {
+pub fn set_projects(id: &str, projects: Vec<ServerProject>) -> anyhow::Result<()> {
     let mut list = load_connections();
-    if let Some(conn) = list.iter_mut().find(|c| c.name == name) {
+    if let Some(conn) = list.iter_mut().find(|c| c.id == id) {
         conn.projects = projects;
         save_connections(&list)?;
     }
     Ok(())
 }
 
-pub fn connection_name_taken(name: &str, except: Option<&str>) -> bool {
-    load_connections()
-        .iter()
-        .any(|c| c.name == name && Some(c.name.as_str()) != except)
+/// Whether another connection than `except` (an id) is called `name` where
+/// the two would meet: in one of the workspaces `within` (by name), or, when
+/// `within` is empty, among the connections in no workspace.
+pub fn connection_name_taken(name: &str, except: Option<&str>, within: &[String]) -> bool {
+    let workspaces = crate::workspaces::load();
+    crate::workspaces::name_clash(&load_connections(), &workspaces, name, except, within)
 }
 
 /// Connection-list groups (folders), incl. empty ones created with
@@ -654,9 +793,23 @@ pub fn remember_last_connection(conn: &SavedConnection) {
 
 pub fn last_connection() -> Option<SavedConnection> {
     let text = std::fs::read_to_string(last_connection_path()).ok()?;
-    serde_json::from_str(&text)
+    let mut conn: SavedConnection = serde_json::from_str(&text)
         .ok()
-        .filter(SavedConnection::is_valid)
+        .filter(SavedConnection::is_valid)?;
+    // Written before connections had ids: the saved one of that name (names
+    // were unique then) gives its id, and with it its Keychain items.
+    if conn.id.is_empty() {
+        let saved = load_connections();
+        let mut named = saved.iter().filter(|c| c.name == conn.name);
+        if let (Some(c), None) = (named.next(), named.next()) {
+            conn.id = c.id.clone();
+            conn.keychain_name = c.keychain_name.clone();
+        } else {
+            conn.id = id_from_name(&conn.name);
+            conn.keychain_name = Some(conn.name.clone());
+        }
+    }
+    Some(conn)
 }
 
 /// Explicit disconnect: the next launch shows the welcome screen again.
@@ -682,17 +835,27 @@ const KEYCHAIN_SERVICE: &str = "thumbi-connection";
 const LEGACY_SERVICES: [&str; 3] = ["workspace-connection", "database-postgres", "veri-postgres"];
 const LEGACY_SSH_SERVICES: [&str; 3] = ["workspace-ssh", "database-ssh", "veri-ssh"];
 
-/// Read a secret; if only the pre-rename item exists, copy it to the
-/// new service so the next read is direct.
-fn get_or_migrate(service: &str, legacy: &[&str], name: &str) -> Result<String, String> {
-    let entry = keyring::Entry::new(service, name).map_err(|e| e.to_string())?;
+/// The name a connection's Keychain items were saved under before ids.
+fn keychain_name_of(id: &str) -> Option<String> {
+    by_id(&load_connections(), id).and_then(|c| c.keychain_name.clone())
+}
+
+/// Read a connection's secret (by its id). If only an item from before ids
+/// (under its old name) or from before a rename of the app exists, copy it
+/// to the id so the next read is direct.
+fn get_or_migrate(service: &str, legacy: &[&str], id: &str) -> Result<String, String> {
+    let entry = keyring::Entry::new(service, id).map_err(|e| e.to_string())?;
     match entry.get_password() {
         Ok(p) => Ok(p),
         Err(keyring::Error::NoEntry) => {
-            // The newest earlier name that has it.
             let mut missing = keyring::Error::NoEntry.to_string();
-            for old in legacy {
-                let old = keyring::Entry::new(old, name).map_err(|e| e.to_string())?;
+            let Some(name) = keychain_name_of(id) else {
+                return Err(missing);
+            };
+            // Under its old name: this app's, then the newest earlier app
+            // name's.
+            for old in std::iter::once(&service).chain(legacy) {
+                let old = keyring::Entry::new(old, &name).map_err(|e| e.to_string())?;
                 match old.get_password() {
                     Ok(p) => {
                         let _ = entry.set_password(&p);
@@ -707,50 +870,55 @@ fn get_or_migrate(service: &str, legacy: &[&str], name: &str) -> Result<String, 
     }
 }
 
-fn keyring_entry(connection_name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, connection_name).map_err(|e| e.to_string())
+fn keyring_entry(id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SERVICE, id).map_err(|e| e.to_string())
 }
 
-pub fn save_password(connection_name: &str, password: &str) -> Result<(), String> {
-    keyring_entry(connection_name)?
+/// A connection's password, under its id.
+pub fn save_password(id: &str, password: &str) -> Result<(), String> {
+    keyring_entry(id)?
         .set_password(password)
         .map_err(|e| e.to_string())
 }
 
 const KEYCHAIN_SSH_SERVICE: &str = "thumbi-ssh";
 
-fn ssh_entry(connection_name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SSH_SERVICE, connection_name).map_err(|e| e.to_string())
+fn ssh_entry(id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYCHAIN_SSH_SERVICE, id).map_err(|e| e.to_string())
 }
 
-/// SSH password or private-key passphrase of a connection.
-pub fn save_ssh_secret(connection_name: &str, secret: &str) -> Result<(), String> {
-    ssh_entry(connection_name)?
+/// SSH password or private-key passphrase of a connection (by id).
+pub fn save_ssh_secret(id: &str, secret: &str) -> Result<(), String> {
+    ssh_entry(id)?
         .set_password(secret)
         .map_err(|e| e.to_string())
 }
 
-pub fn load_ssh_secret(connection_name: &str) -> Option<String> {
-    get_or_migrate(KEYCHAIN_SSH_SERVICE, &LEGACY_SSH_SERVICES, connection_name).ok()
+pub fn load_ssh_secret(id: &str) -> Option<String> {
+    get_or_migrate(KEYCHAIN_SSH_SERVICE, &LEGACY_SSH_SERVICES, id).ok()
 }
 
-/// Forget both secrets of a deleted connection.
-pub fn delete_secrets(connection_name: &str) {
-    if let Ok(e) = keyring_entry(connection_name) {
-        let _ = e.delete_credential();
-    }
-    if let Ok(e) = ssh_entry(connection_name) {
-        let _ = e.delete_credential();
-    }
-    for legacy in LEGACY_SERVICES.into_iter().chain(LEGACY_SSH_SERVICES) {
-        if let Ok(e) = keyring::Entry::new(legacy, connection_name) {
-            let _ = e.delete_credential();
+/// Forget both secrets of a deleted connection: under its id, and under the
+/// name they had before ids.
+pub fn delete_secrets(conn: &SavedConnection) {
+    let mut accounts = vec![conn.id.as_str()];
+    accounts.extend(conn.keychain_name.as_deref());
+    for account in accounts.into_iter().filter(|a| !a.is_empty()) {
+        let services = [KEYCHAIN_SERVICE, KEYCHAIN_SSH_SERVICE]
+            .into_iter()
+            .chain(LEGACY_SERVICES)
+            .chain(LEGACY_SSH_SERVICES);
+        for service in services {
+            if let Ok(e) = keyring::Entry::new(service, account) {
+                let _ = e.delete_credential();
+            }
         }
     }
 }
 
-pub fn load_password(connection_name: &str) -> Result<String, String> {
-    get_or_migrate(KEYCHAIN_SERVICE, &LEGACY_SERVICES, connection_name)
+/// A connection's password (by id).
+pub fn load_password(id: &str) -> Result<String, String> {
+    get_or_migrate(KEYCHAIN_SERVICE, &LEGACY_SERVICES, id)
 }
 
 // ---- sqlx over a dedicated tokio runtime ----
@@ -2279,6 +2447,7 @@ mod tests {
     fn vm() -> SavedConnection {
         SavedConnection {
             engine: crate::engine::Engine::Ssh,
+            id: "vm-id".into(),
             name: "vm".into(),
             host: "10.0.0.9".into(),
             port: 2200,
@@ -2294,24 +2463,24 @@ mod tests {
             port: 22,
             user: "root".into(),
             key_path: None,
-            server: Some("vm".into()),
+            server: Some("vm-id".into()),
         };
-        // The server as it is now, and whose password signs in.
+        // The server as it is now, and whose password signs in (its id).
         let (now, signs_in) = resolve_tunnel(&snapshot, &[vm()]);
         assert_eq!(
             (now.host.as_str(), now.port, now.user.as_str()),
             ("10.0.0.9", 2200, "deploy")
         );
-        assert_eq!(signs_in.as_deref(), Some("vm"));
+        assert_eq!(signs_in.as_deref(), Some("vm-id"));
         // The server is gone: what it was when saved.
         let (kept, signs_in) = resolve_tunnel(&snapshot, &[]);
         assert_eq!(kept.host, "10.0.0.1");
         assert_eq!(signs_in, None);
-        // A database called "vm" is not a server to go through.
+        // A database with that id is not a server to go through.
         let (kept, _) = resolve_tunnel(
             &snapshot,
             &[SavedConnection {
-                name: "vm".into(),
+                id: "vm-id".into(),
                 ..dev_default()
             }],
         );
@@ -2371,7 +2540,7 @@ mod tests {
             key_path: None,
             server: None,
         });
-        assert_eq!(matching_server(&pg, &[vm()]).as_deref(), Some("vm"));
+        assert_eq!(matching_server(&pg, &[vm()]).as_deref(), Some("vm-id"));
         pg.ssh.as_mut().expect("ssh").user = "root".into();
         assert_eq!(matching_server(&pg, &[vm()]), None);
     }
@@ -2431,19 +2600,88 @@ mod tests {
     }
 
     #[test]
-    fn upsert_adds_replaces_and_renames() {
-        let mut list = vec![named("a"), named("b")];
-        // New name: appended.
-        assert_eq!(upsert(&mut list, named("c"), None), 2);
-        // Same name: replaced in place.
-        let mut b = named("b");
+    fn old_files_get_ids_and_their_settings_follow() {
+        let dir = scratch("ids");
+        let path = dir.join("connections.json");
+        // A file from before ids: a server, and a database through it.
+        let mut pg = named("Shop DB");
+        pg.ssh = Some(SshConfig {
+            host: "10.0.0.1".into(),
+            port: 22,
+            user: "root".into(),
+            key_path: None,
+            server: Some("Box".into()),
+        });
+        let mut vm = named("Box");
+        vm.engine = crate::engine::Engine::Ssh;
+        let mut text = serde_json::to_string(&vec![pg, vm]).unwrap();
+        text = text
+            .replace(r#""id":"","#, "")
+            .replace(r#""keychain_name":null,"#, "");
+        assert!(!text.contains(r#""id""#), "an old file has no ids");
+        std::fs::write(&path, &text).unwrap();
+        // Settings kept by name, and one that only starts like a name.
+        let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        write(
+            "column_widths.json",
+            r#"{"Shop DB/shop/public.users":{"id":40},"Shop DBX/a":{}}"#,
+        );
+        write("s3-places.json", r#"{"Box":{}}"#);
+        write(
+            "history.json",
+            r#"[{"at":"2026-01-01T00:00:00+00:00","sql":"select 1","connection":"Shop DB","database":"shop","ms":1,"ok":true}]"#,
+        );
+
+        let list = load_connections_from(&path);
+        let (shop, ssh) = (&list[0], &list[1]);
+        assert_eq!(shop.id, id_from_name("Shop DB"));
+        assert_eq!(shop.keychain_name.as_deref(), Some("Shop DB"));
+        assert_ne!(shop.id, ssh.id);
+        // The tunnel names its server by id now.
+        assert_eq!(
+            shop.ssh.as_ref().unwrap().server.as_deref(),
+            Some(ssh.id.as_str())
+        );
+        // Written back: the next read is the same, and changes nothing.
+        let again = load_connections_from(&path);
+        assert_eq!(again[0].id, shop.id);
+        assert_eq!(again[0].keychain_name.as_deref(), Some("Shop DB"));
+        // What was kept under each name is under its id.
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        let widths = read("column_widths.json");
+        assert!(
+            widths.contains(&format!("{}/shop/public.users", shop.id)),
+            "{widths}"
+        );
+        assert!(widths.contains("Shop DBX/a"), "another name is left alone");
+        assert!(read("s3-places.json").contains(&ssh.id));
+        assert!(read("history.json").contains(&format!(r#""connection":"{}""#, shop.id)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_adds_replaces_and_renames_by_id() {
+        let with_id = |id: &str, name: &str| SavedConnection {
+            id: id.into(),
+            ..named(name)
+        };
+        let mut list = vec![with_id("1", "a"), with_id("2", "b")];
+        // New id: appended.
+        assert_eq!(upsert(&mut list, with_id("3", "c")), 2);
+        // Same id: replaced in place.
+        let mut b = with_id("2", "b");
         b.port = 1;
-        assert_eq!(upsert(&mut list, b, None), 1);
+        assert_eq!(upsert(&mut list, b), 1);
         assert_eq!(list[1].port, 1);
-        // Edited profile renamed: replaces the old slot, no duplicate.
-        assert_eq!(upsert(&mut list, named("a2"), Some("a")), 0);
+        // Renamed: still its own slot, no duplicate.
+        assert_eq!(upsert(&mut list, with_id("1", "a2")), 0);
+        // Same name, another id (another workspace's "b"): a second one.
+        assert_eq!(upsert(&mut list, with_id("4", "b")), 3);
         let names: Vec<_> = list.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["a2", "b", "c"]);
+        assert_eq!(names, ["a2", "b", "c", "b"]);
+        // No id yet: given one.
+        let ix = upsert(&mut list, named("d"));
+        assert!(!list[ix].id.is_empty());
     }
 
     fn dev_opts() -> PgConnectOptions {

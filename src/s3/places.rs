@@ -68,7 +68,7 @@ fn load_all() -> BTreeMap<String, Places> {
         .unwrap_or_default()
 }
 
-/// The places of the connection named `connection`.
+/// The places of a connection (by id).
 pub fn load(connection: &str) -> Places {
     load_all().remove(connection).unwrap_or_default()
 }

@@ -57,9 +57,9 @@ fn save_server_connection(server: &Server) -> Result<(), String> {
         return Ok(());
     };
     if let Some(secret) = server.secret() {
-        db::save_password(&connection.name, secret)?;
+        db::save_password(&connection.id, secret)?;
     }
-    db::upsert_connection(connection, None)
+    db::upsert_connection(connection)
         .map(|_| ())
         .map_err(|e| format!("{e:#}"))
 }
@@ -273,9 +273,9 @@ impl ThumbiApp {
         let Some(server) = self.server_by_id(id) else {
             return;
         };
-        let name = server.connection_name();
+        let conn_id = server.connection_id();
         // (Deleted by hand since: put it back.)
-        if !self.form.saved.iter().any(|c| c.name == name) {
+        if !self.form.saved.iter().any(|c| c.id == conn_id) {
             let _ = save_server_connection(&server);
             self.reload_saved_connections(cx);
         }
@@ -303,7 +303,8 @@ impl ThumbiApp {
                     Ok(()) => {
                         if let Some(web) = &web {
                             cx.open_url(web);
-                        } else if let Some(ix) = this.form.saved.iter().position(|c| c.name == name)
+                        } else if let Some(ix) =
+                            this.form.saved.iter().position(|c| c.id == conn_id)
                         {
                             this.servers.shown = false;
                             this.on_pick_saved(ix, true, window, cx);
@@ -348,12 +349,12 @@ impl ThumbiApp {
                             this.persist_servers();
                             servers::tidy(&this.servers.list);
                             // Its saved connection goes with it.
-                            let name = server.connection_name();
-                            if let Some(at) = this.form.saved.iter().position(|c| c.name == name) {
-                                this.form.saved.remove(at);
-                                db::delete_secrets(&name);
+                            let conn_id = server.connection_id();
+                            if let Some(at) = this.form.saved.iter().position(|c| c.id == conn_id) {
+                                let gone = this.form.saved.remove(at);
+                                db::delete_secrets(&gone);
                                 let _ = db::save_connections(&this.form.saved);
-                                this.forget_in_workspaces(&name, cx);
+                                this.forget_in_workspaces(&conn_id, cx);
                             }
                             // And the group made for local servers, once empty.
                             let group = servers::GROUP;
@@ -439,8 +440,8 @@ impl ThumbiApp {
         self.servers.list[at].port = port;
         self.persist_servers();
         // The saved connection follows.
-        let name = old.connection_name();
-        if let Some(conn) = self.form.saved.iter_mut().find(|c| c.name == name) {
+        let conn_id = old.connection_id();
+        if let Some(conn) = self.form.saved.iter_mut().find(|c| c.id == conn_id) {
             conn.port = port;
             if let Some(s3) = conn.s3.as_mut() {
                 s3.endpoint = new.s3_endpoint();

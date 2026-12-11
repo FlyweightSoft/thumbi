@@ -108,10 +108,11 @@ impl ThumbiApp {
         .detach();
     }
 
+    /// What the history is kept under: the connection's id.
     fn history_connection(&self) -> String {
         self.active_conn
             .as_ref()
-            .map(|(c, _)| c.name.clone())
+            .map(|(c, _)| c.id.clone())
             .unwrap_or_default()
     }
 

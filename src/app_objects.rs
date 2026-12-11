@@ -226,7 +226,7 @@ impl ThumbiApp {
         let pre = self
             .active_conn
             .as_ref()
-            .map(|(c, _)| (c.name.clone(), c.database.clone()));
+            .map(|(c, _)| (c.id.clone(), c.database.clone()));
         // The password this workspace connected with (maybe not stored).
         let session = self.active_conn.as_ref().map(|(_, pw)| pw.clone());
         crate::backup::BackupWindow::open(mode, pre, session, cx);
@@ -496,7 +496,7 @@ impl ThumbiApp {
     fn group_scope(&self) -> String {
         format!(
             "{}/{}/{}",
-            self.active_name,
+            self.active_id,
             self.current_database(),
             self.current_schema
         )

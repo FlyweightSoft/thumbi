@@ -606,8 +606,9 @@ fn add_contexts(
                     continue;
                 }
             };
-        // The same cluster saved before (by this name) is left as it is.
-        if db::connection_name_taken(&c.name, None) {
+        // The same cluster saved before (by this name, outside workspaces)
+        // is left as it is.
+        if db::connection_name_taken(&c.name, None, &[]) {
             skipped.push(format!("{} (already saved)", c.name));
             continue;
         }
@@ -632,7 +633,9 @@ fn add_contexts(
         };
         let (host, port) = crate::conn_kube::host_port(&profile.server);
         let conn = db::SavedConnection {
+            id: db::new_connection_id(),
             name: c.name.clone(),
+            keychain_name: None,
             host,
             port,
             database: profile.namespace.clone(),
@@ -641,10 +644,10 @@ fn add_contexts(
         };
         // A linked one reads its secret from the file each time.
         if linked.is_none() && !secret.is_empty() {
-            db::save_password(&conn.name, &secret)
+            db::save_password(&conn.id, &secret)
                 .map_err(|e| format!("{}: {e}", db::CREDENTIAL_STORE))?;
         }
-        db::upsert_connection(conn, None).map_err(|e| format!("Save failed: {e:#}"))?;
+        db::upsert_connection(conn).map_err(|e| format!("Save failed: {e:#}"))?;
         added.push(c.name.clone());
     }
     Ok((added, skipped))

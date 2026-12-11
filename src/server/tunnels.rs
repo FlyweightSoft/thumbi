@@ -30,7 +30,8 @@ struct Rule {
 }
 
 pub struct TunnelsView {
-    conn_name: String,
+    /// The server's saved connection (its id).
+    conn_id: String,
     session: Arc<Session>,
     rules: Vec<Rule>,
     next_id: usize,
@@ -114,7 +115,7 @@ impl TunnelsView {
             })
             .collect();
         Self {
-            conn_name: conn.name.clone(),
+            conn_id: conn.id.clone(),
             session,
             next_id: rules.len(),
             rules,
@@ -137,12 +138,12 @@ impl TunnelsView {
 
     /// Write the rules to the server's profile.
     fn save(&self, cx: &mut Context<Self>) {
-        let name = self.conn_name.clone();
+        let id = self.conn_id.clone();
         let forwards: Vec<Forward> = self.rules.iter().map(|r| r.forward.clone()).collect();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { crate::db::set_forwards(&name, forwards) })
+                .spawn(async move { crate::db::set_forwards(&id, forwards) })
                 .await;
             cx.update(|cx| {
                 match saved {

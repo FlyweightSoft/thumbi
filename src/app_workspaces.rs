@@ -389,7 +389,7 @@ impl ThumbiApp {
                         self.form
                             .saved
                             .iter()
-                            .any(|c| c.name == *conn && c.tag == Some(local))
+                            .any(|c| c.id == *conn && c.tag == Some(local))
                     })
             });
         self.env_filter = has_local.then_some(local);
@@ -503,20 +503,54 @@ impl ThumbiApp {
         .detach();
     }
 
-    /// Put a saved connection into a workspace, or take it out.
+    /// Put a saved connection (by id) into a workspace, or take it out.
     pub(super) fn toggle_in_workspace(
         &mut self,
         workspace: &str,
         connection: &str,
         cx: &mut Context<Self>,
     ) {
+        let adding = self
+            .workspaces
+            .iter()
+            .find(|w| w.name == workspace)
+            .is_some_and(|w| !w.connections.iter().any(|c| c == connection));
+        if adding && self.name_clash_in(workspace, connection, cx) {
+            return;
+        }
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == workspace) {
             w.toggle(connection);
             self.persist_workspaces(cx);
         }
     }
 
-    /// The workspaces' names, and whether each holds `connection`.
+    /// Whether `workspace` already has a connection called what `connection`
+    /// (an id) is; says so when it does. A workspace's names are its own:
+    /// two "Database"s in one can't be told apart.
+    fn name_clash_in(&mut self, workspace: &str, connection: &str, cx: &mut Context<Self>) -> bool {
+        let Some(name) = crate::db::by_id(&self.form.saved, connection).map(|c| c.name.clone())
+        else {
+            return false;
+        };
+        let within = [workspace.to_string()];
+        if !workspaces::name_clash(
+            &self.form.saved,
+            &self.workspaces,
+            &name,
+            Some(connection),
+            &within,
+        ) {
+            return false;
+        }
+        self.toast(
+            false,
+            format!("“{workspace}” has a connection named “{name}” already. Rename one first."),
+        );
+        cx.notify();
+        true
+    }
+
+    /// The workspaces' names, and whether each holds `connection` (an id).
     pub(crate) fn workspaces_with(&self, connection: &str) -> Vec<(String, bool)> {
         self.workspaces
             .iter()
@@ -529,13 +563,22 @@ impl ThumbiApp {
             .collect()
     }
 
-    /// Put a saved connection into a workspace (nothing when it is there).
+    /// Put a saved connection (by id) into a workspace (nothing when it is
+    /// there).
     pub(crate) fn add_to_workspace(
         &mut self,
         workspace: &str,
         connection: &str,
         cx: &mut Context<Self>,
     ) {
+        let there = self
+            .workspaces
+            .iter()
+            .find(|w| w.name == workspace)
+            .is_some_and(|w| w.connections.iter().any(|c| c == connection));
+        if !there && self.name_clash_in(workspace, connection, cx) {
+            return;
+        }
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == workspace)
             && !w.connections.iter().any(|c| c == connection)
         {
@@ -559,7 +602,7 @@ impl ThumbiApp {
         }
     }
 
-    /// A connection was deleted: no workspace keeps its name.
+    /// A connection (by id) was deleted: no workspace keeps it.
     pub(super) fn forget_in_workspaces(&mut self, connection: &str, cx: &mut Context<Self>) {
         if workspaces::forget_connection(&mut self.workspaces, connection) {
             self.persist_workspaces(cx);
@@ -733,7 +776,7 @@ impl ThumbiApp {
         cx: &mut App,
     ) -> Option<Entity<PopupMenu>> {
         let app = cx.global::<ThumbiHandle>().0.read(cx);
-        let connection = app.form.saved.get(ix)?.name.clone();
+        let connection = app.form.saved.get(ix)?.id.clone();
         let spaces: Vec<(String, bool)> = app
             .workspaces
             .iter()
@@ -1066,7 +1109,7 @@ impl ThumbiApp {
                 // What it reaches, at a glance: its connections' engines.
                 let mut engines = Vec::new();
                 for conn in &w.connections {
-                    if let Some(c) = self.form.saved.iter().find(|c| c.name == *conn)
+                    if let Some(c) = crate::db::by_id(&self.form.saved, conn)
                         && !engines.contains(&c.engine)
                     {
                         engines.push(c.engine);
@@ -1335,12 +1378,12 @@ impl ThumbiApp {
         };
         let t = cx.theme();
         let (muted, border) = (t.muted_foreground, t.border);
-        let inside = self.workspaces[wix].connections.contains(&conn.name);
+        let inside = self.workspaces[wix].connections.contains(&conn.id);
         let mut detail = conn.engine.label().to_string();
         if let Some(folder) = &conn.folder {
             detail.push_str(&format!(" · {folder}"));
         }
-        let (workspace, connection) = (self.workspaces[wix].name.clone(), conn.name.clone());
+        let (workspace, connection) = (self.workspaces[wix].name.clone(), conn.id.clone());
         div()
             .flex()
             .items_center()
@@ -1363,7 +1406,8 @@ impl ThumbiApp {
                     .flex_none()
                     .text_size(zrem(13.))
                     .font_family(crate::settings::ui_font())
-                    .child(conn.name.clone()),
+                    // (Another workspace's "Database" says whose it is.)
+                    .child(workspaces::qualified_name(&self.workspaces, conn)),
             )
             .child(
                 div()
@@ -1391,13 +1435,7 @@ impl ThumbiApp {
         let tags: Vec<Option<ConnTag>> = w
             .connections
             .iter()
-            .map(|name| {
-                self.form
-                    .saved
-                    .iter()
-                    .find(|c| c.name == *name)
-                    .and_then(|c| c.tag)
-            })
+            .map(|id| crate::db::by_id(&self.form.saved, id).and_then(|c| c.tag))
             .collect();
         let count = |tag: ConnTag| tags.iter().filter(|t| **t == Some(tag)).count();
         let mut choices: Vec<(Option<ConnTag>, String, usize)> = Vec::new();
@@ -1655,7 +1693,7 @@ impl ThumbiApp {
             let found: Vec<Option<usize>> = w
                 .connections
                 .iter()
-                .map(|name| self.form.saved.iter().position(|c| c.name == *name))
+                .map(|id| self.form.saved.iter().position(|c| c.id == *id))
                 .collect();
             let shown: Vec<Option<usize>> = found
                 .iter()
@@ -1676,15 +1714,21 @@ impl ThumbiApp {
                 },
                 Some({
                     // One menu for both ways in: a new connection made
-                    // here, or one already saved, picked by name.
+                    // here, or one already saved, picked by name (with its
+                    // workspace: another's "Database" says whose).
                     let this = cx.entity();
                     let workspace = w.name.clone();
-                    let others: Vec<String> = self
+                    let others: Vec<(String, String)> = self
                         .form
                         .saved
                         .iter()
-                        .map(|c| c.name.clone())
-                        .filter(|name| !w.connections.contains(name))
+                        .filter(|c| !w.connections.contains(&c.id))
+                        .map(|c| {
+                            (
+                                c.id.clone(),
+                                workspaces::qualified_name(&self.workspaces, c),
+                            )
+                        })
                         .collect();
                     Button::new("ws-add-conn")
                         .toolbar_icon(IconName::Plus)
@@ -1708,13 +1752,13 @@ impl ThumbiApp {
                                 return menu;
                             }
                             menu = menu.separator().label("Add a Saved Connection");
-                            for name in &others {
-                                let (this, workspace, name) =
-                                    (this.clone(), workspace.clone(), name.clone());
-                                menu = menu.item(PopupMenuItem::new(name.clone()).on_click(
+                            for (id, label) in &others {
+                                let (this, workspace, id) =
+                                    (this.clone(), workspace.clone(), id.clone());
+                                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
                                     move |_, _, cx| {
                                         this.update(cx, |app, cx| {
-                                            app.add_to_workspace(&workspace, &name, cx)
+                                            app.add_to_workspace(&workspace, &id, cx)
                                         });
                                     },
                                 ));

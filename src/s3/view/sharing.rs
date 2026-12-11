@@ -81,7 +81,7 @@ impl StoreView {
         };
         let key = entry.map(|e| e.key).unwrap_or_else(|| self.prefix.clone());
         let secret = with_secret
-            .then(|| crate::db::load_password(&self.conn.name).ok())
+            .then(|| crate::db::load_password(&self.conn.id).ok())
             .flatten();
         let target = Target {
             endpoint: self.store.endpoint(),
@@ -143,14 +143,14 @@ impl StoreView {
     pub(super) fn note_visit(&mut self) {
         if let Some(place) = self.here() {
             self.places.visited(place);
-            places::save(&self.conn.name, &self.places);
+            places::save(&self.conn.id, &self.places);
         }
     }
 
     pub(super) fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
         if let Some(place) = self.here() {
             self.places.toggle(place);
-            places::save(&self.conn.name, &self.places);
+            places::save(&self.conn.id, &self.places);
             cx.notify();
         }
     }
@@ -591,7 +591,7 @@ impl StoreView {
             self.attach_split(store, conn, cx);
             return;
         };
-        let secret = crate::db::load_password(&conn.name).unwrap_or_default();
+        let secret = crate::db::load_password(&conn.id).unwrap_or_default();
         let label = format!("Open {}", conn.name);
         let id = self.next_job;
         self.next_job += 1;
@@ -671,7 +671,7 @@ impl StoreView {
                 .into_any_element();
         }
         let this = cx.entity();
-        let own = self.conn.name.clone();
+        let own = self.conn.id.clone();
         Button::new("s3-split")
             .small()
             .ghost()
@@ -686,18 +686,19 @@ impl StoreView {
                 }));
                 let others: Vec<crate::db::SavedConnection> = crate::db::load_connections()
                     .into_iter()
-                    .filter(|c| c.engine == crate::engine::Engine::S3 && c.name != own)
+                    .filter(|c| c.engine == crate::engine::Engine::S3 && c.id != own)
                     .collect();
+                // (Named with their workspace: each may have a "File Storage".)
+                let workspaces = crate::workspaces::load();
                 if !others.is_empty() {
                     menu = menu.separator().label("Another S3 Connection");
                 }
                 for conn in others {
                     let this = this.clone();
-                    menu = menu.item(PopupMenuItem::new(conn.name.clone()).on_click(
-                        move |_, _, cx| {
-                            this.update(cx, |view, cx| view.open_split(Some(conn.clone()), cx))
-                        },
-                    ));
+                    let label = crate::workspaces::qualified_name(&workspaces, &conn);
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        this.update(cx, |view, cx| view.open_split(Some(conn.clone()), cx))
+                    }));
                 }
                 menu
             })

@@ -148,6 +148,12 @@ impl Server {
         format!("Local {}", self.title())
     }
 
+    /// The id of its saved connection: from its first name, as a connection
+    /// from before ids gets, so either way it is the same one.
+    pub fn connection_id(&self) -> String {
+        crate::db::id_from_name(&self.connection_name())
+    }
+
     /// The unpacked programs.
     pub fn programs(&self) -> PathBuf {
         root().join("programs").join(self.id())
@@ -253,7 +259,9 @@ impl Server {
         });
         Some(crate::db::SavedConnection {
             engine: self.kind.engine()?,
+            id: self.connection_id(),
             name: self.connection_name(),
+            keychain_name: None,
             host: "127.0.0.1".to_string(),
             port: self.port,
             database: database.to_string(),
@@ -412,6 +420,7 @@ mod tests {
             ("Local PostgreSQL 17.12", 5433, "postgres")
         );
         assert_eq!(c.host, "127.0.0.1");
+        assert_eq!(c.id, s.connection_id(), "found again by id");
         assert_eq!(server(Kind::Redis, "7.4.12", 6379).title(), "Redis 7.4.12");
     }
 

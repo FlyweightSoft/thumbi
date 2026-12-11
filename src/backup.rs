@@ -899,9 +899,10 @@ impl BackupWindow {
                 this.submit_password(cx);
             }
         }));
+        // Typed passwords, by connection id.
         let mut passwords = std::collections::HashMap::new();
-        if let (Some((name, _)), Some(pw)) = (&preselect, session) {
-            passwords.insert(name.clone(), pw);
+        if let (Some((id, _)), Some(pw)) = (&preselect, session) {
+            passwords.insert(id.clone(), pw);
         }
         let tools = installed_tools();
         let mut this = BackupWindow {
@@ -939,8 +940,8 @@ impl BackupWindow {
             store_password: false,
             _subs: subs,
         };
-        if let Some((conn, database)) = preselect
-            && let Some(ix) = this.conns.iter().position(|c| c.name == conn)
+        if let Some((id, database)) = preselect
+            && let Some(ix) = this.conns.iter().position(|c| c.id == id)
         {
             this.pick_connection(ix, Some(database), cx);
         }
@@ -973,15 +974,15 @@ impl BackupWindow {
         self.saved = None;
         self.needs_password = false;
         cx.notify();
-        let typed = self.passwords.get(&conn.name).cloned();
+        let typed = self.passwords.get(&conn.id).cloned();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let stored = match typed {
                 Some(pw) => Some(pw),
                 None => {
                     cx.background_executor()
                         .spawn({
-                            let name = conn.name.clone();
-                            async move { db::load_password(&name).ok() }
+                            let id = conn.id.clone();
+                            async move { db::load_password(&id).ok() }
                         })
                         .await
                 }
@@ -1050,7 +1051,7 @@ impl BackupWindow {
     /// only when asked to).
     fn submit_password(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.selected else { return };
-        let Some(name) = self.conns.get(ix).map(|c| c.name.clone()) else {
+        let Some(id) = self.conns.get(ix).map(|c| c.id.clone()) else {
             return;
         };
         let pw = self.password.read(cx).value().to_string();
@@ -1058,11 +1059,11 @@ impl BackupWindow {
             return;
         }
         if self.store_password
-            && let Err(e) = db::save_password(&name, &pw)
+            && let Err(e) = db::save_password(&id, &pw)
         {
             self.notice = Some((false, format!("{} error: {e}", db::CREDENTIAL_STORE)));
         }
-        self.passwords.insert(name, pw);
+        self.passwords.insert(id, pw);
         let database = self.selected_db.clone();
         self.pick_connection(ix, database, cx);
     }

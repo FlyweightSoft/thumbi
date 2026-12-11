@@ -81,12 +81,13 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(name) = self.form.saved.get(ix).map(|c| c.name.clone()) else {
+        let Some(id) = self.form.saved.get(ix).map(|c| c.id.clone()) else {
             return;
         };
-        if name == self.active_name {
+        if id == self.active_id {
             return;
         }
+        let name = self.connection_labels().swap_remove(ix);
         let Some(lost) = self.lost_work(cx) else {
             self.switch_connection(ix, window, cx);
             return;
@@ -105,7 +106,7 @@ impl ThumbiApp {
             }
             let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
                 // The list may have changed while the prompt was up.
-                if let Some(ix) = this.form.saved.iter().position(|c| c.name == name) {
+                if let Some(ix) = this.form.saved.iter().position(|c| c.id == id) {
                     this.switch_connection(ix, window, cx);
                 }
             });
@@ -132,7 +133,7 @@ impl ThumbiApp {
         };
         let t = cx.theme();
         let (muted, fg, accent) = (t.muted_foreground, t.foreground, t.accent);
-        let active = conn.name == self.active_name;
+        let active = conn.id == self.active_id;
         let connecting = self.form.busy && self.form.selected == Some(ix);
         let icon = match crate::icons::engine_logo(conn.engine) {
             Some(bytes) => Icon::default().data(bytes),
@@ -177,7 +178,7 @@ impl ThumbiApp {
                             .font_family(crate::settings::ui_font())
                             .text_color(if active { fg } else { muted })
                             .when(active, |this| this.font_weight(FontWeight::MEDIUM))
-                            .child(conn.name.clone()),
+                            .child(crate::workspaces::qualified_name(&self.workspaces, conn)),
                     )
                     .children(conn.tag.map(|tag| {
                         div()
@@ -361,7 +362,7 @@ impl ThumbiApp {
                 }
                 Line::Conn(ix, indent) => {
                     list = list.child(self.tree_connection_row(ix, indent, cx));
-                    if saved[ix].name == self.active_name
+                    if saved[ix].id == self.active_id
                         && let Some(o) = objects.take()
                         && !self.active_conn_folded
                     {
@@ -375,7 +376,7 @@ impl ThumbiApp {
         // group stays hidden with it — that's what folding means.
         if let Some(o) = objects.take()
             && !self.active_name.is_empty()
-            && !saved.iter().any(|c| c.name == self.active_name)
+            && !saved.iter().any(|c| c.id == self.active_id)
         {
             list = list
                 .child(

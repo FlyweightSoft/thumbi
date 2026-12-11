@@ -376,7 +376,9 @@ impl ConnDialog {
     fn blank() -> db::SavedConnection {
         db::SavedConnection {
             engine: crate::engine::Engine::Postgres,
+            id: String::new(),
             name: String::new(),
+            keychain_name: None,
             host: "127.0.0.1".to_string(),
             port: 5432,
             database: "postgres".to_string(),
@@ -403,6 +405,9 @@ impl ConnDialog {
         if as_copy {
             conn.name = format!("{} copy", conn.name);
             conn.last_used = None;
+            // A copy is a connection of its own (its own Keychain items).
+            conn.id = String::new();
+            conn.keychain_name = None;
         }
         cx.set_global(AdoptInto(None));
         Self::open_with(Some(conn), !as_copy, cx);
@@ -451,7 +456,7 @@ impl ConnDialog {
                 let initial = conn.clone().unwrap_or_else(Self::blank);
                 let mut form = ConnectionForm::new(window, cx, &initial);
                 if editing {
-                    form.editing = Some(initial.name.clone());
+                    form.editing = Some(initial.id.clone());
                 }
                 let view = cx.new(|cx| ConnDialog::new(form, window, cx));
                 let focus = view.read(cx).focus.clone();
@@ -530,7 +535,7 @@ impl ConnDialog {
         self.form.notice = Some((true, "Testing connection…".to_string()));
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
-            let password = ConnectionForm::password_in_background(cx, &conn.name, typed).await;
+            let password = ConnectionForm::password_in_background(cx, &conn.id, typed).await;
             let result = db::test_connect(conn, password, Some(ssh_secret)).await;
             let _ = weak.update(cx, |this: &mut ConnDialog, cx| {
                 this.form.busy = false;
@@ -544,15 +549,30 @@ impl ConnDialog {
         .detach();
     }
 
-    /// A new profile (or a rename) may not take an existing profile's name:
-    /// saving would silently replace that profile.
+    /// A name is the connection's within each workspace it is in: two
+    /// "Database"s may not share one (nor two connections in no workspace),
+    /// but every workspace can have its own.
     fn name_taken_notice(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        if !db::connection_name_taken(name, self.form.editing.as_deref()) {
+        // Where it is (editing) or is going (new, from a workspace's page).
+        let within = match &self.form.editing {
+            Some(id) => crate::workspaces::holding(&crate::workspaces::load(), id),
+            None => cx
+                .try_global::<AdoptInto>()
+                .and_then(|a| a.0.clone())
+                .into_iter()
+                .collect(),
+        };
+        if !db::connection_name_taken(name, Some(&self.form.id), &within) {
             return false;
         }
+        let place = match within.as_slice() {
+            [] => "outside workspaces".to_string(),
+            [one] => format!("in “{one}”"),
+            _ => "in one of its workspaces".to_string(),
+        };
         self.form.notice = Some((
             false,
-            format!("A connection named “{name}” already exists. Pick another name."),
+            format!("A connection named “{name}” is already {place}. Pick another name."),
         ));
         cx.notify();
         true
@@ -562,8 +582,7 @@ impl ConnDialog {
     /// (empty keeps the saved one).
     fn secrets(&self, conn: &db::SavedConnection, password: &str, ssh_secret: &str) -> Secrets {
         Secrets {
-            name: conn.name.clone(),
-            renamed_from: self.form.editing.clone(),
+            id: conn.id.clone(),
             save_password: self.form.save_password,
             password: password.to_string(),
             ssh: conn.ssh.is_some(),
@@ -578,14 +597,13 @@ impl ConnDialog {
         conn: &db::SavedConnection,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        // Editing an existing profile: replace it in place; otherwise add or
-        // update by name.
+        // Saved under its id: in place when editing, else added.
         let original = self.form.editing.clone();
-        let (list, ix) = db::upsert_connection(conn.clone(), original.as_deref())
-            .map_err(|e| format!("Save failed: {e:#}"))?;
+        let (list, ix) =
+            db::upsert_connection(conn.clone()).map_err(|e| format!("Save failed: {e:#}"))?;
         self.form.saved = list;
         self.form.selected = Some(ix);
-        self.form.editing = Some(conn.name.clone());
+        self.form.editing = Some(conn.id.clone());
         // The welcome screen lists saved connections — show it now, not only
         // after a restart.
         let main = cx.global::<ThumbiHandle>().0.clone();
@@ -597,7 +615,7 @@ impl ConnDialog {
         main.update(cx, |app, cx| {
             app.reload_saved_connections(cx);
             if let Some(workspace) = adopt {
-                app.adopt_into_workspace(&workspace, &conn.name, cx);
+                app.adopt_into_workspace(&workspace, &conn.id, cx);
             }
         });
         Ok(())
@@ -684,7 +702,7 @@ impl ConnDialog {
         cx.notify();
         let dialog_window = window.window_handle();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
-            let password = ConnectionForm::password_in_background(cx, &conn.name, typed).await;
+            let password = ConnectionForm::password_in_background(cx, &conn.id, typed).await;
             let result = db::open(conn.clone(), password.clone(), Some(ssh_secret)).await;
             // Connected: keep the profile's secrets (Keychain, off the UI
             // thread); the profile itself is written below.
@@ -735,9 +753,9 @@ impl ConnDialog {
 /// The Keychain side of saving a profile: gathered on the UI thread, written
 /// off it (a Keychain call can wait on a macOS access prompt).
 struct Secrets {
-    name: String,
-    /// The profile's name before this save (a rename moves its secrets).
-    renamed_from: Option<String>,
+    /// The connection's id: its Keychain items are under it, so a rename
+    /// moves nothing.
+    id: String,
     save_password: bool,
     /// The typed password; empty keeps the saved one.
     password: String,
@@ -755,8 +773,8 @@ impl Secrets {
         // leaves the user locked out on restart with no explanation.
         let mut warning = None;
         if self.save_password && !self.password.is_empty() {
-            db::save_password(&self.name, &self.password).map_err(store_err)?;
-            warning = match db::load_password(&self.name) {
+            db::save_password(&self.id, &self.password).map_err(store_err)?;
+            warning = match db::load_password(&self.id) {
                 Ok(back) if back == self.password => None,
                 Ok(_) => Some(format!(
                     "the {} gave back a different password",
@@ -769,20 +787,7 @@ impl Secrets {
             };
         }
         if self.ssh && !self.ssh_secret.is_empty() {
-            db::save_ssh_secret(&self.name, &self.ssh_secret).map_err(store_err)?;
-        }
-        if let Some(old) = self.renamed_from.filter(|old| *old != self.name) {
-            if self.password.is_empty()
-                && let Ok(pw) = db::load_password(&old)
-            {
-                let _ = db::save_password(&self.name, &pw);
-            }
-            if self.ssh_secret.is_empty()
-                && let Some(sec) = db::load_ssh_secret(&old)
-            {
-                let _ = db::save_ssh_secret(&self.name, &sec);
-            }
-            db::delete_secrets(&old);
+            db::save_ssh_secret(&self.id, &self.ssh_secret).map_err(store_err)?;
         }
         Ok(warning)
     }
@@ -1039,15 +1044,19 @@ impl ConnDialog {
         let through = self
             .form
             .tunnel_server()
-            .map(|s| (s.name.clone(), format!("{}@{}:{}", s.user, s.host, s.port)));
+            .map(|s| (s.id.clone(), format!("{}@{}:{}", s.user, s.host, s.port)));
         let server_pick = (!servers.is_empty()).then(|| {
             let this = cx.entity();
-            let current = through.as_ref().map(|(name, _)| name.clone());
+            let current = through.as_ref().map(|(id, _)| id.clone());
+            let current_label = current.as_ref().and_then(|id| {
+                servers
+                    .iter()
+                    .find(|(sid, _)| sid == id)
+                    .map(|(_, label)| label.clone())
+            });
             let button = crate::ui::select_button(
                 "dlg-ssh-server",
-                current
-                    .clone()
-                    .unwrap_or_else(|| "Enter details…".to_string()),
+                current_label.unwrap_or_else(|| "Enter details…".to_string()),
             )
             .dropdown_menu(move |mut menu, _, _| {
                 let pick = |to: Option<String>| {
@@ -1061,11 +1070,11 @@ impl ConnDialog {
                         });
                     }
                 };
-                for name in &servers {
+                for (id, label) in &servers {
                     menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(current.as_deref() == Some(name.as_str()))
-                            .on_click(pick(Some(name.clone()))),
+                        PopupMenuItem::new(label.clone())
+                            .checked(current.as_deref() == Some(id.as_str()))
+                            .on_click(pick(Some(id.clone()))),
                     );
                 }
                 menu.separator().item(

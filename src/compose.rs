@@ -646,7 +646,9 @@ pub fn plan(file: &Path, existing: &[(String, Option<String>)]) -> Result<Plan, 
 
         let conn = SavedConnection {
             engine,
+            id: db::new_connection_id(),
             name,
+            keychain_name: None,
             host,
             port,
             database: c.database,
@@ -673,7 +675,7 @@ pub fn plan(file: &Path, existing: &[(String, Option<String>)]) -> Result<Plan, 
 /// Import one planned profile, its password into the Keychain. Returns
 /// whether a password came along.
 pub fn import_one(conn: &SavedConnection, password: &str) -> Result<bool, String> {
-    let with_pw = !password.is_empty() && db::save_password(&conn.name, password).is_ok();
+    let with_pw = !password.is_empty() && db::save_password(&conn.id, password).is_ok();
     crate::migrate::save_profile(conn)?;
     Ok(with_pw)
 }
