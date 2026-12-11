@@ -614,24 +614,6 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    /// Open a workspace's code from its row in the list. Only a failure
-    /// (a missing folder or editor) opens the page, to say what went wrong.
-    fn open_code_of(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(w) = self.workspaces.iter().find(|w| w.name == name) else {
-            return;
-        };
-        let failed: Vec<String> = w
-            .code
-            .iter()
-            .filter_map(|link| link.open_in(link.editor).err())
-            .collect();
-        if !failed.is_empty() {
-            self.open_collection(name.to_string(), cx);
-            self.collection_notice = Some(failed.join(" "));
-            cx.notify();
-        }
-    }
-
     /// Open every link, each in its own editor window.
     fn open_all_code(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.collection_ix() else {
@@ -1077,8 +1059,7 @@ impl ThumbiApp {
             .filter(|w| only.is_none_or(|group| w.group.as_deref() == group))
             .filter(|w| !(unused && self.ws_draft.as_ref().is_some_and(|(id, _)| *id == w.id)))
             .map(|w| {
-                let (name, menu_name, code_name) = (w.name.clone(), w.name.clone(), w.name.clone());
-                let code = w.code.len();
+                let (name, menu_name) = (w.name.clone(), w.name.clone());
                 let drag = DragWorkspace {
                     name: w.name.clone(),
                 };
@@ -1092,7 +1073,7 @@ impl ThumbiApp {
                     }
                 }
                 let terminal = self.row_terminal_button(w, cx);
-                let extras = !engines.is_empty() || terminal.is_some() || code > 0;
+                let extras = !engines.is_empty() || terminal.is_some();
                 // The tile is a wash of the workspace's own colour.
                 let tint = gpui_kit::rgb(crate::icons::workspace_color(&w.name));
                 div()
@@ -1147,7 +1128,8 @@ impl ThumbiApp {
                                     ),
                             ),
                     )
-                    // Its engines, then the ways in that skip its page.
+                    // Its engines, then the ways in that skip its page. (Linked code
+                    // opens from the workspace's own page.)
                     // (A tile with none of them says what opening it is for,
                     // so every tile has the same two lines.)
                     .when(!extras, |d| {
@@ -1177,30 +1159,7 @@ impl ThumbiApp {
                                         .take(5)
                                         .map(|engine| crate::icons::engine_badge(engine, 20.)),
                                 )
-                                .children(terminal)
-                                .when(code > 0, |d| {
-                                    d.child(
-                                        Button::new(SharedString::from(format!(
-                                            "ws-row-code-{}",
-                                            w.name
-                                        )))
-                                        .toolbar_icon(IconName::Code)
-                                        .label("Open Code")
-                                        .tooltip(if code == 1 {
-                                            "Open the linked code in its editor".to_string()
-                                        } else {
-                                            format!(
-                                                "Open all {code} code links, each in its editor"
-                                            )
-                                        })
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.open_code_of(&code_name, cx);
-                                            }),
-                                        ),
-                                    )
-                                }),
+                                .children(terminal),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
