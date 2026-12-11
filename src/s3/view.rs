@@ -2642,15 +2642,22 @@ impl StoreView {
                     .gap_3()
                     .p_3();
                 for page in pages {
+                    // Size the box from the page's shape: an image left to its
+                    // own height keeps its full pixel height (it is drawn at
+                    // 2x) and sits in the middle of a tall grey band.
+                    let size = page.size(0);
+                    let ratio = size.width.0 as f32 / (size.height.0 as f32).max(1.);
                     list = list.child(
                         div()
                             .w_full()
                             .max_w(px(if full { 1000. } else { 720. }))
                             .flex_none()
+                            .aspect_ratio(ratio)
                             .shadow_sm()
                             .border_1()
                             .border_color(border)
-                            .child(img(page.clone()).w_full()),
+                            .bg(gpui::white())
+                            .child(img(page.clone()).size_full()),
                     );
                 }
                 if *total > pages.len() {
