@@ -751,6 +751,10 @@ impl ClusterView {
                                 let (ns, name) = (row.namespace.clone(), row.name.clone());
                                 let mut line = div()
                                     .id(("kube-row", ix))
+                                    // Full width, as the header is: else each
+                                    // row is as wide as its own name, and the
+                                    // columns after it drift row by row.
+                                    .w_full()
                                     .h(px(TABLE_ROW_H))
                                     .px_3()
                                     .flex()

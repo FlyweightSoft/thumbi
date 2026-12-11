@@ -841,6 +841,9 @@ impl FilesView {
         let is_dir = entry.is_dir;
         div()
             .id(("file-row", ix))
+            // Full width, as the header is: else each row is as wide as its
+            // own name, and Size / Modified / Permissions drift row by row.
+            .w_full()
             .h(px(crate::settings::row_h()))
             .flex()
             .items_center()
