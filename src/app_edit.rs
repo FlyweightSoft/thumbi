@@ -119,6 +119,7 @@ impl ThumbiApp {
             // Index / structure edits are Postgres DDL: other engines show them read-only.
             let ddl = self.pool.as_ref().is_some_and(|p| p.caps().edit_structure);
             let d = crate::indexes::IndexDelegate::new(
+                tab.state.read(cx).delegate().pool.engine(),
                 tab.table.schema.clone(),
                 tab.table.name.clone(),
                 tab.table.kind == TableKind::Table && ddl,
@@ -153,6 +154,7 @@ impl ThumbiApp {
             };
             let ddl = self.pool.as_ref().is_some_and(|p| p.caps().edit_structure);
             let d = StructureDelegate::new(
+                tab.state.read(cx).delegate().pool.engine(),
                 tab.table.schema.clone(),
                 tab.table.name.clone(),
                 tab.table.kind == TableKind::Table && ddl,
@@ -459,11 +461,14 @@ impl ThumbiApp {
         }
         let mut sql = format!(
             "SELECT * FROM {}.{}",
-            db::quote_ident(&tab.table.schema),
-            db::quote_ident(&tab.table.name)
+            d.pool.quote(&tab.table.schema),
+            d.pool.quote(&tab.table.name)
         );
         if let Some(w) = clause {
-            sql.push_str(&format!("\nWHERE {}", crate::filter::display_sql(&w)));
+            sql.push_str(&format!(
+                "\nWHERE {}",
+                crate::filter::display_sql(d.pool.dialect(), &w)
+            ));
         }
         sql.push_str("\nLIMIT 300;");
         self.open_sql_tab_with(Some(sql), window, cx);
@@ -1125,7 +1130,8 @@ impl ThumbiApp {
         let mut stmts: Vec<Stmt> = Vec::new();
         let drops = self.pending_drops.clone();
         let renames = self.pending_renames.clone();
-        let engine = db::engine();
+        // The connection these run on, not one another window opened since.
+        let engine = pool.engine();
         for (kind, name) in &drops {
             stmts.push(Stmt::plain(format!(
                 "DROP {} {}",
@@ -1355,6 +1361,7 @@ impl ThumbiApp {
                         if let (Some(ix), Some(metas), Some(t)) = (tab_ix, metas, &table) {
                             let ddl = this.pool.as_ref().is_some_and(|p| p.caps().edit_structure);
                             let d = StructureDelegate::new(
+                                engine,
                                 t.schema.clone(),
                                 t.name.clone(),
                                 t.kind == TableKind::Table && ddl,
@@ -1533,10 +1540,9 @@ impl ThumbiApp {
                     .items_center()
                     .gap_2()
                     .child(Checkbox::new(("flt-on", row_ix)).checked(enabled).on_click(
-                        move |checked, _, cx| {
+                        move |checked, window, cx| {
                             let checked = *checked;
-                            let view = cx.global::<ThumbiHandle>().0.clone();
-                            view.update(cx, |this, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
                                 if let Some(tab) = this.grid_tab_mut(ix)
                                     && let Some(r) = tab.filters.rows.get_mut(row_ix)
                                 {
@@ -1882,9 +1888,10 @@ impl ThumbiApp {
                                     .label("Go")
                                     .small()
                                     .w_full()
-                                    .on_click(move |_, _, cx| {
-                                        let view = cx.global::<ThumbiHandle>().0.clone();
-                                        view.update(cx, |this, cx| this.apply_page_inputs(ix, cx));
+                                    .on_click(move |_, window, cx| {
+                                        with_app(app_of(window, cx), cx, |this, cx| {
+                                            this.apply_page_inputs(ix, cx)
+                                        });
                                     }),
                             )
                             .child(div().text_caption().text_color(muted).child(

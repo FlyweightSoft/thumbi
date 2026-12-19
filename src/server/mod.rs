@@ -67,6 +67,27 @@ impl Focusable for ServerView {
 }
 
 impl ServerView {
+    /// The server's profile as it is now: another window may have added to
+    /// it since this one connected.
+    fn profile(&self) -> crate::db::SavedConnection {
+        let saved = crate::db::load_connections();
+        (saved.into_iter().find(|c| c.id == self.conn.id)).unwrap_or_else(|| self.conn.clone())
+    }
+
+    /// How many terminals are open.
+    pub fn terminals(&self) -> usize {
+        let panes = |t: &Tab| match t {
+            Tab::Terminal(panes, _) => panes.len(),
+            _ => 0,
+        };
+        self.tabs.iter().map(panes).sum()
+    }
+
+    /// How many tunnels are open.
+    pub fn tunnels_open(&self, cx: &App) -> usize {
+        self.tunnels.as_ref().map_or(0, |t| t.read(cx).running())
+    }
+
     pub fn new(conn: SavedConnection, session: Arc<Session>, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             conn,
@@ -161,7 +182,7 @@ impl ServerView {
             Some(tunnels) => tunnels.clone(),
             None => {
                 let session = self.session.clone();
-                let conn = self.conn.clone();
+                let conn = self.profile();
                 let tunnels = cx.new(|cx| TunnelsView::new(&conn, session, window, cx));
                 // The tab counts the open ones.
                 self._subscriptions
@@ -185,7 +206,7 @@ impl ServerView {
                 projects.clone()
             }
             None => {
-                let conn = self.conn.clone();
+                let conn = self.profile();
                 let projects = cx.new(|cx| ProjectsView::new(&conn, window, cx));
                 self._subscriptions.push(cx.subscribe(
                     &projects,
@@ -227,7 +248,10 @@ impl ServerView {
 
     fn remove_snippet(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.snippets.len() {
-            self.snippets.remove(ix);
+            let gone = self.snippets.remove(ix);
+            // (From the list as it is now: another window may have added.)
+            self.snippets = snippets::load();
+            self.snippets.retain(|s| *s != gone);
             self.error = snippets::save(&self.snippets).err();
             cx.notify();
         }
@@ -262,6 +286,8 @@ impl ServerView {
             name.read(cx).value().to_string(),
             command.read(cx).value().to_string(),
         );
+        // (To the list as it is now: another window may have changed it.)
+        self.snippets = snippets::load();
         match snippets::put(&mut self.snippets, &name, &command)
             .and_then(|()| snippets::save(&self.snippets))
         {

@@ -3009,7 +3009,7 @@ fn sql_target(sql: &str) -> Option<(Option<String>, String)> {
 pub(super) fn keep_row(row: &Value, terms: &[FilterTerm]) -> bool {
     terms.iter().all(|t| {
         let cell = row.get(&t.column).unwrap_or(&Value::Null);
-        let text = crate::grid::cell_text(cell).to_lowercase();
+        let text = crate::grid::cell_text(Engine::Firestore.dialect(), cell).to_lowercase();
         let want = t.value.to_lowercase();
         let num = |s: &str| s.trim().parse::<f64>().ok();
         let cmp = || match (num(&text), num(&want)) {
@@ -3065,7 +3065,8 @@ pub(super) fn sort_rows(rows: &mut [Value], order: Option<&str>) {
             );
             let o = match (x.as_f64(), y.as_f64()) {
                 (Some(p), Some(q)) => p.partial_cmp(&q).unwrap_or(std::cmp::Ordering::Equal),
-                _ => crate::grid::cell_text(x).cmp(&crate::grid::cell_text(y)),
+                _ => crate::grid::cell_text(Engine::Firestore.dialect(), x)
+                    .cmp(&crate::grid::cell_text(Engine::Firestore.dialect(), y)),
             };
             if o != std::cmp::Ordering::Equal {
                 return if *desc { o.reverse() } else { o };

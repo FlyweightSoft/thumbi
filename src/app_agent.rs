@@ -53,11 +53,6 @@ pub struct AiPanel {
     _tasks: Vec<Task<()>>,
 }
 
-fn with_app(cx: &mut App, f: impl FnOnce(&mut ThumbiApp, &mut Context<ThumbiApp>)) {
-    let view = cx.global::<ThumbiHandle>().0.clone();
-    view.update(cx, f);
-}
-
 /// What the composer's popup offers for the text so far.
 enum Suggest {
     Commands(Vec<(String, String)>),
@@ -888,7 +883,9 @@ impl ThumbiApp {
                 menu = menu.item(
                     PopupMenuItem::new(format!("New Chat with {}", cur.name))
                         .icon(agent_icon(&cur))
-                        .on_click(|_, _, cx| with_app(cx, |app, cx| app.new_ai_chat(cx))),
+                        .on_click(|_, window, cx| {
+                            with_app(app_of(window, cx), cx, |app, cx| app.new_ai_chat(cx))
+                        }),
                 );
                 let (custom, reg): (Vec<_>, Vec<_>) = agents
                     .iter()
@@ -919,9 +916,11 @@ impl ThumbiApp {
                             PopupMenuItem::new(a.name.clone())
                                 .icon(agent_icon(&a))
                                 .checked(checked)
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     let a = a.clone();
-                                    with_app(cx, move |app, cx| app.switch_agent(a, cx));
+                                    with_app(app_of(window, cx), cx, move |app, cx| {
+                                        app.switch_agent(a, cx)
+                                    });
                                 }),
                         );
                     }
@@ -1358,9 +1357,9 @@ impl ThumbiApp {
                             menu = menu.item(
                                 PopupMenuItem::new(m.name.clone())
                                     .checked(m.value == cur)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         let id = id.clone();
-                                        with_app(cx, move |app, cx| {
+                                        with_app(app_of(window, cx), cx, move |app, cx| {
                                             if let Some(t) = &app.ai.thread {
                                                 t.update(cx, |t, cx| t.set_mode(id, true, cx));
                                             }
@@ -1418,9 +1417,8 @@ impl ThumbiApp {
                         .open(is_open)
                         .on_open_change(move |open, window, cx| {
                             let (oid, opts, cur) = (oid.clone(), opts.clone(), cur.clone());
-                            let view = cx.global::<ThumbiHandle>().0.clone();
                             let open = *open;
-                            view.update(cx, |app, cx| {
+                            with_app(app_of(window, cx), cx, |app, cx| {
                                 if open {
                                     app.open_option_picker(oid, opts, cur, window, cx);
                                 } else {
@@ -1760,8 +1758,7 @@ fn render_entry(
                                     .tooltip("Open in a query tab")
                                     .on_click(move |_, window, cx| {
                                         let sql = sql.clone();
-                                        let view = cx.global::<ThumbiHandle>().0.clone();
-                                        view.update(cx, |app, cx| {
+                                        with_app(app_of(window, cx), cx, |app, cx| {
                                             if app.pool.is_some() {
                                                 app.open_sql_tab_with(Some(sql), window, cx);
                                             }
@@ -2145,7 +2142,7 @@ impl OptionPicker {
         cx.notify();
     }
 
-    fn confirm(&mut self, row: Option<usize>, _window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&ix) = self.matches.get(row.unwrap_or(self.pick)) else {
             return;
         };
@@ -2154,8 +2151,7 @@ impl OptionPicker {
         if let Some(t) = self.thread.upgrade() {
             t.update(cx, |t, cx| t.set_config(&id, json!(value), true, cx));
         }
-        let view = cx.global::<ThumbiHandle>().0.clone();
-        view.update(cx, |app, cx| {
+        with_app(app_of(window, cx), cx, |app, cx| {
             app.ai.open_picker = None;
             cx.notify();
         });

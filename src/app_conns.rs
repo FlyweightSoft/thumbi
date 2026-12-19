@@ -41,16 +41,18 @@ impl ThumbiApp {
         if let Err(e) = db::save_connections(&self.form.saved) {
             self.toast_about_connections(format!("Save failed: {e:#}"), cx);
         }
+        self.share_lists(cx);
         cx.notify();
     }
 
     fn persist_groups(&mut self, cx: &mut Context<Self>) {
         let _ = db::save_groups(&self.groups);
+        self.share_lists(cx);
         cx.notify();
     }
 
-    fn move_to_folder(&mut self, ix: usize, folder: Option<String>, cx: &mut Context<Self>) {
-        if let Some(c) = self.form.saved.get_mut(ix) {
+    fn move_to_folder(&mut self, id: &str, folder: Option<String>, cx: &mut Context<Self>) {
+        if let Some(c) = self.form.saved.iter_mut().find(|c| c.id == id) {
             c.folder = folder;
         }
         self.persist_saved(cx);
@@ -69,9 +71,12 @@ impl ThumbiApp {
         self.persist_groups(cx);
         // Its name is typed in the Connections window, wherever this was
         // asked for.
-        tool_window::open_with(ToolKind::Connections, cx, move |this, window, cx| {
-            this.start_group_rename(name, window, cx)
-        });
+        tool_window::open_with(
+            ToolKind::Connections,
+            Some(cx.entity()),
+            cx,
+            move |this, window, cx| this.start_group_rename(name, window, cx),
+        );
     }
 
     fn start_group_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,45 +208,69 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut App,
     ) -> PopupMenu {
-        // Read when the menu opens, not while rendering every row.
-        let folders = cx.global::<ThumbiHandle>().0.read(cx).folders();
+        // Read when the menu opens, not while rendering every row. The items
+        // then go by id: another window may change the list meanwhile.
+        let Some(app) = app_of(window, cx) else {
+            return menu;
+        };
+        let Some(id) = app.read(cx).form.saved.get(ix).map(|c| c.id.clone()) else {
+            return menu;
+        };
+        let folders = app.read(cx).folders();
+        let at = id.clone();
         let call = |f: fn(&mut ThumbiApp, usize, &mut Window, &mut Context<ThumbiApp>)| {
+            let id = at.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let view = cx.global::<ThumbiHandle>().0.clone();
-                view.update(cx, |this, cx| f(this, ix, window, cx));
+                with_app(app_of(window, cx), cx, |this, cx| {
+                    if let Some(ix) = this.saved_ix(&id) {
+                        f(this, ix, window, cx)
+                    }
+                });
             }
         };
+        let (to_none, to_group) = (id.clone(), id.clone());
         let move_menu = PopupMenu::build(window, cx, move |mut m, _, _| {
-            m = m.item(PopupMenuItem::new("No Group").on_click(move |_, _, cx| {
-                let view = cx.global::<ThumbiHandle>().0.clone();
-                view.update(cx, |this, cx| this.move_to_folder(ix, None, cx));
-            }));
+            m = m.item(
+                PopupMenuItem::new("No Group").on_click(move |_, window, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        this.move_to_folder(&to_none, None, cx)
+                    });
+                }),
+            );
             for f in &folders {
-                let go = f.clone();
-                m = m.item(PopupMenuItem::new(f.clone()).on_click(move |_, _, cx| {
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| this.move_to_folder(ix, Some(go.clone()), cx));
-                }));
+                let (go, id) = (f.clone(), to_group.clone());
+                m = m.item(
+                    PopupMenuItem::new(f.clone()).on_click(move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
+                            this.move_to_folder(&id, Some(go.clone()), cx)
+                        });
+                    }),
+                );
             }
             m
         });
         let new_menu = PopupMenu::build(window, cx, |m, _, _| {
-            m.item(PopupMenuItem::new("Connection…").on_click(|_, _, cx| ConnDialog::open(cx)))
-                .item(PopupMenuItem::new("Group").on_click(|_, _, cx| {
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| this.new_group(cx));
-                }))
-                .item(PopupMenuItem::new("Workspace").on_click(|_, _, cx| {
-                    tool_window::in_main(cx, true, |this, window, cx| {
-                        this.new_workspace(window, cx)
-                    });
-                }))
+            m.item(
+                PopupMenuItem::new("Connection…")
+                    .on_click(|_, window, cx| ConnDialog::open(app_of(window, cx), cx)),
+            )
+            .item(PopupMenuItem::new("Group").on_click(|_, window, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| this.new_group(cx));
+            }))
+            .item(PopupMenuItem::new("Workspace").on_click(|_, window, cx| {
+                let Some(app) = app_of(window, cx) else {
+                    return;
+                };
+                tool_window::in_main(app, cx, true, |this, window, cx| {
+                    this.new_workspace(window, cx)
+                });
+            }))
         });
         let workspace_menu = Self::add_to_workspace_menu(ix, window, cx);
         // A tunnel whose typed details are a saved server's: offer to go
         // through that server by name, so it follows it from now on.
         let same_server = {
-            let app = cx.global::<ThumbiHandle>().0.read(cx);
+            let app = app.read(cx);
             app.form
                 .saved
                 .get(ix)
@@ -254,31 +283,37 @@ impl ThumbiApp {
                 }
             })),
         )
+        .item(
+            PopupMenuItem::new("Open in New Window").on_click(call(|this, ix, _, cx| {
+                if let Some(c) = this.form.saved.get(ix) {
+                    crate::open_in_new_window(c.id.clone(), cx);
+                }
+            })),
+        )
         .separator()
         .item(PopupMenuItem::submenu("New", new_menu))
         .item(
             PopupMenuItem::new("Edit…").on_click(call(|this, ix, _w, cx| {
                 if let Some(c) = this.form.saved.get(ix).cloned() {
-                    ConnDialog::open_edit(c, false, cx);
+                    ConnDialog::open_edit(c, false, Some(cx.entity()), cx);
                 }
             })),
         )
         .item(
             PopupMenuItem::new("Duplicate").on_click(call(|this, ix, _w, cx| {
                 if let Some(c) = this.form.saved.get(ix).cloned() {
-                    ConnDialog::open_edit(c, true, cx);
+                    ConnDialog::open_edit(c, true, Some(cx.entity()), cx);
                 }
             })),
         )
         .when_some(same_server, |menu, server| {
             let label = format!("Use Saved Server “{server}”");
             menu.item(PopupMenuItem::new(label).on_click(
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let server = server.clone();
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| {
-                        if let Some(ssh) = this.form.saved.get_mut(ix).and_then(|c| c.ssh.as_mut())
-                        {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        let conn = this.form.saved.iter_mut().find(|c| c.id == id);
+                        if let Some(ssh) = conn.and_then(|c| c.ssh.as_mut()) {
                             ssh.server = Some(server);
                         }
                         this.persist_saved(cx);
@@ -306,7 +341,7 @@ impl ThumbiApp {
     }
 
     pub(super) fn connections_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.regroup_local_connections();
+        self.regroup_local_connections(cx);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections…"));
         let sub = cx.subscribe(&input, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -357,7 +392,11 @@ impl ThumbiApp {
             Button::new(id)
                 .toolbar_icon(icon)
                 .label(label)
-                .on_click(move |_, _, cx| crate::backup::BackupWindow::open(mode(), None, None, cx))
+                .on_click(move |_, window, cx| {
+                    if let Some(app) = app_of(window, cx) {
+                        crate::backup::BackupWindow::open(app.entity_id(), mode(), None, None, cx)
+                    }
+                })
         };
         div()
             .flex()
@@ -502,22 +541,23 @@ impl ThumbiApp {
         row.context_menu(move |menu, _, _| {
             let (r, d) = (g.clone(), g.clone());
             menu.item(
-                PopupMenuItem::new("New Connection…").on_click(|_, _, cx| ConnDialog::open(cx)),
+                PopupMenuItem::new("New Connection…")
+                    .on_click(|_, window, cx| ConnDialog::open(app_of(window, cx), cx)),
             )
             .separator()
             .item(
                 PopupMenuItem::new("Rename Group").on_click(move |_, window, cx| {
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
                         this.start_group_rename(r.clone(), window, cx)
                     });
                 }),
             )
             .item(crate::theme::danger_item(
                 "Delete Group",
-                move |_, _, cx| {
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| this.delete_group(d.clone(), cx));
+                move |_, window, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        this.delete_group(d.clone(), cx)
+                    });
                 },
             ))
         })
@@ -546,7 +586,7 @@ impl ThumbiApp {
                     .primary()
                     .toolbar_icon(IconName::Plus)
                     .label("New Connection")
-                    .on_click(|_, _, cx| ConnDialog::open(cx)),
+                    .on_click(|_, window, cx| ConnDialog::open(app_of(window, cx), cx)),
             );
 
         // ---- left: folders ----
@@ -694,7 +734,7 @@ impl ThumbiApp {
                         Button::new("conn-new-empty")
                             .toolbar_icon(IconName::Plus)
                             .label("New Connection")
-                            .on_click(|_, _, cx| ConnDialog::open(cx)),
+                            .on_click(|_, window, cx| ConnDialog::open(app_of(window, cx), cx)),
                     )
                 })
                 .into_any_element()

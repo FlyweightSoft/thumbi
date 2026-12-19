@@ -162,7 +162,11 @@ fn is_long_text(pg_type: &str) -> bool {
 }
 
 /// Text a field starts from (NULL shows as an empty field).
-fn field_text(v: &Option<serde_json::Value>, pg_type: &str) -> String {
+fn field_text(
+    dialect: crate::engine::Dialect,
+    v: &Option<serde_json::Value>,
+    pg_type: &str,
+) -> String {
     match v {
         None | Some(serde_json::Value::Null) => String::new(),
         Some(serde_json::Value::String(s)) if is_json(pg_type) => {
@@ -173,9 +177,9 @@ fn field_text(v: &Option<serde_json::Value>, pg_type: &str) -> String {
                 .unwrap_or_else(|| s.clone())
         }
         Some(j) if is_json(pg_type) => {
-            serde_json::to_string_pretty(j).unwrap_or_else(|_| crate::grid::cell_text(j))
+            serde_json::to_string_pretty(j).unwrap_or_else(|_| crate::grid::cell_text(dialect, j))
         }
-        Some(v) => crate::grid::cell_text(v),
+        Some(v) => crate::grid::cell_text(dialect, v),
     }
 }
 
@@ -227,10 +231,11 @@ impl ThumbiApp {
         }
         let values: Vec<Option<serde_json::Value>> =
             (0..d.metas.len()).map(|c| d.detail_value(row, c)).collect();
+        let dialect = d.pool.dialect();
         let metas = d.metas.clone();
         let mut fields = Vec::new();
         for (col, m) in metas.iter().enumerate() {
-            let text = field_text(&values[col], &m.pg_type);
+            let text = field_text(dialect, &values[col], &m.pg_type);
             let mut subs = Vec::new();
             let input = if let Some(items) = choices(Some(m)) {
                 let is_null = values[col].as_ref().is_none_or(serde_json::Value::is_null);
@@ -452,10 +457,11 @@ impl ThumbiApp {
 
     /// A field lost focus: its text becomes the cell's pending value.
     fn commit_detail_field(&mut self, col: usize, text: String, cx: &mut Context<Self>) {
-        let Some((tab, row, pg_type)) = self.row_panel.detail.as_ref().and_then(|d| {
+        let Some((tab, row, pg_type, dialect)) = self.row_panel.detail.as_ref().and_then(|d| {
             let g = self.grid_tab(d.tab)?;
-            let ty = g.state.read(cx).delegate().metas.get(col)?.pg_type.clone();
-            Some((d.tab, d.row, ty))
+            let grid = g.state.read(cx).delegate();
+            let ty = grid.metas.get(col)?.pg_type.clone();
+            Some((d.tab, d.row, ty, grid.pool.dialect()))
         }) else {
             return;
         };
@@ -466,7 +472,7 @@ impl ThumbiApp {
             .and_then(|d| d.built.get(col).cloned())
             .flatten();
         // Unchanged text (as it was shown) is not an edit.
-        if field_text(&original, &pg_type) == text {
+        if field_text(dialect, &original, &pg_type) == text {
             return;
         }
         let mut value = Some(text.clone());

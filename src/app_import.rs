@@ -230,9 +230,8 @@ fn rows_text(n: usize) -> String {
     )
 }
 
-#[derive(Default)]
-struct OpenFileImport(Option<AnyWindowHandle>);
-impl Global for OpenFileImport {}
+/// The import window among an app's ([`windows::job`]).
+const JOB: &str = "file-import";
 
 impl ThumbiApp {
     /// Pick a CSV or JSON file, read it and the table's columns, and open
@@ -278,7 +277,10 @@ impl ThumbiApp {
             let columns = crate::db::fetch_columns(&pool, &schema, &table).await;
             let _ = this.update_in(cx, |this, _, cx| match (parsed, columns) {
                 (Ok(parsed), Ok(columns)) => {
-                    ImportFileWindow::open(pool, schema, table, conn, file, parsed, columns, cx)
+                    let app = cx.entity();
+                    ImportFileWindow::open(
+                        app, pool, schema, table, conn, file, parsed, columns, cx,
+                    )
                 }
                 (Err(e), _) | (_, Err(e)) => {
                     this.toast(false, format!("Can't import: {e}"));
@@ -291,6 +293,8 @@ impl ThumbiApp {
 }
 
 pub struct ImportFileWindow {
+    /// The app whose table it fills.
+    app: WeakEntity<ThumbiApp>,
     focus: FocusHandle,
     db: crate::db::Db,
     schema: String,
@@ -310,6 +314,7 @@ pub struct ImportFileWindow {
 impl ImportFileWindow {
     #[allow(clippy::too_many_arguments)]
     fn open(
+        app: Entity<ThumbiApp>,
         db: crate::db::Db,
         schema: String,
         table: String,
@@ -319,9 +324,10 @@ impl ImportFileWindow {
         columns: Vec<GridColumnMeta>,
         cx: &mut App,
     ) {
-        if let Some(handle) = cx.default_global::<OpenFileImport>().0 {
-            let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-        }
+        windows::close_job(JOB, app.entity_id(), cx);
+        let id = app.entity_id();
+        let app = app.downgrade();
+        let owner = app.clone();
         let bounds = Bounds::centered(None, size(px(640.), px(640.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -336,6 +342,7 @@ impl ImportFileWindow {
                     let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
                     let map = auto_map(&parsed.columns, &names);
                     ImportFileWindow {
+                        app,
                         focus: cx.focus_handle(),
                         db,
                         schema,
@@ -350,12 +357,21 @@ impl ImportFileWindow {
                         done: false,
                     }
                 });
+                let this = view.downgrade();
+                let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
+                windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
         );
         match result {
-            Ok(h) => cx.set_global(OpenFileImport(Some(h.into()))),
+            Ok(h) => {
+                windows::set_job(JOB, id, h.into(), cx);
+                // (It uses that window's connection: they close together.)
+                if let Some(app) = owner.upgrade() {
+                    windows::attach(h.into(), &app, cx);
+                }
+            }
             Err(e) => log::warn!("import window failed to open: {e}"),
         }
     }
@@ -370,6 +386,7 @@ impl ImportFileWindow {
             return;
         }
         let data = mapped(&self.parsed, &self.map);
+        let app = self.app.clone();
         let (db, schema, table, kind) = (
             self.db.clone(),
             self.schema.clone(),
@@ -398,13 +415,9 @@ impl ImportFileWindow {
                 cx.notify();
             });
             // The main window shows what arrived.
-            cx.update(|cx| {
-                if let Some(app) = cx.try_global::<ThumbiHandle>().map(|h| h.0.clone()) {
-                    app.update(cx, |app, cx| {
-                        app.reload_tabs_of(&schema, &table, cx);
-                        cx.notify();
-                    });
-                }
+            let _ = app.update(cx, |app, cx| {
+                app.reload_tabs_of(&schema, &table, cx);
+                cx.notify();
             });
         })
         .detach();

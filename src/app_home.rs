@@ -356,9 +356,9 @@ impl ThumbiApp {
                     .ghost()
                     .small()
                     .label(format!("All {all} Connections"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::tool_window::open(ToolKind::Connections, cx)
-                    }))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Connections, cx)),
+                    )
                     .into_any_element()
             });
             page = page.child(
@@ -726,7 +726,9 @@ impl ThumbiApp {
                         Button::new("empty-new-conn")
                             .primary()
                             .label("New Connection…")
-                            .on_click(|_, _, cx| crate::dialog::ConnDialog::open(cx)),
+                            .on_click(|_, window, cx| {
+                                crate::dialog::ConnDialog::open(app_of(window, cx), cx)
+                            }),
                     )
                     .when(crate::migrate::available(), |d| {
                         d.child(
@@ -763,7 +765,7 @@ impl ThumbiApp {
                 "New Connection…",
                 "cmd-n",
                 cx,
-                |_, _, cx| crate::dialog::ConnDialog::open(cx),
+                |_, _, cx| crate::dialog::ConnDialog::open(Some(cx.entity()), cx),
             ))
             .child(self.home_action(
                 "welcome-workspace",
@@ -787,7 +789,7 @@ impl ThumbiApp {
                 "All Connections…",
                 "cmd-shift-o",
                 cx,
-                |_, _, cx| crate::tool_window::open(ToolKind::Connections, cx),
+                |this, _, cx| this.open_tool(ToolKind::Connections, cx),
             ))
             .child(self.home_action(
                 "welcome-servers",
@@ -795,7 +797,7 @@ impl ThumbiApp {
                 "Local Services",
                 "",
                 cx,
-                |_, _, cx| crate::tool_window::open(ToolKind::Services, cx),
+                |this, _, cx| this.open_tool(ToolKind::Services, cx),
             ))
             .child(self.home_action(
                 "welcome-installed",
@@ -803,7 +805,7 @@ impl ThumbiApp {
                 "Installed Tools",
                 "",
                 cx,
-                |_, _, cx| crate::tool_window::open(ToolKind::Installed, cx),
+                |this, _, cx| this.open_tool(ToolKind::Installed, cx),
             ))
     }
 

@@ -73,7 +73,7 @@ impl ThumbiApp {
         msg: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        if tool_window::is_open(kind, cx) {
+        if tool_window::is_open(kind, cx.entity_id(), cx) {
             self.tool_toasts.push((kind, Some(ok), msg.into()));
         } else {
             self.toast(ok, msg);
@@ -84,7 +84,7 @@ impl ThumbiApp {
     /// What went wrong with a connection's row. The main window and the
     /// Connections window have the same menus, so both say it.
     pub(super) fn toast_about_connections(&mut self, why: String, cx: &mut Context<Self>) {
-        if tool_window::is_open(ToolKind::Connections, cx) {
+        if tool_window::is_open(ToolKind::Connections, cx.entity_id(), cx) {
             self.toast_in(ToolKind::Connections, false, why.clone(), cx);
         }
         self.toast(false, why);
@@ -100,11 +100,32 @@ impl ThumbiApp {
         mine.into_iter().map(|(_, ok, msg)| (ok, msg)).collect()
     }
 
-    /// Open a saved connection, chosen in another window, in the main one:
-    /// it comes forward, and asks first when unsaved work would go. The one
-    /// that is open already is only brought forward.
-    pub(super) fn open_in_main(id: String, cx: &mut App) {
-        tool_window::in_main(cx, true, move |this, window, cx| {
+    /// The window can't be handed to another app now: it shows work of this
+    /// one that is under way.
+    pub(crate) fn tool_busy(&self, kind: ToolKind) -> bool {
+        match kind {
+            ToolKind::Connections => false,
+            ToolKind::Services => self.services_busy(),
+            ToolKind::Installed => self.uninstalling(),
+        }
+    }
+
+    /// What this app's window is called where several are open: its
+    /// connection or workspace.
+    pub(crate) fn window_label(&self) -> String {
+        if !self.active_name.is_empty() {
+            return self.active_name.clone();
+        }
+        self.collection
+            .clone()
+            .unwrap_or_else(|| "Home".to_string())
+    }
+
+    /// Open a saved connection, chosen in another window, in this app's main
+    /// one: it comes forward, and asks first when unsaved work would go. The
+    /// one that is open already is only brought forward.
+    pub(super) fn open_in_main(id: String, cx: &mut Context<Self>) {
+        tool_window::in_main(cx.entity(), cx, true, move |this, window, cx| {
             if id == this.active_id || this.form.busy {
                 return;
             }

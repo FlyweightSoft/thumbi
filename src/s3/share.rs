@@ -466,9 +466,12 @@ impl Store {
         to: &str,
         progress: &Arc<Progress>,
     ) -> Result<usize, String> {
+        // (One of its own: two windows may copy files of the same name.)
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let scratch = std::env::temp_dir().join(format!(
-            "thumbi-s3-across-{}-{}",
+            "thumbi-s3-across-{}-{}-{}",
             std::process::id(),
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             super::name_of(from)
         ));
         let _ = tokio::fs::remove_dir_all(&scratch).await;

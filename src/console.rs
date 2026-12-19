@@ -17,6 +17,8 @@ pub enum Source {
 
 #[derive(Clone, Debug)]
 pub struct LogLine {
+    /// Its place among all the lines ever logged ([`seq`] before it).
+    pub n: u64,
     pub at: chrono::DateTime<chrono::Local>,
     pub sql: String,
     pub ms: u128,
@@ -36,7 +38,8 @@ pub fn seq() -> u64 {
 }
 
 pub fn record(sql: &str, started: Instant, source: Source, error: Option<&str>) {
-    let line = LogLine {
+    let mut line = LogLine {
+        n: 0,
         at: chrono::Local::now(),
         sql: redact_secrets(sql.trim()),
         ms: started.elapsed().as_millis(),
@@ -44,13 +47,13 @@ pub fn record(sql: &str, started: Instant, source: Source, error: Option<&str>) 
         error: error.map(redact_secrets),
     };
     if let Ok(mut log) = LOG.lock() {
+        line.n = SEQ.fetch_add(1, Ordering::Relaxed);
         log.push(line);
         let n = log.len();
         if n > LOG_CAP {
             log.drain(..n - LOG_CAP);
         }
     }
-    SEQ.fetch_add(1, Ordering::Relaxed);
 }
 
 /// `sql` with password literals masked, for the log and for messages that
@@ -118,15 +121,12 @@ pub async fn logged<T>(
     r
 }
 
-pub fn lines() -> Vec<LogLine> {
-    LOG.lock().map(|l| l.clone()).unwrap_or_default()
-}
-
-pub fn clear() {
-    if let Ok(mut log) = LOG.lock() {
-        log.clear();
-    }
-    SEQ.fetch_add(1, Ordering::Relaxed);
+/// The lines logged since [`seq`] was `from`. One log serves every window:
+/// each shows it from where its own Console was last cleared.
+pub fn lines(from: u64) -> Vec<LogLine> {
+    LOG.lock()
+        .map(|log| log.iter().filter(|l| l.n >= from).cloned().collect())
+        .unwrap_or_default()
 }
 
 // ---- History (user-run statements, persisted) ----

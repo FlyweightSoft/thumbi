@@ -90,6 +90,9 @@ impl ThumbiApp {
                         }
                     })
                     .await;
+                // Every window, at once, whether this one is still open or
+                // not: one with an old list would save over the new one.
+                cx.update(crate::windows::reload_connections);
                 // Let each card's check land before the next one starts.
                 cx.background_executor()
                     .timer(Duration::from_millis(420))
@@ -117,8 +120,6 @@ impl ThumbiApp {
                 .timer(Duration::from_millis(350))
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
-                this.groups = db::load_groups();
-                this.reload_saved_connections(cx);
                 if let Some(m) = this.migrate.as_mut() {
                     m.phase = Phase::Done {
                         imported,
@@ -560,7 +561,7 @@ impl ThumbiApp {
                         .footer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.migrate = None;
-                            crate::tool_window::open(crate::tool_window::ToolKind::Connections, cx);
+                            this.open_tool(crate::tool_window::ToolKind::Connections, cx);
                             cx.notify();
                         })),
                 )

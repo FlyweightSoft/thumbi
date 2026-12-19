@@ -146,8 +146,7 @@ impl ConnDialog {
                 .await;
             let _ = weak.update_in(cx, |this: &mut ConnDialog, window, cx| {
                 this.form.busy = false;
-                let main = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                main.update(cx, |app, cx| app.reload_saved_connections(cx));
+                crate::windows::reload_connections(cx);
                 match done {
                     Ok((added, skipped)) if skipped.is_empty() && !added.is_empty() => {
                         window.remove_window();

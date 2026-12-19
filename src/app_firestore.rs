@@ -498,7 +498,10 @@ impl ThumbiApp {
                         (format!("{len} bytes  {head}"), muted)
                     }
                     "boolean" => (shown.to_string(), blue),
-                    _ => (crate::grid::cell_text(&shown), blue),
+                    _ => (
+                        crate::grid::cell_text(crate::engine::Engine::Firestore.dialect(), &shown),
+                        blue,
+                    ),
                 };
                 div()
                     .flex_1()

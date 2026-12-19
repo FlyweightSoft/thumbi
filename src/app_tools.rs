@@ -51,8 +51,12 @@ impl ThumbiApp {
                     Ok(rows) => {
                         let cols = crate::sql::infer_columns(&rows);
                         st.update(cx, |s, cx| {
-                            s.delegate_mut()
-                                .set_result(cols, crate::sql::rows_to_vec(rows), None);
+                            s.delegate_mut().set_result(
+                                pool.dialect(),
+                                cols,
+                                crate::sql::rows_to_vec(rows),
+                                None,
+                            );
                             s.refresh(cx);
                             cx.notify();
                         });

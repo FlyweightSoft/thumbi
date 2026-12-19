@@ -696,7 +696,10 @@ fn gunzip_to_temp(path: &Path) -> Result<PathBuf, String> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "restore".into());
-    let out_path = std::env::temp_dir().join(format!("thumbi-{}-{stem}", std::process::id()));
+    // (One of its own: two windows may restore files of the same name.)
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out_path = std::env::temp_dir().join(format!("thumbi-{}-{n}-{stem}", std::process::id()));
     let run = || -> std::io::Result<()> {
         let mut dec = flate2::read::MultiGzDecoder::new(std::fs::File::open(path)?);
         let mut out = std::fs::File::create(&out_path)?;
@@ -735,9 +738,8 @@ fn psql_args(options: &[String], file: &Path) -> Vec<String> {
 // window
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
-struct OpenBackup(Option<AnyWindowHandle>);
-impl Global for OpenBackup {}
+/// The window among an app's ([`crate::windows::job`]).
+const JOB: &str = "backup";
 
 /// A file's size in the units Finder uses (1 MB = 1000 KB).
 fn size_label(bytes: u64) -> String {
@@ -832,14 +834,14 @@ impl BackupWindow {
     /// `session`: the password the workspace connected with, for the
     /// preselected connection (it may not be in the credential store).
     pub fn open(
+        app: EntityId,
         mode: Mode,
         preselect: Option<(String, String)>,
         session: Option<String>,
         cx: &mut App,
     ) {
-        if let Some(handle) = cx.default_global::<OpenBackup>().0 {
-            let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-        }
+        // (Each main window has one of its own.)
+        crate::windows::close_job(JOB, app, cx);
         let bounds = Bounds::centered(None, size(px(760.), px(500.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -856,7 +858,7 @@ impl BackupWindow {
             },
         );
         match result {
-            Ok(h) => cx.set_global(OpenBackup(Some(h.into()))),
+            Ok(h) => crate::windows::set_job(JOB, app, h.into(), cx),
             Err(e) => log::warn!("backup window failed to open: {e}"),
         }
     }

@@ -205,15 +205,19 @@ pub fn sheet_header(
         .border_color(t.border)
         .bg(glass(t.popover, tint, SOFT, cx))
         // The header is the handle the sheet is dragged by.
-        .on_mouse_down(MouseButton::Left, |ev, _, _| sheet_drag::grab(ev.position))
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            sheet_drag::grab(window.window_handle().window_id(), ev.position)
+        })
 }
 
 /// Dragging a sheet by its header: where the open sheet has been moved
-/// to, from the place it opens at. One sheet shows at a time, so one
-/// offset serves them all; each sheet opens back in its place.
+/// to, from the place it opens at. One sheet shows at a time in a window,
+/// so each window has one offset; each sheet opens back in its place.
 mod sheet_drag {
-    use gpui_kit::{Pixels, Point, Size, point, px};
-    use std::sync::Mutex;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use gpui_kit::{Pixels, Point, Size, WindowId, point, px};
 
     #[derive(Default)]
     struct Drag {
@@ -223,40 +227,51 @@ mod sheet_drag {
         held: Option<(f32, f32)>,
     }
 
-    static DRAG: Mutex<Drag> = Mutex::new(Drag {
-        offset: (0., 0.),
-        held: None,
-    });
+    thread_local! {
+        static DRAGS: RefCell<HashMap<WindowId, Drag>> = RefCell::default();
+        /// The window being drawn: what draws a sheet isn't told.
+        static DRAWN: RefCell<Option<WindowId>> = const { RefCell::new(None) };
+    }
 
-    fn with<R>(f: impl FnOnce(&mut Drag) -> R) -> R {
-        let mut drag = DRAG.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut drag)
+    fn with<R>(window: Option<WindowId>, f: impl FnOnce(&mut Drag) -> R) -> R {
+        match window {
+            Some(id) => DRAGS.with_borrow_mut(|all| f(all.entry(id).or_default())),
+            None => f(&mut Drag::default()),
+        }
+    }
+
+    fn drawn() -> Option<WindowId> {
+        DRAWN.with_borrow(|d| *d)
+    }
+
+    pub fn drawing(window: WindowId) {
+        DRAWN.set(Some(window));
     }
 
     pub fn offset() -> Point<Pixels> {
-        let (x, y) = with(|d| d.offset);
+        let (x, y) = with(drawn(), |d| d.offset);
         point(px(x), px(y))
     }
 
     /// A sheet opening: back where sheets open.
     pub fn reset() {
-        with(|d| *d = Drag::default());
+        with(drawn(), |d| *d = Drag::default());
     }
 
-    pub fn grab(at: Point<Pixels>) {
-        with(|d| {
+    pub fn grab(window: WindowId, at: Point<Pixels>) {
+        with(Some(window), |d| {
             d.held = Some((f32::from(at.x) - d.offset.0, f32::from(at.y) - d.offset.1));
         });
     }
 
-    pub fn release() {
-        with(|d| d.held = None);
+    pub fn release(window: WindowId) {
+        with(Some(window), |d| d.held = None);
     }
 
     /// The pointer moved: the held sheet follows it, kept where its
     /// header can still be reached. True when the sheet moved.
-    pub fn follow(at: Point<Pixels>, window: Size<Pixels>) -> bool {
-        with(|d| {
+    pub fn follow(id: WindowId, at: Point<Pixels>, window: Size<Pixels>) -> bool {
+        with(Some(id), |d| {
             let Some((gx, gy)) = d.held else {
                 return false;
             };
@@ -269,6 +284,11 @@ mod sheet_drag {
             moved
         })
     }
+}
+
+/// A main window is about to be drawn: the sheets in it are that window's.
+pub fn drawing(window: &gpui_kit::Window) {
+    sheet_drag::drawing(window.window_handle().window_id());
 }
 
 /// The bar across the bottom of a sheet or a window, for its actions:
@@ -323,14 +343,18 @@ pub fn sheet_drag_tracker() -> impl IntoElement {
             window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture
                     && ev.dragging()
-                    && sheet_drag::follow(ev.position, window.viewport_size())
+                    && sheet_drag::follow(
+                        window.window_handle().window_id(),
+                        ev.position,
+                        window.viewport_size(),
+                    )
                 {
                     window.refresh();
                 }
             });
-            window.on_mouse_event(|_: &MouseUpEvent, phase, _, _| {
+            window.on_mouse_event(|_: &MouseUpEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture {
-                    sheet_drag::release();
+                    sheet_drag::release(window.window_handle().window_id());
                 }
             });
         },
@@ -363,7 +387,9 @@ pub fn sheet_grip(cx: &App) -> Div {
                 .rounded_full()
                 .bg(cx.theme().muted_foreground.opacity(0.35)),
         )
-        .on_mouse_down(MouseButton::Left, |ev, _, _| sheet_drag::grab(ev.position))
+        .on_mouse_down(MouseButton::Left, |ev, window, _| {
+            sheet_drag::grab(window.window_handle().window_id(), ev.position)
+        })
 }
 
 /// A sheet arriving: its dimmed surround fades in while the card settles

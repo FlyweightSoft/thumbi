@@ -4,8 +4,6 @@
 
 use serde_json::Value;
 
-use crate::db::quote_ident;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyFormat {
     Tsv,
@@ -79,8 +77,10 @@ fn md_field(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
 }
 
-/// Rows in `fmt`. `header` adds the column-name line (TSV / CSV).
+/// Rows in `fmt`, the SQL ones in `dialect`'s quoting. `header` adds the
+/// column-name line (TSV / CSV).
 pub fn format_rows(
+    dialect: crate::engine::Dialect,
     fmt: CopyFormat,
     columns: &[String],
     rows: &[Vec<Value>],
@@ -137,11 +137,11 @@ pub fn format_rows(
         }
         CopyFormat::Insert => {
             let table = target
-                .map(|t| format!("{}.{}", quote_ident(t.schema), quote_ident(t.table)))
+                .map(|t| format!("{}.{}", dialect.quote(t.schema), dialect.quote(t.table)))
                 .unwrap_or_else(|| "\"table\"".into());
             let cols = columns
                 .iter()
-                .map(|c| quote_ident(c))
+                .map(|c| dialect.quote(c))
                 .collect::<Vec<_>>()
                 .join(", ");
             rows.iter()
@@ -159,7 +159,7 @@ pub fn format_rows(
             let Some(t) = target else {
                 return String::new();
             };
-            let table = format!("{}.{}", quote_ident(t.schema), quote_ident(t.table));
+            let table = format!("{}.{}", dialect.quote(t.schema), dialect.quote(t.table));
             rows.iter()
                 .map(|row| {
                     let key: Vec<usize> = if t.key.is_empty() {
@@ -172,7 +172,7 @@ pub fn format_rows(
                         .map(|i| {
                             format!(
                                 "{} = {}",
-                                quote_ident(&columns[i]),
+                                dialect.quote(&columns[i]),
                                 sql_literal(&get(row, i))
                             )
                         })
@@ -185,11 +185,11 @@ pub fn format_rows(
                             if t.key.is_empty() {
                                 format!(
                                     "{} IS NOT DISTINCT FROM {}",
-                                    quote_ident(&columns[i]),
+                                    dialect.quote(&columns[i]),
                                     sql_literal(&v)
                                 )
                             } else {
-                                format!("{} = {}", quote_ident(&columns[i]), sql_literal(&v))
+                                format!("{} = {}", dialect.quote(&columns[i]), sql_literal(&v))
                             }
                         })
                         .collect::<Vec<_>>()
@@ -253,27 +253,69 @@ mod tests {
             key: &[0],
         };
         assert_eq!(
-            format_rows(CopyFormat::Tsv, &cols, &rows, None, true),
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Tsv,
+                &cols,
+                &rows,
+                None,
+                true
+            ),
             "id\tname\tnote\n1\tO'Neil, Jr\t"
         );
         assert_eq!(
-            format_rows(CopyFormat::Csv, &cols, &rows, None, false),
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Csv,
+                &cols,
+                &rows,
+                None,
+                false
+            ),
             "1,\"O'Neil, Jr\","
         );
         assert_eq!(
-            format_rows(CopyFormat::Insert, &cols, &rows, Some(&t), false),
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Insert,
+                &cols,
+                &rows,
+                Some(&t),
+                false
+            ),
             "INSERT INTO \"public\".\"people\" (\"id\", \"name\", \"note\") VALUES (1, 'O''Neil, Jr', NULL);"
         );
         assert_eq!(
-            format_rows(CopyFormat::Update, &cols, &rows, Some(&t), false),
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Update,
+                &cols,
+                &rows,
+                Some(&t),
+                false
+            ),
             "UPDATE \"public\".\"people\" SET \"name\" = 'O''Neil, Jr', \"note\" = NULL WHERE \"id\" = 1;"
         );
         assert!(
-            format_rows(CopyFormat::Json, &cols, &rows, None, false)
-                .contains("\"name\": \"O'Neil, Jr\"")
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Json,
+                &cols,
+                &rows,
+                None,
+                false
+            )
+            .contains("\"name\": \"O'Neil, Jr\"")
         );
         assert_eq!(
-            format_rows(CopyFormat::Markdown, &cols, &rows, None, false),
+            format_rows(
+                crate::engine::Dialect::Postgres,
+                CopyFormat::Markdown,
+                &cols,
+                &rows,
+                None,
+                false
+            ),
             "| id | name | note |\n| --- | --- | --- |\n| 1 | O'Neil, Jr |  |"
         );
         assert_eq!(sql_literal(&json!(true)), "TRUE");

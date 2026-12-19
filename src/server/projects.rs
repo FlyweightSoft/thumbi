@@ -76,17 +76,21 @@ pub(super) fn site_url(domain: &str) -> Option<String> {
     }
 }
 
-/// What to keep: the rows that say something, then the entries of
-/// workspaces that are not listed (theirs to have back when they return).
-fn merged(rows: Vec<ServerProject>, kept: &[ServerProject]) -> Vec<ServerProject> {
-    let listed: Vec<String> = rows.iter().map(|p| p.workspace.clone()).collect();
+/// The rows that say something else than `known`, what the profile was last
+/// seen to hold, each with what that was. Only these are written.
+fn changed(
+    rows: Vec<ServerProject>,
+    known: &[ServerProject],
+) -> Vec<(ServerProject, ServerProject)> {
     rows.into_iter()
-        .filter(|p| !p.is_blank())
-        .chain(
-            kept.iter()
-                .filter(|p| !listed.contains(&p.workspace))
-                .cloned(),
-        )
+        .filter_map(|row| {
+            let was = known.iter().find(|p| p.workspace == row.workspace);
+            let was = was.cloned().unwrap_or_else(|| ServerProject {
+                workspace: row.workspace.clone(),
+                ..Default::default()
+            });
+            (was != row).then_some((was, row))
+        })
         .collect()
 }
 
@@ -123,12 +127,16 @@ impl ProjectsView {
                 self.rows.push(row);
                 continue;
             }
-            let project = self
-                .projects
-                .iter()
-                .find(|p| p.workspace == workspace.id)
+            // (As the profile has it now: another window may have filled it in.)
+            let here = saved.iter().find(|c| c.id == self.conn_id);
+            let project = here
+                .and_then(|c| c.projects.iter().find(|p| p.workspace == workspace.id))
                 .cloned()
-                .unwrap_or_default();
+                .unwrap_or_else(|| ServerProject {
+                    workspace: workspace.id.clone(),
+                    ..Default::default()
+                });
+            crate::db::put_project(&mut self.projects, project.clone());
             let mut field = |text: &str, placeholder: &'static str| {
                 let text = text.to_string();
                 let input = cx.new(|cx| {
@@ -178,25 +186,24 @@ impl ProjectsView {
 
     /// Write the projects to the server's profile, when they changed.
     fn save(&mut self, cx: &mut Context<Self>) {
-        let projects = merged(self.typed(cx), &self.projects);
-        if projects == self.projects {
+        let changed = changed(self.typed(cx), &self.projects);
+        if changed.is_empty() {
             return;
         }
-        self.projects = projects.clone();
+        for (_, project) in &changed {
+            crate::db::put_project(&mut self.projects, project.clone());
+        }
         self.problem = None;
         let id = self.conn_id.clone();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { crate::db::set_projects(&id, projects) })
+                .spawn(async move { crate::db::change_projects(&id, changed) })
                 .await;
             cx.update(|cx| {
                 match saved {
                     // The connection list holds the profile too.
-                    Ok(()) => {
-                        let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                        app.update(cx, |app, cx| app.reload_saved_connections(cx));
-                    }
+                    Ok(()) => crate::windows::reload_connections(cx),
                     Err(e) => {
                         let _ = weak.update(cx, |this, cx| {
                             this.problem = Some(format!("Could not save the projects: {e:#}"));
@@ -400,7 +407,7 @@ impl Render for ProjectsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ServerProject, cd_command, merged, site_url};
+    use super::{ServerProject, cd_command, changed, site_url};
 
     #[test]
     fn goes_to_a_folder_whatever_it_is_called() {
@@ -435,17 +442,39 @@ mod tests {
     }
 
     #[test]
-    fn keeps_what_is_written_and_what_is_not_listed() {
+    fn another_windows_entries_stay() {
         let project = |workspace: &str, folder: &str| ServerProject {
             workspace: workspace.into(),
             folder: folder.into(),
             ..ServerProject::default()
         };
-        let kept = [project("gone", "/srv/gone"), project("a", "/srv/old")];
+        // This window was opened when only "a" was filled in; "b" is shown
+        // blank here, and filled in by another window since.
+        let known = [project("a", "/srv/old")];
+        let mut profile = vec![project("a", "/srv/old"), project("b", "/srv/b")];
         let rows = vec![project("a", "/srv/a"), project("b", "")];
+        for (was, p) in changed(rows, &known) {
+            crate::db::change_project(&mut profile, &was, &p);
+        }
         assert_eq!(
-            merged(rows, &kept),
-            vec![project("a", "/srv/a"), project("gone", "/srv/gone")]
+            profile,
+            vec![project("a", "/srv/a"), project("b", "/srv/b")]
         );
+        // Emptied here: its entry goes.
+        for (was, p) in changed(vec![project("a", "")], &[project("a", "/srv/a")]) {
+            crate::db::change_project(&mut profile, &was, &p);
+        }
+        assert_eq!(profile, vec![project("b", "/srv/b")]);
+        // One field written here, another one there: both stay.
+        let noted = ServerProject {
+            notes: "ours".into(),
+            ..project("b", "/srv/b")
+        };
+        profile[0].domain = "b.example.com".into();
+        for (was, p) in changed(vec![noted], &[project("b", "/srv/b")]) {
+            crate::db::change_project(&mut profile, &was, &p);
+        }
+        assert_eq!(profile[0].domain, "b.example.com");
+        assert_eq!(profile[0].notes, "ours");
     }
 }

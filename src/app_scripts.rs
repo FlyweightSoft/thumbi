@@ -40,6 +40,15 @@ impl ScriptsState {
             ..Default::default()
         }
     }
+
+    pub(super) fn states(&self) -> &HashMap<String, State> {
+        &self.states
+    }
+
+    /// What scripts did, as another window has it now.
+    pub(super) fn set_states(&mut self, states: HashMap<String, State>) {
+        self.states = states;
+    }
 }
 
 fn folder_name(root: &Path) -> String {
@@ -71,9 +80,10 @@ impl ThumbiApp {
     }
 
     /// A workspace was deleted: what its scripts did is forgotten.
-    pub(super) fn forget_scripts_of(&mut self, workspace_id: &str) {
+    pub(super) fn forget_scripts_of(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
         if scripts::forget_workspace(&mut self.scripts.states, workspace_id) {
             scripts::save_states(&self.scripts.states);
+            self.share_lists(cx);
         }
     }
 
@@ -244,10 +254,16 @@ impl ThumbiApp {
         self.scripts.runs = left;
         if changed {
             scripts::save_states(&self.scripts.states);
+            self.share_lists(cx);
             cx.notify();
         }
-        if self.scripts.runs.is_empty() {
-            // (Goes only when empty.)
+        let others = windows::others(cx.entity_id(), cx);
+        let elsewhere = others
+            .iter()
+            .any(|app| !app.read(cx).scripts.runs.is_empty());
+        if self.scripts.runs.is_empty() && !elsewhere {
+            // (Goes only when empty, and when no window's script has yet to
+            // report there.)
             let _ = std::fs::remove_dir(scripts::runs_folder());
         }
         !self.scripts.runs.is_empty()
@@ -315,8 +331,7 @@ impl ThumbiApp {
                 for (env_id, label) in choices {
                     let (root, name) = (root.clone(), name.clone());
                     menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let view = cx.global::<ThumbiHandle>().0.clone();
-                        view.update(cx, |this, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
                             this.run_script(
                                 root.clone(),
                                 name.clone(),

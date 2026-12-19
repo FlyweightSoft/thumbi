@@ -2,8 +2,10 @@
 //! and Installed Tools. Each is a window of its own, so it can go anywhere,
 //! a second screen included, and the main window stays usable.
 //!
-//! They show and change the same [`ThumbiApp`] the main window does: what
-//! changes in one shows in the other. Two rules follow from that:
+//! They show and change the same [`ThumbiApp`] the main window they were
+//! opened from does: what changes in one shows in the other. There is one of
+//! each kind: opened from another main window, it turns to that one's app.
+//! Two rules follow from that:
 //!
 //! - GPUI's `update_in` and `subscribe_in` run in the window that drew an
 //!   entity *last*, which with two windows drawing the app is either. Code
@@ -19,7 +21,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
 use gpui_kit::*;
 
-use crate::app::{ThumbiApp, ThumbiHandle};
+use crate::app::ThumbiApp;
+use crate::windows;
 
 gpui_kit::actions!(tool_window, [CloseToolWindow, ToolEscape]);
 
@@ -69,7 +72,7 @@ impl ToolKind {
 
 /// The ones that are open.
 #[derive(Default)]
-struct OpenTools(HashMap<ToolKind, AnyWindowHandle>);
+struct OpenTools(HashMap<ToolKind, (AnyWindowHandle, WeakEntity<ToolWindow>)>);
 impl Global for OpenTools {}
 
 /// Where each was when it was last seen, to open there again.
@@ -137,16 +140,18 @@ impl<T: 'static> SubscribeHere<T> for Context<'_, T> {
     }
 }
 
-/// Run `f` on the app in the main window, brought forward when it is where
+/// Run `f` on `app` in its main window, brought forward when it is where
 /// the user looks next. Deferred: the caller is usually inside an update of
-/// the app, which can't be entered twice.
+/// the app, which can't be entered twice. Nothing happens once that window
+/// has closed: another one is no stand-in for it.
 pub fn in_main(
+    app: Entity<ThumbiApp>,
     cx: &mut App,
     forward: bool,
     f: impl FnOnce(&mut ThumbiApp, &mut Window, &mut Context<ThumbiApp>) + 'static,
 ) {
     cx.defer(move |cx| {
-        let Some((app, main)) = main_window(cx) else {
+        let Some(main) = windows::main_of(&app, cx) else {
             return;
         };
         let _ = main.update(cx, |_, window, cx| {
@@ -158,48 +163,58 @@ pub fn in_main(
     });
 }
 
-/// The app and its window, while that is open.
-fn main_window(cx: &mut App) -> Option<(Entity<ThumbiApp>, AnyWindowHandle)> {
-    let app = cx.try_global::<ThumbiHandle>()?.0.clone();
-    let main = app.read(cx).own_window?;
-    main.update(cx, |_, _, _| ()).ok()?;
-    Some((app, main))
-}
-
 // ---- opening and closing ----
 
-/// Open a window, or bring it forward.
-pub fn open(kind: ToolKind, cx: &mut App) {
-    open_with(kind, cx, |_, _, _| {});
+/// Open a window, or bring it forward. It shows the app it is opened from:
+/// `None` is the one in front (a command of the menu bar).
+pub fn open(kind: ToolKind, app: Option<Entity<ThumbiApp>>, cx: &mut App) {
+    open_with(kind, app, cx, |_, _, _| {});
 }
 
-/// [`open`], then run `f` on the app in that window.
+/// [`open`], then run `f` on the app in that window. `f` is dropped when the
+/// window is busy with another app's work and can't be had.
 pub fn open_with(
     kind: ToolKind,
+    app: Option<Entity<ThumbiApp>>,
     cx: &mut App,
     f: impl FnOnce(&mut ThumbiApp, &mut Window, &mut Context<ThumbiApp>) + 'static,
 ) {
     // (Opening draws the window, and that the app, which is being updated
     // when one of its buttons asked for this.)
     cx.defer(move |cx| {
-        // With the main window closed there is no app to show: open it too.
-        if main_window(cx).is_none() {
-            crate::show_main_window(cx);
-        }
-        let Some((app, _)) = main_window(cx) else {
-            return;
+        let app = match app {
+            Some(app) if windows::main_of(&app, cx).is_some() => app,
+            // (Its window closed meanwhile.)
+            Some(_) => return,
+            None => {
+                // With every main window closed there is no app to show:
+                // open one too.
+                if windows::front(cx).is_none() {
+                    crate::show_main_window(cx);
+                }
+                match windows::front(cx) {
+                    Some((_, app)) => app,
+                    None => return,
+                }
+            }
         };
-        let there = cx.default_global::<OpenTools>().0.get(&kind).copied();
-        let forward = there.filter(|handle| {
-            let raised = handle.update(cx, |_, window, _| {
+        let there = cx.default_global::<OpenTools>().0.get(&kind).cloned();
+        let forward = there.and_then(|(handle, view)| {
+            let raised = handle.update(cx, |_, window, cx| {
                 if !crate::background() {
                     window.activate_window();
                 }
+                view.update(cx, |view, cx| view.show(&app, window, cx))
             });
-            raised.is_ok()
+            Some((handle, raised.ok()?.ok()?))
         });
-        let Some(handle) = forward.or_else(|| open_new(kind, app.clone(), cx)) else {
-            return;
+        let handle = match forward {
+            Some((handle, true)) => handle,
+            Some((_, false)) => return,
+            None => match open_new(kind, app.clone(), cx) {
+                Some(handle) => handle,
+                None => return,
+            },
         };
         let _ = handle.update(cx, |_, window, cx| {
             app.update(cx, |app, cx| f(app, window, cx))
@@ -207,24 +222,21 @@ pub fn open_with(
     });
 }
 
-pub fn is_open(kind: ToolKind, cx: &App) -> bool {
+/// Whether the window is open and shows `app`.
+pub fn is_open(kind: ToolKind, app: EntityId, cx: &App) -> bool {
     cx.try_global::<OpenTools>()
-        .is_some_and(|open| open.0.contains_key(&kind))
-}
-
-/// Close them all: the main window has closed, and its app with it.
-pub fn close_all(cx: &mut App) {
-    cx.defer(|cx| {
-        let open = std::mem::take(&mut cx.default_global::<OpenTools>().0);
-        for handle in open.into_values() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-    });
+        .and_then(|open| open.0.get(&kind))
+        .and_then(|(handle, _)| windows::owner(handle.window_id(), cx))
+        .is_some_and(|owner| owner.entity_id() == app)
 }
 
 /// Where a window opens: where it was, else over the main window, each a
 /// little lower than the last so none hides another.
-fn place(kind: ToolKind, cx: &mut App) -> (Option<DisplayId>, Bounds<Pixels>) {
+fn place(
+    kind: ToolKind,
+    app: &Entity<ThumbiApp>,
+    cx: &mut App,
+) -> (Option<DisplayId>, Bounds<Pixels>) {
     let last = cx.default_global::<Places>().0.get(&kind).copied();
     if let Some((display, bounds)) = last
         && display.is_none_or(|id| cx.find_display(id).is_some())
@@ -233,7 +245,7 @@ fn place(kind: ToolKind, cx: &mut App) -> (Option<DisplayId>, Bounds<Pixels>) {
     }
     let (size, _) = kind.sizes();
     let step = px(28.) * cx.default_global::<OpenTools>().0.len() as f32;
-    let main = main_window(cx).and_then(|(_, main)| {
+    let main = windows::main_of(app, cx).and_then(|main| {
         main.update(cx, |_, window, cx| {
             (window.bounds(), window.display(cx).map(|d| d.id()))
         })
@@ -251,7 +263,7 @@ fn place(kind: ToolKind, cx: &mut App) -> (Option<DisplayId>, Bounds<Pixels>) {
 }
 
 fn open_new(kind: ToolKind, app: Entity<ThumbiApp>, cx: &mut App) -> Option<AnyWindowHandle> {
-    let (display_id, bounds) = place(kind, cx);
+    let (display_id, bounds) = place(kind, &app, cx);
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -262,7 +274,6 @@ fn open_new(kind: ToolKind, app: Entity<ThumbiApp>, cx: &mut App) -> Option<AnyW
             ..TitleBar::window_options()
         },
         |window, cx| {
-            window.set_window_title(kind.title());
             app.update(cx, |app, cx| app.tool_opened(kind, window, cx));
             let view = cx.new(|cx| ToolWindow::new(kind, app, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
@@ -282,6 +293,8 @@ fn open_new(kind: ToolKind, app: Entity<ThumbiApp>, cx: &mut App) -> Option<AnyW
 struct ToolWindow {
     kind: ToolKind,
     app: Entity<ThumbiApp>,
+    /// What the window is called, for the Window menu.
+    title: String,
     focus: FocusHandle,
 }
 
@@ -293,7 +306,11 @@ impl ToolWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let handle = window.window_handle();
-        cx.default_global::<OpenTools>().0.insert(kind, handle);
+        let view = cx.weak_entity();
+        cx.default_global::<OpenTools>()
+            .0
+            .insert(kind, (handle, view));
+        windows::attach(handle, &app, cx);
         cx.observe_window_bounds(window, move |_, window, cx| {
             if !window.is_fullscreen() && !window.is_maximized() {
                 let at = (window.display(cx).map(|d| d.id()), window.bounds());
@@ -304,7 +321,7 @@ impl ToolWindow {
         // However it was closed. (Not when it has been opened anew since.)
         cx.on_release(move |this, cx| {
             let open = &mut cx.default_global::<OpenTools>().0;
-            if open.get(&kind).is_none_or(|h| *h == handle) {
+            if open.get(&kind).is_none_or(|(h, _)| *h == handle) {
                 open.remove(&kind);
                 this.app.update(cx, |app, cx| app.tool_closed(kind, cx));
             }
@@ -313,7 +330,42 @@ impl ToolWindow {
         Self {
             kind,
             app,
+            title: String::new(),
             focus: cx.focus_handle(),
+        }
+    }
+
+    /// Turn to `app`, whose main window asked for this one. False when it
+    /// stays with the app it shows: work of that one is under way here.
+    fn show(
+        &mut self,
+        app: &Entity<ThumbiApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let kind = self.kind;
+        if self.app == *app {
+            return true;
+        }
+        if self.app.read(cx).tool_busy(kind) {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.app, app.clone());
+        windows::attach(window.window_handle(), app, cx);
+        before.update(cx, |app, cx| app.tool_closed(kind, cx));
+        app.update(cx, |app, cx| app.tool_opened(kind, window, cx));
+        // (What had it may be gone; drawing gives it to the new search.)
+        window.blur(cx);
+        cx.notify();
+        true
+    }
+
+    /// Its name, and with several main windows open the one it belongs to.
+    fn title(&self, cx: &App) -> String {
+        let name = self.kind.title();
+        match windows::several(cx) {
+            true => format!("{name} — {}", self.app.read(cx).window_label()),
+            false => name.to_string(),
         }
     }
 
@@ -341,7 +393,13 @@ impl Render for ToolWindow {
         for (ok, msg) in toasts {
             crate::toast::push(window, cx, ok, msg);
         }
+        let title = self.title(cx);
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title.clone();
+        }
         let app = self.app.clone();
+        let owner = app.clone();
         let t = cx.theme();
         div()
             .track_focus(&self.focus)
@@ -350,8 +408,8 @@ impl Render for ToolWindow {
             .on_action(move |_: &ToolEscape, window, cx| {
                 app.update(cx, |app, cx| app.tool_escape(kind, window, cx));
             })
-            .on_action(|_: &crate::actions::NewConnection, _, cx| {
-                crate::dialog::ConnDialog::open(cx)
+            .on_action(move |_: &crate::actions::NewConnection, _, cx| {
+                crate::dialog::ConnDialog::open(Some(owner.clone()), cx)
             })
             .size_full()
             .flex()
@@ -359,7 +417,7 @@ impl Render for ToolWindow {
             .bg(t.background)
             .text_color(t.foreground)
             .font_family(crate::settings::ui_font())
-            .child(crate::ui::window_title_bar(kind.title(), cx))
+            .child(crate::ui::window_title_bar(title, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
             .children(Root::render_notification_layer(window, cx))
     }

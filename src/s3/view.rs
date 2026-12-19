@@ -54,6 +54,7 @@ mod sharing;
 mod transfer;
 use super::{Entry, Progress, Store, as_prefix, name_of, parent};
 use crate::theme::TextCaption as _;
+use crate::windows::{app_of, with_app};
 
 /// How long a shared link works, by its menu name.
 const LINKS: [(&str, u32); 3] = [
@@ -945,6 +946,12 @@ impl StoreView {
 
     // ---- work ----
 
+    /// How many transfers are running.
+    pub fn moving(&self) -> usize {
+        let running = |j: &&Job| j.progress.is_some() && matches!(j.state, JobState::Running);
+        self.jobs.iter().filter(running).count()
+    }
+
     /// Run one piece of work on the tokio runtime, shown in the strip; the
     /// folder is listed again after anything that changes it.
     fn job<F>(
@@ -1418,7 +1425,6 @@ impl StoreView {
     /// copied in the Keychain). Returns its id.
     fn save_bucket_connection(&mut self, bucket: &str, cx: &mut Context<Self>) -> Option<String> {
         let name = self.bucket_connection_name(bucket);
-        let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
         let existing = self.bucket_connection_id(bucket);
         let exists = existing.is_some();
         let new_id = existing.unwrap_or_else(crate::db::new_connection_id);
@@ -1446,7 +1452,7 @@ impl StoreView {
         self.next_job += 1;
         let (state, saved) = match result {
             Ok(()) => {
-                app.update(cx, |app, cx| app.reload_saved_connections(cx));
+                crate::windows::reload_connections(cx);
                 let what = if exists { "saved already" } else { "saved" };
                 (JobState::Done(what.into()), Some(new_id))
             }
@@ -1464,12 +1470,23 @@ impl StoreView {
 
     /// Save the bucket's connection (when it isn't) and put it in a
     /// workspace.
-    fn add_bucket_to_workspace(&mut self, bucket: &str, workspace: &str, cx: &mut Context<Self>) {
+    fn add_bucket_to_workspace(
+        &mut self,
+        bucket: &str,
+        workspace: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.save_bucket_connection(bucket, cx) else {
             return;
         };
-        let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-        app.update(cx, |app, cx| app.add_to_workspace(workspace, &id, cx));
+        // (After every window has read the connection just saved.)
+        let (app, workspace_name) = (app_of(window, cx), workspace.to_string());
+        cx.defer(move |cx| {
+            with_app(app, cx, |app, cx| {
+                app.add_to_workspace(&workspace_name, &id, cx)
+            })
+        });
         if let Some(job) = self.jobs.last_mut() {
             job.state = JobState::Done(format!("in the workspace “{workspace}”"));
         }
@@ -1560,8 +1577,9 @@ impl StoreView {
                     .read(cx)
                     .bucket_connection_id(&bucket)
                     .unwrap_or_default();
-                let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                let workspaces = app.read(cx).workspaces_with(&bucket_conn);
+                let workspaces = app_of(window, cx)
+                    .map(|app| app.read(cx).workspaces_with(&bucket_conn))
+                    .unwrap_or_default();
                 if workspaces.is_empty() {
                     return menu;
                 }
@@ -1578,9 +1596,11 @@ impl StoreView {
                                 PopupMenuItem::new(workspace.clone())
                                     .checked(*has)
                                     .disabled(*has)
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         this.update(cx, |view, cx| {
-                                            view.add_bucket_to_workspace(&bucket, &workspace, cx)
+                                            view.add_bucket_to_workspace(
+                                                &bucket, &workspace, window, cx,
+                                            )
                                         });
                                     }),
                             );

@@ -110,10 +110,7 @@ pub fn restart_to_update(cx: &mut App) {
 /// A toast in the main window (an update check's answer).
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn tell(cx: &mut App, ok: Option<bool>, msg: String) {
-    if let Some(app) = cx
-        .try_global::<crate::app::ThumbiHandle>()
-        .map(|h| h.0.clone())
-    {
+    if let Some((_, app)) = crate::windows::front(cx) {
         app.update(cx, |app, cx| {
             match ok {
                 Some(ok) => app.toast(ok, msg),

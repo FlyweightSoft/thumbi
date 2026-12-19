@@ -19,6 +19,10 @@ use crate::workspaces::env::{
 
 /// One environment being edited, or this Mac's secrets.
 pub(super) struct EnvEdit {
+    /// The secrets as they were when last read or saved.
+    as_read: String,
+    /// The rest of the profile as it was then.
+    was: Kept,
     /// Empty for this Mac's secrets.
     id: String,
     name: Entity<InputState>,
@@ -66,6 +70,20 @@ impl EnvEdit {
             .collect()
     }
 
+    /// Something was typed or ticked here and not saved yet.
+    fn unsaved(&self, cx: &App) -> bool {
+        let boxes = self.line.as_ref().is_some_and(|line| {
+            let typed = |input: &Entity<InputState>| !input.read(cx).value().is_empty();
+            typed(&line.value) || (line.was.is_none() && typed(&line.name))
+        });
+        let secrets = !self.unread && self.variables.read(cx).value().as_ref() != self.as_read;
+        let rest = !self.this_mac()
+            && (self.name.read(cx).value().trim() != self.was.name
+                || self.production != self.was.production
+                || in_order(&self.private) != self.was.private);
+        boxes || secrets || rest
+    }
+
     /// Those of them with nothing after the `=`.
     fn empty(&self, cx: &App) -> Vec<String> {
         env::parse(&self.variables.read(cx).value())
@@ -73,6 +91,30 @@ impl EnvEdit {
             .filter(|(_, value)| value.is_empty())
             .map(|(name, _)| name)
             .collect()
+    }
+}
+
+/// What a profile's page writes besides its secrets.
+#[derive(Default, PartialEq)]
+struct Kept {
+    name: String,
+    production: bool,
+    private: Vec<env::Cli>,
+}
+
+/// The same CLIs in one order: the list's own changes when it is read back.
+fn in_order(private: &[env::Cli]) -> Vec<env::Cli> {
+    let all = env::Cli::ALL.into_iter();
+    all.filter(|cli| private.contains(cli)).collect()
+}
+
+impl Kept {
+    fn of(env: &Environment) -> Self {
+        Self {
+            name: env.name.clone(),
+            production: env.production,
+            private: in_order(&env.private),
+        }
     }
 }
 
@@ -103,6 +145,11 @@ impl ThumbiApp {
             && self.server.is_none()
             && self.cluster.is_none()
             && self.storage.is_none()
+    }
+
+    /// The profile page has something on it that isn't saved.
+    pub(super) fn profile_unsaved(&self, cx: &App) -> bool {
+        self.env_edit.as_ref().is_some_and(|edit| edit.unsaved(cx))
     }
 
     /// How many local terminal tabs are running.
@@ -341,6 +388,7 @@ impl ThumbiApp {
             st.set_value(env_name, window, cx);
             st
         });
+        let read = text.clone();
         let variables = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .line_number(true)
@@ -349,6 +397,8 @@ impl ThumbiApp {
             st
         });
         self.env_edit = Some(EnvEdit {
+            as_read: read,
+            was: env.map(Kept::of).unwrap_or_default(),
             id: env.map(|e| e.id.clone()).unwrap_or_default(),
             name,
             variables,
@@ -390,6 +440,34 @@ impl ThumbiApp {
         };
         let text = edit.variables.read(cx).value().to_string();
         let unread = edit.unread;
+        // Saving writes all of it: not over what another window saved since.
+        if !edit.this_mac() {
+            let env = (self.workspaces[wix].environments.iter()).find(|e| e.id == edit.id);
+            if env.is_some_and(|env| Kept::of(env) != edit.was) {
+                let why = "This profile was changed in another window. Copy what you typed, \
+                           then go back and open this page again.";
+                return self.env_saved(Err(why.to_string()), cx);
+            }
+        }
+        if !unread {
+            let now = if edit.this_mac() {
+                Shared::load().text()
+            } else {
+                let w = &self.workspaces[wix];
+                match w.environments.iter().find(|e| e.id == edit.id) {
+                    Some(env) => env.text(w),
+                    None => Ok(edit.as_read.clone()),
+                }
+            };
+            // (Blank text is kept as none at all.)
+            let blank = |text: &str| text.trim().is_empty();
+            let same = |now: &str| now == edit.as_read || (blank(now) && blank(&edit.as_read));
+            if now.is_ok_and(|now| !same(&now)) {
+                let why = "These secrets were changed in another window. Copy what you typed, \
+                           then go back and open this page again.";
+                return self.env_saved(Err(why.to_string()), cx);
+            }
+        }
         if edit.this_mac() {
             let stored = if unread {
                 Err("The secrets weren't read, so there is nothing to save.".to_string())
@@ -443,7 +521,13 @@ impl ThumbiApp {
 
     fn env_saved(&mut self, stored: Result<(), String>, cx: &mut Context<Self>) -> bool {
         let ok = stored.is_ok();
+        let saved = self.collection_ix().map(|ix| &self.workspaces[ix]);
         if let Some(edit) = &mut self.env_edit {
+            if ok {
+                let env = saved.and_then(|w| w.environments.iter().find(|e| e.id == edit.id));
+                edit.was = env.map(Kept::of).unwrap_or_default();
+                edit.as_read = edit.variables.read(cx).value().to_string();
+            }
             edit.note = stored.err().map(|e| (false, e));
         }
         cx.notify();
@@ -469,6 +553,7 @@ impl ThumbiApp {
         if let Some(edit) = &mut self.env_edit {
             match text {
                 Ok(text) => {
+                    edit.as_read = text.clone();
                     edit.variables
                         .update(cx, |st, cx| st.set_value(text, window, cx));
                     edit.unread = false;
@@ -581,7 +666,8 @@ impl ThumbiApp {
     /// Save that a CLI is separate, and nothing else on the page: what is
     /// about to be put in its folder is for nothing otherwise.
     fn save_separate(&mut self, cli: Cli, cx: &mut Context<Self>) {
-        let (Some(edit), Some(wix)) = (&self.env_edit, self.collection_ix()) else {
+        let wix = self.collection_ix();
+        let (Some(edit), Some(wix)) = (&mut self.env_edit, wix) else {
             return;
         };
         if let Some(env) = self.workspaces[wix]
@@ -591,6 +677,8 @@ impl ThumbiApp {
             && !env::is_separate(&env.private, cli)
         {
             env::set_separate(&mut env.private, cli, true);
+            env::set_separate(&mut edit.was.private, cli, true);
+            edit.was.private = in_order(&edit.was.private);
             self.persist_workspaces(cx);
         }
     }
@@ -645,7 +733,7 @@ impl ThumbiApp {
         let Some(env) = w.environments.iter().find(|e| e.id == env_id) else {
             return;
         };
-        let workspace = w.name.clone();
+        let workspace = w.id.clone();
         let answer = crate::dialog_keys::confirm(
             window,
             PromptLevel::Warning,
@@ -659,7 +747,7 @@ impl ThumbiApp {
                 return;
             }
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
-                let Some(w) = this.workspaces.iter_mut().find(|w| w.name == workspace) else {
+                let Some(w) = this.workspaces.iter_mut().find(|w| w.id == workspace) else {
                     return;
                 };
                 let header = w.clone();
@@ -735,9 +823,8 @@ impl ThumbiApp {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| place.to_string_lossy().to_string());
                     menu = menu.item(PopupMenuItem::new(format!("In {label}")).on_click(
-                        move |_, _, cx| {
-                            let view = cx.global::<ThumbiHandle>().0.clone();
-                            view.update(cx, |this, cx| {
+                        move |_, window, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
                                 this.open_env_terminal(&name, &env_id, Some(folder.clone()), cx)
                             });
                         },
@@ -787,9 +874,8 @@ impl ThumbiApp {
                     for (env_id, label) in &envs {
                         let (name, env_id) = (name.clone(), env_id.clone());
                         menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
-                            move |_, _, cx| {
-                                let view = cx.global::<ThumbiHandle>().0.clone();
-                                view.update(cx, |this, cx| {
+                            move |_, window, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
                                     this.open_env_terminal(&name, &env_id, None, cx)
                                 });
                             },
@@ -803,10 +889,9 @@ impl ThumbiApp {
 
     fn environment_menu(env_id: String, menu: PopupMenu, _: &mut Window, _: &mut App) -> PopupMenu {
         let (open, edit, copy, delete) = (env_id.clone(), env_id.clone(), env_id.clone(), env_id);
-        let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
         menu.item(
-            PopupMenuItem::new("Open Terminal").on_click(move |_, _, cx| {
-                app(cx).update(cx, |this, cx| {
+            PopupMenuItem::new("Open Terminal").on_click(move |_, window, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     if let Some(name) = this.collection.clone() {
                         this.open_env_terminal(&name, &open, None, cx);
                     }
@@ -814,16 +899,22 @@ impl ThumbiApp {
             }),
         )
         .item(PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
-            app(cx).update(cx, |this, cx| this.edit_environment(&edit, window, cx));
+            with_app(app_of(window, cx), cx, |this, cx| {
+                this.edit_environment(&edit, window, cx)
+            });
         }))
-        .item(PopupMenuItem::new("Duplicate").on_click(move |_, _, cx| {
-            app(cx).update(cx, |this, cx| this.duplicate_environment(&copy, cx));
-        }))
+        .item(
+            PopupMenuItem::new("Duplicate").on_click(move |_, window, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
+                    this.duplicate_environment(&copy, cx)
+                });
+            }),
+        )
         .separator()
         .item(crate::theme::danger_item(
             "Delete…",
             move |_, window, cx| {
-                app(cx).update(cx, |this, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     this.delete_environment(delete.clone(), window, cx)
                 });
             },
@@ -1288,22 +1379,23 @@ impl ThumbiApp {
                     .icon(Icon::new(IconName::Ellipsis).size(px(15.)))
                     .tooltip("More")
                     .dropdown_menu(move |mut menu, _, _| {
-                        let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
                         if again {
                             menu = sign_in_items(menu, cli, "Sign In Again");
                         }
                         if cli.copies() {
                             menu = menu.item(
                                 PopupMenuItem::new("Copy This Mac's Login Here").on_click(
-                                    move |_, _, cx| {
-                                        app(cx).update(cx, |this, cx| this.copy_login(cli, cx));
+                                    move |_, window, cx| {
+                                        with_app(app_of(window, cx), cx, |this, cx| {
+                                            this.copy_login(cli, cx)
+                                        });
                                     },
                                 ),
                             );
                         }
                         menu.item(PopupMenuItem::new("Use This Mac's Login").on_click(
-                            move |_, _, cx| {
-                                app(cx).update(cx, |this, cx| {
+                            move |_, window, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
                                     this.set_cli_separate(cli, false, cx);
                                 });
                             },
@@ -1651,9 +1743,10 @@ fn sign_in_items(mut menu: PopupMenu, cli: Cli, only: &'static str) -> PopupMenu
         } else {
             format!("{only}: {label}")
         };
-        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-            let view = cx.global::<ThumbiHandle>().0.clone();
-            view.update(cx, |this, cx| this.sign_in(cli, command, cx));
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            with_app(app_of(window, cx), cx, |this, cx| {
+                this.sign_in(cli, command, cx)
+            });
         }));
     }
     menu

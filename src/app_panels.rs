@@ -24,7 +24,7 @@ impl ConsoleScroll {
 }
 
 pub struct ConsoleCache {
-    key: (u64, Option<Source>),
+    key: (u64, u64, Option<Source>),
     lines: Rc<Vec<console::LogLine>>,
 }
 
@@ -65,11 +65,6 @@ pub enum BottomPanel {
     Console,
     History,
     Problems,
-}
-
-fn with_app(cx: &mut App, f: impl FnOnce(&mut ThumbiApp, &mut Context<ThumbiApp>)) {
-    let view = cx.global::<ThumbiHandle>().0.clone();
-    view.update(cx, f);
 }
 
 /// One line for lists: whitespace runs collapsed.
@@ -306,13 +301,17 @@ impl ThumbiApp {
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     let s = sql_run.clone();
-                                    with_app(cx, |app, cx| app.open_history(s, true, window, cx));
+                                    with_app(app_of(window, cx), cx, |app, cx| {
+                                        app.open_history(s, true, window, cx)
+                                    });
                                 }),
                         )
                         .on_click(move |ev: &ClickEvent, window, cx| {
                             if ev.click_count() >= 2 {
                                 let s = sql.clone();
-                                with_app(cx, |app, cx| app.open_history(s, false, window, cx));
+                                with_app(app_of(window, cx), cx, |app, cx| {
+                                    app.open_history(s, false, window, cx)
+                                });
                             }
                         })
                         .context_menu(move |menu, _, _| {
@@ -335,13 +334,17 @@ impl ThumbiApp {
         menu.item(
             PopupMenuItem::new("Open in New Tab").on_click(move |_, window, cx| {
                 let s = s1.clone();
-                with_app(cx, |app, cx| app.open_history(s, false, window, cx));
+                with_app(app_of(window, cx), cx, |app, cx| {
+                    app.open_history(s, false, window, cx)
+                });
             }),
         )
         .item(
             PopupMenuItem::new("Run in New Tab").on_click(move |_, window, cx| {
                 let s = s2.clone();
-                with_app(cx, |app, cx| app.open_history(s, true, window, cx));
+                with_app(app_of(window, cx), cx, |app, cx| {
+                    app.open_history(s, true, window, cx)
+                });
             }),
         )
         .item(PopupMenuItem::new("Copy").on_click(move |_, _, cx| {
@@ -350,9 +353,9 @@ impl ThumbiApp {
         .separator()
         .item(crate::theme::danger_item(
             "Remove from History",
-            move |_, _, cx| {
+            move |_, window, cx| {
                 console::remove_history(at, &s4);
-                with_app(cx, |_, cx| cx.notify());
+                with_app(app_of(window, cx), cx, |_, cx| cx.notify());
             },
         ))
     }
@@ -424,11 +427,20 @@ impl ThumbiApp {
                         Button::new("console-clear")
                             .label("Clear")
                             .small()
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                console::clear();
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.console_from = console::seq();
                                 cx.notify();
                             })),
                     )
+                    // (The log is of the app: two connections share it.)
+                    .when(windows::several(cx), |d| {
+                        d.child(
+                            div()
+                                .text_caption()
+                                .text_color(muted)
+                                .child("Includes the other windows"),
+                        )
+                    })
                     .into_any_element()
             }
             BottomPanel::History => div()
@@ -558,14 +570,15 @@ impl ThumbiApp {
     fn render_console_lines(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (muted, fg, red) = (t.muted_foreground, t.foreground, t.red);
-        let key = (console::seq(), self.console_filter);
+        let from = self.console_from;
+        let key = (console::seq(), from, self.console_filter);
         let lines = {
             let mut cache = self.console_cache.borrow_mut();
             match cache.as_ref().filter(|c| c.key == key) {
                 Some(c) => c.lines.clone(),
                 None => {
                     let lines: Rc<Vec<console::LogLine>> = Rc::new(
-                        console::lines()
+                        console::lines(from)
                             .into_iter()
                             .filter(|l| self.console_filter.is_none_or(|f| l.source == f))
                             .collect(),
@@ -669,7 +682,7 @@ impl ThumbiApp {
                                 PopupMenuItem::new("Open in New Tab").on_click(
                                     move |_, window, cx| {
                                         let s = b.clone();
-                                        with_app(cx, |app, cx| {
+                                        with_app(app_of(window, cx), cx, |app, cx| {
                                             app.open_history(s, false, window, cx)
                                         });
                                     },

@@ -17,6 +17,7 @@ pub struct MySql {
     engine: Engine,
     database: String,
     pool: sqlx::MySqlPool,
+    own: super::OwnSessions,
 }
 
 pub async fn connect(
@@ -43,10 +44,23 @@ pub async fn connect(
     }
     let engine = conn.engine;
     let database = conn.database.clone();
+    let own = super::OwnSessions::default();
+    let opened = own.clone();
     let pool = db::run_db(async move {
         let pool = MySqlPoolOptions::new()
             .max_connections(5)
             .acquire_timeout(std::time::Duration::from_secs(10))
+            .after_connect(move |conn, _| {
+                let opened = opened.clone();
+                Box::pin(async move {
+                    let id = sqlx::query_scalar::<_, u64>("SELECT CONNECTION_ID()");
+                    // (Without it, only Stop can't reach this one.)
+                    if let Ok(id) = id.fetch_one(conn).await {
+                        opened.add(id.to_string());
+                    }
+                    Ok(())
+                })
+            })
             .connect_with(opts)
             .await
             .map_err(err)?;
@@ -57,6 +71,7 @@ pub async fn connect(
         engine,
         database,
         pool,
+        own,
     }))
 }
 
@@ -143,6 +158,10 @@ fn where_sql(filter: &Option<WhereClause>) -> String {
 impl Driver for MySql {
     fn engine(&self) -> Engine {
         self.engine
+    }
+
+    fn own_sessions(&self) -> Option<&super::OwnSessions> {
+        Some(&self.own)
     }
 
     fn default_schema(&self) -> Option<String> {

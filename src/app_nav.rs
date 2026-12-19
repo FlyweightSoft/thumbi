@@ -57,7 +57,11 @@ impl ThumbiApp {
                 this.status_line.clear();
                 match result {
                     Ok(c) => {
-                        db::set_engine(c.pool.engine());
+                        // (A query started before can still be stopped.)
+                        let old = this.pool.as_ref().and_then(|p| p.driver().own_sessions());
+                        if let (Some(new), Some(old)) = (c.pool.driver().own_sessions(), old) {
+                            new.adopt(old);
+                        }
                         this.pool = Some(c.pool.clone());
                         this.tunnel = c.tunnel;
                         // Tabs keep their own pool handle: point them at the new one.
@@ -197,7 +201,10 @@ impl ThumbiApp {
     pub(super) fn pending_sql(&self, cx: &App) -> Vec<String> {
         // The same builders ⌘S uses, so the preview is the SQL that runs.
         let schema = &self.current_schema;
-        let engine = db::engine();
+        let Some(db) = self.pool.as_ref() else {
+            return Vec::new();
+        };
+        let (engine, dialect) = (db.engine(), db.dialect());
         let mut out: Vec<String> = Vec::new();
         for (kind, name) in &self.pending_drops {
             out.push(format!(
@@ -228,7 +235,7 @@ impl ThumbiApp {
                     .iter()
                     .map(|p| {
                         p.as_deref()
-                            .map(db::quote_literal)
+                            .map(|v| dialect.literal(v))
                             .unwrap_or_else(|| "NULL".into())
                     })
                     .collect();

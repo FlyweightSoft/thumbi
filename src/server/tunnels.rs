@@ -136,22 +136,22 @@ impl TunnelsView {
             .count()
     }
 
-    /// Write the rules to the server's profile.
-    fn save(&self, cx: &mut Context<Self>) {
+    /// Change the rules in the server's profile.
+    fn save(
+        &self,
+        change: impl FnOnce(&mut Vec<Forward>) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.conn_id.clone();
-        let forwards: Vec<Forward> = self.rules.iter().map(|r| r.forward.clone()).collect();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { crate::db::set_forwards(&id, forwards) })
+                .spawn(async move { crate::db::change_forwards(&id, change) })
                 .await;
             cx.update(|cx| {
                 match saved {
                     // The connection list holds the profile too.
-                    Ok(()) => {
-                        let app = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                        app.update(cx, |app, cx| app.reload_saved_connections(cx));
-                    }
+                    Ok(()) => crate::windows::reload_connections(cx),
                     Err(e) => {
                         let _ = weak.update(cx, |this, cx| {
                             this.problem = Some(format!("Could not save the tunnels: {e:#}"));
@@ -199,6 +199,7 @@ impl TunnelsView {
         self.problem = None;
         let id = self.next_id;
         self.next_id += 1;
+        let added = forward.clone();
         self.rules.push(Rule {
             id,
             forward,
@@ -207,7 +208,7 @@ impl TunnelsView {
         for input in [&self.local, &self.host, &self.port] {
             input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
         }
-        self.save(cx);
+        self.save(move |all| all.push(added), cx);
         self.start(id, cx);
     }
 
@@ -250,8 +251,19 @@ impl TunnelsView {
     }
 
     fn remove(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.rules.retain(|r| r.id != id);
-        self.save(cx);
+        let Some(at) = self.rules.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let gone = self.rules.remove(at).forward;
+        // (One of them, when there are two alike.)
+        self.save(
+            move |all| {
+                if let Some(at) = all.iter().position(|f| *f == gone) {
+                    all.remove(at);
+                }
+            },
+            cx,
+        );
         cx.notify();
     }
 

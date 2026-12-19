@@ -241,7 +241,7 @@ pub fn pg_script(target: &str, columns: &[PgColumn], audit: &[String]) -> Option
         if let Some(text) = &c.comment {
             out.push(format!(
                 "COMMENT ON COLUMN {target}.{old} IS {};",
-                db::quote_literal(text)
+                crate::engine::Dialect::Postgres.literal(text)
             ));
         }
         for ix in &c.indexes {

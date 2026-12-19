@@ -17,9 +17,8 @@ use super::*;
 use crate::drivers::firestore::Firestore;
 use crate::drivers::firestore::transfer::{Conflict, FileInfo, ImportStats, Progress};
 
-#[derive(Default)]
-struct OpenImport(Option<AnyWindowHandle>);
-impl Global for OpenImport {}
+/// The import window among an app's ([`windows::job`]).
+const JOB: &str = "firestore-import";
 
 impl ThumbiApp {
     /// Pick an export file, look at it, and open the import window.
@@ -63,7 +62,9 @@ impl ThumbiApp {
                 .spawn(async move { crate::drivers::firestore::transfer::inspect(&file) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| match info {
-                Ok(info) => ImportWindow::open(fs, database, conn, path, info, into, cx),
+                Ok(info) => {
+                    ImportWindow::open(cx.entity(), fs, database, conn, path, info, into, cx)
+                }
                 Err(e) => {
                     this.toast(false, format!("Import failed: {e}"));
                     cx.notify();
@@ -87,6 +88,8 @@ impl ThumbiApp {
 }
 
 pub struct ImportWindow {
+    /// The app whose collections it fills.
+    app: WeakEntity<ThumbiApp>,
     focus: FocusHandle,
     fs: Firestore,
     database: String,
@@ -109,7 +112,9 @@ fn count(n: u64) -> String {
 }
 
 impl ImportWindow {
+    #[allow(clippy::too_many_arguments)]
     fn open(
+        app: Entity<ThumbiApp>,
         fs: Firestore,
         database: String,
         conn: String,
@@ -118,9 +123,10 @@ impl ImportWindow {
         into: Option<String>,
         cx: &mut App,
     ) {
-        if let Some(handle) = cx.default_global::<OpenImport>().0 {
-            let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-        }
+        windows::close_job(JOB, app.entity_id(), cx);
+        let id = app.entity_id();
+        let app = app.downgrade();
+        let owner = app.clone();
         let bounds = Bounds::centered(None, size(px(540.), px(620.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -141,6 +147,7 @@ impl ImportWindow {
                         st
                     });
                     ImportWindow {
+                        app,
                         focus: cx.focus_handle(),
                         fs,
                         database,
@@ -155,12 +162,21 @@ impl ImportWindow {
                         last: None,
                     }
                 });
+                let this = view.downgrade();
+                let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
+                windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
         );
         match result {
-            Ok(h) => cx.set_global(OpenImport(Some(h.into()))),
+            Ok(h) => {
+                windows::set_job(JOB, id, h.into(), cx);
+                // (It uses that window's connection: they close together.)
+                if let Some(app) = owner.upgrade() {
+                    windows::attach(h.into(), &app, cx);
+                }
+            }
             Err(e) => log::warn!("import window failed to open: {e}"),
         }
     }
@@ -237,6 +253,7 @@ impl ImportWindow {
             )
         });
         let progress: Arc<Progress> = Arc::default();
+        let app = self.app.clone();
         let (fs, database, file, conflict) = (
             self.fs.clone(),
             self.database.clone(),
@@ -320,11 +337,7 @@ impl ImportWindow {
                 cx.notify();
             });
             // The main window shows what arrived.
-            cx.update(|cx| {
-                if let Some(app) = cx.try_global::<ThumbiHandle>().map(|h| h.0.clone()) {
-                    app.update(cx, |app, cx| app.after_firestore_import(cx));
-                }
-            });
+            let _ = app.update(cx, |app, cx| app.after_firestore_import(cx));
         })
         .detach();
     }

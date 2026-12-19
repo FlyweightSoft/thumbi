@@ -12,7 +12,7 @@ use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::SelectState;
 use gpui_kit::*;
 
-use crate::db::{self, GridColumnMeta, WhereClause};
+use crate::db::{GridColumnMeta, WhereClause};
 
 /// Operators in order.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,11 +220,11 @@ pub fn build_where_for(
 
 /// The clause with its parameters inlined as literals — for display only
 /// (execution always binds them).
-pub fn display_sql(w: &WhereClause) -> String {
+pub fn display_sql(dialect: crate::engine::Dialect, w: &WhereClause) -> String {
     let mut sql = w.sql.clone();
     // Highest index first so `$1` never clobbers the prefix of `$10`.
     for (i, p) in w.params.iter().enumerate().rev() {
-        sql = sql.replace(&format!("${}", i + 1), &db::quote_literal(p));
+        sql = sql.replace(&format!("${}", i + 1), &dialect.literal(p));
     }
     sql
 }
@@ -383,9 +383,11 @@ mod tests {
              AND \"email\" IS NULL AND (id < 100)"
         );
         assert_eq!(w.params, vec!["10", "o'neil", "1", "2", "3"]);
-        assert!(super::display_sql(&w).starts_with(
-            "\"id\" >= CAST('10' AS integer) AND \"email\"::text ILIKE '%' || 'o''neil' || '%'"
-        ));
+        assert!(
+            super::display_sql(crate::engine::Dialect::Postgres, &w).starts_with(
+                "\"id\" >= CAST('10' AS integer) AND \"email\"::text ILIKE '%' || 'o''neil' || '%'"
+            )
+        );
     }
 
     #[test]

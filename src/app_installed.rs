@@ -133,11 +133,6 @@ fn origin(c: &Command) -> String {
     }
 }
 
-fn with_app(cx: &mut App, f: impl FnOnce(&mut ThumbiApp, &mut Context<ThumbiApp>)) {
-    let view = cx.global::<ThumbiHandle>().0.clone();
-    view.update(cx, f);
-}
-
 /// What the uninstall question says: the command as it will be typed,
 /// what goes, what to know, and what stays.
 fn uninstall_detail(tool: &Tool, uninstall: &Uninstall, configs: &[&ConfigFound]) -> String {
@@ -178,10 +173,10 @@ fn uninstall_detail(tool: &Tool, uninstall: &Uninstall, configs: &[&ConfigFound]
 }
 
 /// Put `text` on the clipboard and say so.
-fn copy(text: String, what: &str, cx: &mut App) {
+fn copy(text: String, what: &str, window: &Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     let what = what.to_string();
-    with_app(cx, move |app, cx| {
+    with_app(app_of(window, cx), cx, move |app, cx| {
         app.toast_in(ToolKind::Installed, true, what, cx)
     });
 }
@@ -281,17 +276,22 @@ impl ThumbiApp {
             cx,
         );
         let name = tool.name.clone();
-        cx.spawn(async move |_, cx: &mut AsyncApp| {
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
             if !answer.await {
                 return;
             }
-            cx.update(|cx| {
-                tool_window::open_with(ToolKind::Installed, cx, move |this, window, cx| {
-                    let done = this.run_uninstall(name, &uninstall.command, &scan, window, cx);
-                    if let Err(e) = done {
-                        this.toast_in(ToolKind::Installed, false, e, cx);
-                    }
-                });
+            let _ = weak.update(cx, |_: &mut ThumbiApp, cx| {
+                tool_window::open_with(
+                    ToolKind::Installed,
+                    Some(cx.entity()),
+                    cx,
+                    move |this, window, cx| {
+                        let done = this.run_uninstall(name, &uninstall.command, &scan, window, cx);
+                        if let Err(e) = done {
+                            this.toast_in(ToolKind::Installed, false, e, cx);
+                        }
+                    },
+                );
             });
         })
         .detach();
@@ -367,15 +367,15 @@ impl ThumbiApp {
             self.toast_in(ToolKind::Installed, true, format!("Uninstalled {name}"), cx);
             // Told of in the main window: opened again, this one shows the
             // list, not a terminal that has ended.
-            if !tool_window::is_open(ToolKind::Installed, cx) {
+            if !tool_window::is_open(ToolKind::Installed, cx.entity_id(), cx) {
                 self.installed.removal = None;
             }
         } else {
             let msg = format!("{name} wasn't uninstalled");
             self.toast_in(ToolKind::Installed, false, msg, cx);
             // Show what the terminal says.
-            if !tool_window::is_open(ToolKind::Installed, cx) {
-                tool_window::open(ToolKind::Installed, cx);
+            if !tool_window::is_open(ToolKind::Installed, cx.entity_id(), cx) {
+                self.open_tool(ToolKind::Installed, cx);
             }
         }
         false
@@ -929,10 +929,11 @@ impl ThumbiApp {
                         .icon(Icon::new(IconName::Copy).size(px(12.)))
                         .label("Copy Fix")
                         .tooltip("Copy the command that fixes it, to paste into a terminal")
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             copy(
                                 fix.clone(),
                                 "Copied. Paste it into a terminal to run it.",
+                                window,
                                 cx,
                             )
                         }),
@@ -1332,20 +1333,23 @@ fn command_menu(c: &Command, menu: PopupMenu) -> PopupMenu {
     let menu = menu
         .item(
             PopupMenuItem::new("Copy Name")
-                .on_click(move |_, _, cx| copy(name.clone(), "Copied the name", cx)),
+                .on_click(move |_, window, cx| copy(name.clone(), "Copied the name", window, cx)),
         )
         .item(
             PopupMenuItem::new("Copy Path")
-                .on_click(move |_, _, cx| copy(path.clone(), "Copied the path", cx)),
+                .on_click(move |_, window, cx| copy(path.clone(), "Copied the path", window, cx)),
         );
     let menu = match c.fix() {
-        Some(fix) => menu.item(PopupMenuItem::new("Copy Fix").on_click(move |_, _, cx| {
-            copy(
-                fix.clone(),
-                "Copied. Paste it into a terminal to run it.",
-                cx,
-            )
-        })),
+        Some(fix) => menu.item(
+            PopupMenuItem::new("Copy Fix").on_click(move |_, window, cx| {
+                copy(
+                    fix.clone(),
+                    "Copied. Paste it into a terminal to run it.",
+                    window,
+                    cx,
+                )
+            }),
+        ),
         None => menu,
     };
     menu.separator().item(

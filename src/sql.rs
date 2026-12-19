@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cell_edit::{self, CellEditHost, CellEditor};
 use crate::db::{EditSource, Stmt};
 use crate::grid;
+use crate::windows::{app_of, with_app};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -160,6 +161,8 @@ impl SqlTab {
 /// In-memory result grid. Sorting stays off v1 (SIMPLIFIED: result sets are
 /// already ordered by the query; client-side re-sort is a follow-up).
 pub struct QueryDelegate {
+    /// The SQL of the connection the rows came from.
+    dialect: crate::engine::Dialect,
     columns: Vec<QCol>,
     rows: Vec<Vec<Value>>,
     /// Set when the result can be written back (see module docs).
@@ -186,6 +189,7 @@ type ResultSnapshot = (
 impl QueryDelegate {
     pub fn empty() -> Self {
         Self {
+            dialect: crate::engine::Dialect::Postgres,
             columns: Vec::new(),
             rows: Vec::new(),
             source: None,
@@ -201,6 +205,7 @@ impl QueryDelegate {
 
     pub fn set_result(
         &mut self,
+        dialect: crate::engine::Dialect,
         columns: Vec<QCol>,
         rows: Vec<Vec<Value>>,
         source: Option<EditSource>,
@@ -212,11 +217,16 @@ impl QueryDelegate {
                 let texts: Vec<String> = rows
                     .iter()
                     .take(200)
-                    .map(|r| r.get(i).map(grid::cell_text).unwrap_or_default())
+                    .map(|r| {
+                        r.get(i)
+                            .map(|v| grid::cell_text(dialect, v))
+                            .unwrap_or_default()
+                    })
                     .collect();
                 crate::widths::auto_width(&c.name, texts.iter().map(String::as_str))
             })
             .collect();
+        self.dialect = dialect;
         self.columns = columns;
         self.rows = rows;
         self.source = source;
@@ -304,6 +314,7 @@ impl QueryDelegate {
             .as_ref()
             .and_then(|s| s.columns.get(col_ix).cloned().flatten());
         self.editing = Some(CellEditor::new(
+            self.dialect,
             row_ix,
             col_ix,
             meta.as_ref(),
@@ -319,7 +330,7 @@ impl QueryDelegate {
             return;
         };
         let orig = self.rows.get(ed.row).and_then(|r| r.get(ed.col)).cloned();
-        let change = cell_edit::change_for(ed.value(cx), orig.as_ref());
+        let change = cell_edit::change_for(self.dialect, ed.value(cx), orig.as_ref());
         self.set_change(ed.row, ed.col, change);
         cx.notify();
     }
@@ -401,7 +412,7 @@ impl QueryDelegate {
                         self.rows
                             .get(row)
                             .and_then(|r| r.get(*ix))
-                            .map(grid::cell_text),
+                            .map(|v| grid::cell_text(d, v)),
                     );
                     Some(format!(
                         "{} = {}",
@@ -481,7 +492,14 @@ fn result_cell_menu(
                     table: &src.table,
                     key: &src.key,
                 });
-                let out = format_rows(fmt, &cols, &[row], target.as_ref(), fmt != CopyFormat::Json);
+                let out = format_rows(
+                    d.dialect,
+                    fmt,
+                    &cols,
+                    &[row],
+                    target.as_ref(),
+                    fmt != CopyFormat::Json,
+                );
                 cx.write_to_clipboard(ClipboardItem::new_string(out));
             }));
         }
@@ -530,10 +548,15 @@ fn result_cell_menu(
                     let row: Vec<Value> = (0..cols.len())
                         .map(|c| d.display_value(row_ix, c).unwrap_or(Value::Null))
                         .collect();
-                    let json =
-                        crate::copy_as::format_rows(CopyFormat::Json, &cols, &[row], None, false);
-                    let view = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                    view.update(cx, |app, cx| {
+                    let json = crate::copy_as::format_rows(
+                        d.dialect,
+                        CopyFormat::Json,
+                        &cols,
+                        &[row],
+                        None,
+                        false,
+                    );
+                    with_app(app_of(window, cx), cx, |app, cx| {
                         app.send_to_chat("Result row", json, "json", window, cx)
                     });
                 })
@@ -560,7 +583,7 @@ impl QueryDelegate {
         self.rows
             .get(row_ix)
             .and_then(|r| r.get(col_ix))
-            .map(grid::cell_text)
+            .map(|v| grid::cell_text(self.dialect, v))
             .unwrap_or_default()
     }
 }
@@ -680,7 +703,13 @@ impl TableDelegate for QueryDelegate {
             .items_center()
             .px_2()
             .when(changed, |this| this.bg(crate::theme::Change::Edited.cell()))
-            .child(grid::render_value(value.as_ref(), &pg_type, right, cx));
+            .child(grid::render_value(
+                self.dialect,
+                value.as_ref(),
+                &pg_type,
+                right,
+                cx,
+            ));
         // Menu on the cell itself: cell-selection mode stops right-click
         // propagation at the cell (see grid.rs). Read-only results get
         // the copy part.
@@ -709,7 +738,7 @@ impl TableDelegate for QueryDelegate {
         self.rows
             .get(row_ix)
             .and_then(|r| r.get(col_ix))
-            .map(grid::cell_text)
+            .map(|v| grid::cell_text(self.dialect, v))
             .unwrap_or_default()
     }
 
@@ -838,7 +867,7 @@ mod live_edit_tests {
         let r = rows[0].as_object().unwrap();
         r.iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("v"))
-            .map(|(_, v)| crate::grid::cell_text(v))
+            .map(|(_, v)| crate::grid::cell_text(crate::engine::Dialect::Postgres, v))
             .unwrap_or_default()
     }
 
@@ -950,7 +979,12 @@ mod live_edit_tests {
                 );
             }
             let mut g = super::QueryDelegate::empty();
-            g.set_result(cols, super::rows_to_vec(rows), Some(src));
+            g.set_result(
+                crate::engine::Dialect::Postgres,
+                cols,
+                super::rows_to_vec(rows),
+                Some(src),
+            );
             g.edits
                 .insert(0, BTreeMap::from([(v_ix, Some("it's edited".to_string()))]));
             let stmts = g.save_statements();

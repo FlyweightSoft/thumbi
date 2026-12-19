@@ -73,7 +73,10 @@ impl RoleAttrs {
         ];
         out.push(match &self.valid_until {
             Some(v) if !v.trim().is_empty() => {
-                format!("VALID UNTIL {}", db::quote_literal(v.trim()))
+                format!(
+                    "VALID UNTIL {}",
+                    crate::engine::Dialect::Postgres.literal(v.trim())
+                )
             }
             _ => "VALID UNTIL 'infinity'".into(),
         });
@@ -855,11 +858,11 @@ impl ThumbiApp {
             return;
         }
         let password = u.password.read(cx).value().to_string();
-        let q = db::quote_ident;
+        let q = |n: &str| pool.quote(n);
         let mut stmts = Vec::new();
         let opts = u.draft.options();
-        let pw =
-            (!password.is_empty()).then(|| format!(" PASSWORD {}", db::quote_literal(&password)));
+        let pw = (!password.is_empty())
+            .then(|| format!(" PASSWORD {}", pool.dialect().literal(&password)));
         if u.creating {
             stmts.push(Stmt::plain(format!(
                 "CREATE ROLE {} {opts}{}",
@@ -925,7 +928,7 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let r = db::run_exec(&pool, &format!("DROP ROLE {}", db::quote_ident(&name))).await;
+            let r = db::run_exec(&pool, &format!("DROP ROLE {}", pool.quote(&name))).await;
             let _ = this.update_main(cx, |this, window, cx| {
                 match r {
                     Ok(_) => {

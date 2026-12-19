@@ -273,6 +273,7 @@ impl ThumbiApp {
         all.extend(self.objects.views.iter().cloned());
         all.extend(self.objects.matviews.iter().cloned());
         crate::export::ExportWindow::open(
+            &cx.entity(),
             self.pool.clone(),
             crate::export::Source::Tables {
                 schema: self.current_schema.clone(),

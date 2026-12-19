@@ -26,6 +26,7 @@ use crate::icons::DbIcon;
 use crate::palette::{PaletteMode, PaletteOverlay};
 use crate::structure::{self, StructureDelegate};
 use crate::tool_window::{InMain as _, SubscribeHere as _};
+use crate::windows::{self, app_of, with_app};
 
 #[path = "app_agent.rs"]
 mod agent_panel;
@@ -78,6 +79,8 @@ mod rowdetail;
 mod scripts_view;
 #[path = "app_servers.rs"]
 mod servers_view;
+#[path = "app_share.rs"]
+mod share;
 #[path = "app_tools.rs"]
 mod tools;
 #[path = "app_tools_win.rs"]
@@ -90,17 +93,6 @@ mod tree;
 mod users_view;
 #[path = "app_workspaces.rs"]
 mod workspaces_view;
-
-/// Global handle so `&mut App`-only callbacks (palette confirm/cancel,
-/// menu items) can reach the app view. Set once in `main`.
-#[derive(Clone)]
-pub struct ThumbiHandle(pub Entity<ThumbiApp>);
-impl Global for ThumbiHandle {}
-
-#[allow(dead_code)] // palette confirm/cancel callbacks use this via cx.global
-pub fn thumbi_handle(cx: &App) -> Entity<ThumbiApp> {
-    cx.global::<ThumbiHandle>().0.clone()
-}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum AppScreen {
@@ -330,6 +322,8 @@ pub struct ThumbiApp {
     pub palette: Option<PaletteOverlay>,
     /// The main window, which the app belongs to.
     pub own_window: Option<AnyWindowHandle>,
+    /// "Close this window?" is being asked.
+    close_asked: bool,
     /// The search box of the Connections window, while that is open.
     conn_find: Option<(Entity<InputState>, Subscription)>,
     /// The connection (by id) being switched to, until it is up or has
@@ -427,6 +421,8 @@ pub struct ThumbiApp {
     bottom_closing: bool,
     /// Console filter: None = everything, else data / meta statements.
     console_filter: Option<crate::console::Source>,
+    /// The Console shows what was logged from here on.
+    console_from: u64,
     console_seen: u64,
     history_search: Entity<InputState>,
     console_scroll: panels::ConsoleScroll,
@@ -472,6 +468,9 @@ pub struct ThumbiApp {
     collection: Option<String>,
     /// That page is being edited: its name field.
     collection_edit: Option<(Entity<InputState>, Subscription)>,
+    /// What that field said when it was last taken over: the same text is
+    /// nobody's new name.
+    collection_edit_was: String,
     /// "New Workspace" before it is one: its id and starting name. It is
     /// only saved once named or given something (`persist_workspaces`).
     ws_draft: Option<(String, String)>,
@@ -541,6 +540,7 @@ impl ThumbiApp {
             focus: cx.focus_handle(),
             palette: None,
             own_window: None,
+            close_asked: false,
             conn_find: None,
             switching: None,
             switch_asked: false,
@@ -592,6 +592,7 @@ impl ThumbiApp {
             bottom_anim: 0,
             bottom_closing: false,
             console_filter: None,
+            console_from: crate::console::seq(),
             console_seen: 0,
             history_search,
             console_scroll: Default::default(),
@@ -620,6 +621,7 @@ impl ThumbiApp {
             workspaces: crate::workspaces::load(),
             collection: None,
             collection_edit: None,
+            collection_edit_was: String::new(),
             ws_draft: None,
             ws_new: None,
             ws_groups: crate::workspaces::load_groups(),
@@ -728,18 +730,19 @@ impl ThumbiApp {
             include_bytes!("../assets/icons/ui/database.svg"),
             current_db.clone(),
         )
-        .dropdown_menu(move |menu, _, cx| {
+        .dropdown_menu(move |menu, window, cx| {
             let mut menu = menu.max_h(px(360.)).scrollable(true);
-            let app = cx.global::<ThumbiHandle>().0.clone();
-            let dbs = app.read(cx).databases.clone();
+            let app = app_of(window, cx);
+            let dbs = app
+                .map(|a| a.read(cx).databases.clone())
+                .unwrap_or_default();
             for name in &dbs {
                 let go = name.clone();
                 menu = menu.item(
                     PopupMenuItem::new(name.clone())
                         .checked(*name == current_db)
                         .on_click(move |_, window, cx| {
-                            let view = cx.global::<ThumbiHandle>().0.clone();
-                            view.update(cx, |this, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
                                 this.switch_database_guarded(go.clone(), window, cx)
                             });
                         }),
@@ -755,18 +758,19 @@ impl ThumbiApp {
             include_bytes!("../assets/icons/ui/layers.svg"),
             current_schema.clone(),
         )
-        .dropdown_menu(move |menu, _, cx| {
+        .dropdown_menu(move |menu, window, cx| {
             let mut menu = menu.max_h(px(360.)).scrollable(true);
-            let app = cx.global::<ThumbiHandle>().0.clone();
-            let schemas = app.read(cx).schemas.clone();
+            let app = app_of(window, cx);
+            let schemas = app.map(|a| a.read(cx).schemas.clone()).unwrap_or_default();
             for name in &schemas {
                 let go = name.clone();
                 menu = menu.item(
                     PopupMenuItem::new(name.clone())
                         .checked(*name == current_schema)
-                        .on_click(move |_, _, cx| {
-                            let view = cx.global::<ThumbiHandle>().0.clone();
-                            view.update(cx, |this, cx| this.switch_schema(go.clone(), cx));
+                        .on_click(move |_, window, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
+                                this.switch_schema(go.clone(), cx)
+                            });
                         }),
                 );
             }
@@ -814,17 +818,24 @@ impl ThumbiApp {
                     }),
             )
             .child(topbar::chevron(cx))
-            .dropdown_menu(move |menu, _, cx| {
+            .dropdown_menu(move |menu, window, cx| {
                 let mut menu = menu;
-                let app = cx.global::<ThumbiHandle>().0.clone();
-                let names: Vec<String> = app.read(cx).connection_labels();
-                for (ix, name) in names.into_iter().enumerate() {
+                // (By id: another window may change the list meanwhile.)
+                let saved: Vec<(String, String)> = app_of(window, cx)
+                    .map(|app| {
+                        let app = app.read(cx);
+                        let ids = app.form.saved.iter().map(|c| c.id.clone());
+                        ids.zip(app.connection_labels()).collect()
+                    })
+                    .unwrap_or_default();
+                for (id, name) in saved {
                     let checked = name == active;
                     menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
                         move |_, window, cx| {
-                            let view = cx.global::<ThumbiHandle>().0.clone();
-                            view.update(cx, |this, cx| {
-                                this.switch_connection_guarded(ix, window, cx)
+                            with_app(app_of(window, cx), cx, |this, cx| {
+                                if let Some(ix) = this.saved_ix(&id) {
+                                    this.switch_connection_guarded(ix, window, cx)
+                                }
                             });
                         },
                     ));
@@ -1290,6 +1301,7 @@ impl ThumbiApp {
             Ok((list, ix)) => {
                 self.form.saved = list;
                 self.form.selected = Some(ix);
+                self.share_lists(cx);
                 self.form.notice = Some(match keychain_warning {
                     Some(w) => (
                         false,
@@ -1333,7 +1345,12 @@ impl ThumbiApp {
                         ));
                         // No / wrong saved password: open the form to type it.
                         if Self::wants_password(&password, &e) {
-                            crate::dialog::ConnDialog::open_edit(conn.clone(), false, cx);
+                            crate::dialog::ConnDialog::open_edit(
+                                conn.clone(),
+                                false,
+                                Some(cx.entity()),
+                                cx,
+                            );
                         }
                     }
                 }
@@ -1657,10 +1674,11 @@ impl ThumbiApp {
         count: usize,
         menu: gpui_kit::component::menu::PopupMenu,
     ) -> gpui_kit::component::menu::PopupMenu {
-        let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
         let close = |label: &'static str, which: TabsToClose| {
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                app(cx).update(cx, |this, cx| this.close_tabs(ix, which, window, cx));
+                with_app(app_of(window, cx), cx, |this, cx| {
+                    this.close_tabs(ix, which, window, cx)
+                });
             })
         };
         menu.item(close("Close Tab", TabsToClose::This).action(Box::new(CloseTab)))
@@ -1874,6 +1892,7 @@ impl ThumbiApp {
         // A plain ⌘T starts from a SELECT on the open table (or the
         // schema's first one), selected so typing replaces it.
         let starter = text.is_none();
+        let engine = self.pool.as_ref().map(|p| p.engine()).unwrap_or_default();
         let initial = text.unwrap_or_else(|| {
             let open = self.active_tab.and_then(|ix| match self.tabs.get(ix) {
                 Some(WorkspaceTab::Grid(g)) if g.draft.is_none() => {
@@ -1883,10 +1902,10 @@ impl ThumbiApp {
             });
             match open {
                 Some((schema, table)) => {
-                    crate::ddl::starter_query(db::engine(), &schema, Some(table.as_str()))
+                    crate::ddl::starter_query(engine, &schema, Some(table.as_str()))
                 }
                 None => crate::ddl::starter_query(
-                    db::engine(),
+                    engine,
                     &self.current_schema,
                     self.objects.tables.first().map(String::as_str),
                 ),
@@ -1982,6 +2001,7 @@ impl ThumbiApp {
         if sql.trim().is_empty() {
             return;
         }
+        let dialect = pool.dialect();
         let result_state = tab.result.clone();
         // A completion menu left open over the editor would cover the run.
         tab.editor.update(cx, |e, cx| e.dismiss_lsp_overlays(cx));
@@ -1997,7 +2017,7 @@ impl ThumbiApp {
             .map(|(c, _)| (c.id.clone(), c.database.clone()))
             .unwrap_or_default();
         let run_schema = self.current_schema.clone();
-        let task = cx.spawn(async move |_weak, cx: &mut AsyncApp| {
+        let task = cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let t0 = std::time::Instant::now();
             // Off the UI thread: splitting the script, converting rows and
             // copying a large result would freeze the window.
@@ -2022,7 +2042,7 @@ impl ThumbiApp {
                     let mut error: Option<QueryOutput> = None;
                     for stmt in &statements {
                         let started = std::time::Instant::now();
-                        match db::classify_statement(stmt) {
+                        match db::classify_statement(pool.engine(), stmt) {
                             db::StmtKind::Query => {
                                 let rows = match db::run_query_rows(
                                     &pool,
@@ -2158,30 +2178,33 @@ impl ThumbiApp {
                     Some(set) => (set.output.columns, set.output.rows, set.source),
                     None => (Vec::new(), Vec::new(), None),
                 };
-                state.delegate_mut().set_result(cols, rows, source);
+                state.delegate_mut().set_result(dialect, cols, rows, source);
                 // Query columns also arrive after construction; rebuild layout.
                 state.refresh(cx);
                 cx.notify();
             });
-            cx.update(|cx| {
-                let view = cx.global::<ThumbiHandle>().0.clone();
-                view.update(cx, |this: &mut ThumbiApp, cx| {
-                    if let Some(WorkspaceTab::Sql(tab)) = this.tabs.get_mut(ix) {
-                        tab.running = false;
-                        tab.run_started = None;
-                        tab.active_result = active;
-                        // The last run's rows (up to 100k per set) are freed
-                        // off the UI thread too.
-                        let old = (
-                            std::mem::replace(&mut tab.output, output),
-                            std::mem::replace(&mut tab.results, sets),
-                        );
-                        cx.background_executor()
-                            .spawn(async move { drop(old) })
-                            .detach();
-                    }
-                    cx.notify();
+            // The window that ran it, and the tab by what it is: either may
+            // have been closed or moved since.
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let tab = this.tabs.iter_mut().find_map(|t| match t {
+                    WorkspaceTab::Sql(t) if t.result == result_state => Some(t),
+                    _ => None,
                 });
+                if let Some(tab) = tab {
+                    tab.running = false;
+                    tab.run_started = None;
+                    tab.active_result = active;
+                    // The last run's rows (up to 100k per set) are freed
+                    // off the UI thread too.
+                    let old = (
+                        std::mem::replace(&mut tab.output, output),
+                        std::mem::replace(&mut tab.results, sets),
+                    );
+                    cx.background_executor()
+                        .spawn(async move { drop(old) })
+                        .detach();
+                }
+                cx.notify();
             });
         });
         // Kept on the tab so ⌘. can drop it; a second task redraws the
@@ -2300,6 +2323,7 @@ impl ThumbiApp {
         };
         let sql = Self::scope_sql(tab, scope, cx);
         let prefs = crate::settings::get();
+        let engine = self.pool.as_ref().map(|p| p.engine()).unwrap_or_default();
         let stmts = db::split_statements(&sql);
         let risky: Vec<&String> = stmts
             .iter()
@@ -2308,7 +2332,7 @@ impl ThumbiApp {
         // "Confirm Before Saving" also covers writes run from the editor.
         let writes: Vec<&String> = stmts
             .iter()
-            .filter(|s| prefs.confirm_save && db::is_write(s))
+            .filter(|s| prefs.confirm_save && db::is_write(engine, s))
             .collect();
         let (level, title, shown) = if !risky.is_empty() {
             (PromptLevel::Warning, "Run a dangerous statement?", risky)
@@ -2363,11 +2387,14 @@ impl ThumbiApp {
             columns,
             rows: tab.output.rows.clone(),
         };
-        crate::export::ExportWindow::open(self.pool.clone(), source, cx);
+        crate::export::ExportWindow::open(&cx.entity(), self.pool.clone(), source, cx);
     }
 
     /// Show another result set of the last run in the grid.
     fn show_result(&mut self, ix: usize, which: usize, cx: &mut Context<Self>) {
+        let Some(dialect) = self.pool.as_ref().map(|p| p.dialect()) else {
+            return;
+        };
         let Some(WorkspaceTab::Sql(tab)) = self.tabs.get_mut(ix) else {
             return;
         };
@@ -2377,9 +2404,12 @@ impl ThumbiApp {
         tab.active_result = which;
         tab.output = set.output.clone();
         tab.result.update(cx, |state, cx| {
-            state
-                .delegate_mut()
-                .set_result(set.output.columns, set.output.rows, set.source);
+            state.delegate_mut().set_result(
+                dialect,
+                set.output.columns,
+                set.output.rows,
+                set.source,
+            );
             state.refresh(cx);
             cx.notify();
         });
@@ -2839,8 +2869,10 @@ impl ThumbiApp {
     pub fn palette_context(&self) -> crate::palette::PaletteContext {
         crate::palette::PaletteContext {
             connected: self.screen == AppScreen::Workspace,
-            saved: self.connection_labels(),
-            active_connection: self.active_name.clone(),
+            saved: (self.form.saved.iter().map(|c| c.id.clone()))
+                .zip(self.connection_labels())
+                .collect(),
+            active_connection: self.active_id.clone(),
             databases: self.databases.clone(),
             current_database: self.current_database(),
             schemas: self.schemas.clone(),
@@ -2861,11 +2893,14 @@ impl ThumbiApp {
         }
     }
 
-    pub fn palette_switch_connection(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_saved(ix, w, cx);
+    /// Open the saved connection of this id, in this window.
+    pub fn palette_switch_connection(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.saved_ix(id) {
+            self.open_saved(ix, w, cx);
+        }
     }
 
-    /// Confirm handler for the overlay (called via the ThumbiHandle global).
+    /// Confirm handler for the overlay (the palette is drawn apart from the app).
     pub fn palette_confirm(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         // Picking closes the palette: hand focus back to the app first, or
         // the dropped palette input takes it along and no shortcut matches.
@@ -2896,15 +2931,9 @@ impl ThumbiApp {
                 }
             }
             Some(PaletteMode::Connections) => {
-                let name = self
-                    .palette
-                    .as_ref()
-                    .and_then(|p| p.names.get(row))
-                    .cloned();
+                let id = self.palette.as_ref().and_then(|p| p.ids.get(row)).cloned();
                 self.palette = None;
-                if let Some(ix) =
-                    name.and_then(|n| self.connection_labels().iter().position(|l| *l == n))
-                {
+                if let Some(ix) = id.and_then(|id| self.saved_ix(&id)) {
                     self.switch_connection_guarded(ix, window, cx);
                 }
             }
@@ -2926,7 +2955,7 @@ impl ThumbiApp {
 
     // Palette run functions (must match `RunFn`).
     pub fn run_new_connection(_this: &mut ThumbiApp, _w: &mut Window, cx: &mut Context<ThumbiApp>) {
-        crate::dialog::ConnDialog::open(cx);
+        crate::dialog::ConnDialog::open(Some(cx.entity()), cx);
     }
     /// A toast in the bottom-right corner (shown on the next frame).
     pub(crate) fn toast(&mut self, ok: bool, msg: impl Into<String>) {
@@ -2947,34 +2976,93 @@ impl ThumbiApp {
             cx.notify();
         }
     }
-    /// The window's close button (and ⌘W with no tab left). Thumbi has one
-    /// window, so closing it outright would take everything away: it steps
-    /// back instead, one level at a time: a page over the home screen
-    /// closes, a connection is left (asking first when unsaved changes or
-    /// queries would go), and only on the home screen does the window
-    /// close. The app stays in the Dock; clicking it brings the window back.
-    /// Returns whether the window may close now.
-    pub fn on_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.screen != AppScreen::Connection {
-            self.disconnect_guarded(window, cx);
-            return false;
-        }
-        if self.collection.is_some() {
-            self.close_collection(cx);
-            return false;
-        }
-        // The other windows close with this one: not in the middle of that.
+    /// Whether something is under way that closing this window would cut
+    /// short (the windows beside it close with it). Says what to wait for.
+    fn must_stay_open(&mut self, cx: &mut Context<Self>) -> bool {
         if self.uninstalling() {
-            crate::tool_window::open(crate::tool_window::ToolKind::Installed, cx);
+            self.open_tool(crate::tool_window::ToolKind::Installed, cx);
             self.toast_in(
                 crate::tool_window::ToolKind::Installed,
                 false,
                 "Wait for the uninstall to end, or stop it",
                 cx,
             );
+            return true;
+        }
+        if self.services_busy() {
+            self.open_tool(crate::tool_window::ToolKind::Services, cx);
+            self.toast_info("Wait for Local Services to finish");
+            cx.notify();
+            return true;
+        }
+        if self.migrate.as_ref().is_some_and(|m| m.importing()) {
+            self.toast_info("Wait for the import to finish");
+            cx.notify();
+            return true;
+        }
+        if let Some(job) = windows::busy(cx.entity_id(), cx) {
+            self.toast_info("Wait for the import or export to finish, or stop it");
+            cx.notify();
+            cx.defer(move |cx| {
+                let _ = cx.update_window(job, |_, window, _| window.activate_window());
+            });
+            return true;
+        }
+        false
+    }
+
+    /// The window's close button (and ⌘W with no tab left). With other main
+    /// windows open it closes this one, asking first when something would go
+    /// with it. The last one steps back instead, since closing it outright
+    /// would take everything away: a page over the home screen closes, a
+    /// connection is left (asking first when unsaved changes or queries
+    /// would go), and only on the home screen does the window close. The app
+    /// stays in the Dock; clicking it brings the window back.
+    /// Returns whether the window may close now.
+    pub fn on_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !windows::several(cx) {
+            if self.screen != AppScreen::Connection {
+                self.disconnect_guarded(window, cx);
+                return false;
+            }
+            if self.collection.is_some() {
+                self.close_collection(cx);
+                return false;
+            }
+        }
+        // A name being typed is kept, as when its page is left.
+        self.commit_collection_name(cx);
+        if self.must_stay_open(cx) {
             return false;
         }
-        true
+        let Some(ends) = self.ends_with_window(cx) else {
+            self.forget_last(cx);
+            return true;
+        };
+        if std::mem::replace(&mut self.close_asked, true) {
+            return false;
+        }
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Warning,
+            "Close this window?",
+            Some(&ends),
+            "Close Window",
+            cx,
+        );
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let yes = answer.await;
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
+                this.close_asked = false;
+                // (Work may have begun in another window meanwhile.)
+                if yes && !this.must_stay_open(cx) {
+                    this.forget_last(cx);
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     /// A failed connect that a password would fix: no saved password, or
@@ -3031,8 +3119,9 @@ impl ThumbiApp {
         self.schemas.clear();
         self.databases.clear();
         self.current_schema.clear();
-        // The console belongs to the connection it logged.
-        crate::console::clear();
+        // The console belongs to the connection it logged. (The log itself
+        // is every window's: only this one starts afresh.)
+        self.console_from = crate::console::seq();
     }
 
     pub fn run_disconnect(this: &mut ThumbiApp, _w: &mut Window, cx: &mut Context<ThumbiApp>) {
@@ -3046,7 +3135,7 @@ impl ThumbiApp {
         this.server = None;
         this.cluster = None;
         this.storage = None;
-        db::forget_last_connection();
+        this.forget_last(cx);
         this.databases.clear();
         // Drop open tabs too, or the status bar keeps showing the last tab's
         // row count on the welcome screen.
@@ -3077,7 +3166,7 @@ impl ThumbiApp {
             db::Opened::Server(session) => self.server_opened(session, conn, cx),
             db::Opened::Cluster(cluster) => self.cluster_opened(cluster, conn, cx),
             db::Opened::Storage(store) => {
-                self.leave_database(conn);
+                self.leave_database(conn, cx);
                 self.server_label = Some(format!("S3 · {}", conn.name));
                 self.server = None;
                 self.cluster = None;
@@ -3097,7 +3186,7 @@ impl ThumbiApp {
         conn: &SavedConnection,
         cx: &mut Context<Self>,
     ) {
-        self.leave_database(conn);
+        self.leave_database(conn, cx);
         self.server_label = Some(format!("Kubernetes · {}", conn.name));
         self.server = None;
         self.storage = None;
@@ -3108,7 +3197,7 @@ impl ThumbiApp {
 
     /// Before showing a server or a cluster: drop what belongs to a database
     /// and make `conn` the open connection.
-    fn leave_database(&mut self, conn: &SavedConnection) {
+    fn leave_database(&mut self, conn: &SavedConnection, cx: &mut Context<Self>) {
         self.pool = None;
         self.tunnel = None;
         self.lsp = None;
@@ -3118,7 +3207,7 @@ impl ThumbiApp {
         self.reset_workspace();
         self.clear_conn_search = true;
         db::remember_last_connection(conn);
-        self.touch_last_used(&conn.id);
+        self.touch_last_used(&conn.id, cx);
         // (No password kept: the one session is shared.)
         self.active_conn = Some((conn.clone(), String::new()));
         self.set_active(conn);
@@ -3133,7 +3222,7 @@ impl ThumbiApp {
         conn: &SavedConnection,
         cx: &mut Context<Self>,
     ) {
-        self.leave_database(conn);
+        self.leave_database(conn, cx);
         self.server_label = Some(format!("SSH · {} @ {}", conn.name, conn.endpoint()));
         self.cluster = None;
         self.storage = None;
@@ -3172,9 +3261,8 @@ impl ThumbiApp {
             port: reach_port,
         } = connected;
         self.tunnel = tunnel;
-        db::set_engine(pool.engine());
         db::remember_last_connection(conn);
-        self.touch_last_used(&conn.id);
+        self.touch_last_used(&conn.id, cx);
         self.completer = Some({
             let schema = pool.driver().default_schema().unwrap_or_default();
             crate::complete::SchemaCompletion::new(pool.clone(), schema)
@@ -3326,7 +3414,7 @@ impl ThumbiApp {
     }
 
     /// Stamp a saved profile as just used ("Recent" is ordered by this).
-    fn touch_last_used(&mut self, id: &str) {
+    fn touch_last_used(&mut self, id: &str, cx: &mut Context<Self>) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -3336,6 +3424,7 @@ impl ThumbiApp {
             let _ = db::save_connections(&list);
         }
         self.form.saved = list;
+        self.share_lists(cx);
     }
 
     /// Re-read `connections.json` (after the dialog saved one).
@@ -3465,10 +3554,20 @@ impl ThumbiApp {
         .detach();
     }
 
+    /// The saved connections changed on disk: show them, in every window.
     pub fn reload_saved_connections(&mut self, cx: &mut Context<Self>) {
-        self.form.saved = db::load_connections();
+        self.read_saved_connections(cx);
+        self.share_lists(cx);
+    }
+
+    /// [`Self::reload_saved_connections`] for this window alone.
+    pub(crate) fn read_saved_connections(&mut self, cx: &mut Context<Self>) {
+        // (An import brings groups with it.)
+        self.groups = db::load_groups();
         // (A renamed connection was renamed in the workspaces file too.)
-        self.workspaces = crate::workspaces::load();
+        let workspaces = crate::workspaces::load();
+        self.take_workspaces(workspaces, cx);
+        self.take_saved(db::load_connections(), cx);
         cx.notify();
     }
 
@@ -3598,9 +3697,11 @@ impl ThumbiApp {
             PaletteMode::Tabs => self.tabs.iter().map(|t| t.label()).collect(),
             _ => self.connection_labels(),
         };
+        let ids = self.form.saved.iter().map(|c| c.id.clone()).collect();
         self.open_palette(mode, w, cx);
         if let Some(p) = self.palette.as_mut() {
             p.names = names;
+            p.ids = ids;
             *p.items.borrow_mut() = None;
         }
         cx.notify();
@@ -3881,7 +3982,11 @@ impl ThumbiApp {
                     ),
             )
             .child(div().flex_none().flex().items_center().child(trailing))
-            .on_click(move |_, _, cx| Self::open_in_main(id.clone(), cx))
+            .on_click(move |_, window, cx| {
+                with_app(app_of(window, cx), cx, |_, cx| {
+                    Self::open_in_main(id.clone(), cx)
+                })
+            })
             .context_menu(move |menu, window, cx| Self::connection_menu(ix, menu, window, cx))
             .into_any_element()
     }
@@ -4372,7 +4477,12 @@ impl ThumbiApp {
                                 false,
                                 format!("{}: enter the password to connect.", conn.name),
                             );
-                            crate::dialog::ConnDialog::open_edit(conn.clone(), false, cx);
+                            crate::dialog::ConnDialog::open_edit(
+                                conn.clone(),
+                                false,
+                                Some(cx.entity()),
+                                cx,
+                            );
                         } else {
                             this.toast(false, format!("{}: {e}", conn.name));
                         }
@@ -4981,6 +5091,7 @@ impl ThumbiApp {
 
 impl Render for ThumbiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::drawing(window);
         self.fit_window_to_screen(window, cx);
         // Mission Control, the Window menu and ⌘` name the window by what
         // it is connected to.

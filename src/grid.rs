@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::cell_edit::{self, CellEditHost, CellEditor};
 use crate::db::{self, DbResult, GridColumnMeta, Stmt, WhereClause};
+use crate::windows::{app_of, with_app};
 
 pub const WINDOW_ROWS: i64 = 200;
 /// Rows per page (bottom bar ‹ › / Limit).
@@ -292,6 +293,7 @@ impl GridDelegate {
         self.cancel_edit(cx);
         let Some(key) = self.row_key(row) else { return };
         let original = vec![Value::Null; self.columns.len()];
+        let dialect = self.pool.dialect();
         for (col, v) in values.into_iter().enumerate() {
             let pk = self
                 .metas
@@ -304,7 +306,7 @@ impl GridDelegate {
                 key.clone(),
                 original.clone(),
                 col,
-                Some(Some(cell_text(&v))),
+                Some(Some(cell_text(dialect, &v))),
             );
         }
         cx.notify();
@@ -424,7 +426,15 @@ impl GridDelegate {
         }
         let current = self.display_value(row_ix, col_ix);
         let meta = self.metas.get(col_ix).cloned();
-        let editor = CellEditor::new(row_ix, col_ix, meta.as_ref(), current.as_ref(), window, cx);
+        let editor = CellEditor::new(
+            self.pool.dialect(),
+            row_ix,
+            col_ix,
+            meta.as_ref(),
+            current.as_ref(),
+            window,
+            cx,
+        );
         self.editing = Some(Editing { key, editor });
         cx.notify();
     }
@@ -467,7 +477,7 @@ impl GridDelegate {
                 return;
             }
         }
-        let change = cell_edit::change_for(value, original.get(col));
+        let change = cell_edit::change_for(self.pool.dialect(), value, original.get(col));
         self.set_change(ed.key, original, col, change);
         cx.notify();
     }
@@ -562,7 +572,7 @@ impl GridDelegate {
             Some(t) => cell_edit::EditValue::Text(t),
             None => cell_edit::EditValue::Null,
         };
-        let change = cell_edit::change_for(Some(v), original.get(col_ix));
+        let change = cell_edit::change_for(self.pool.dialect(), Some(v), original.get(col_ix));
         self.set_change(key, original, col_ix, change);
     }
 
@@ -693,7 +703,7 @@ impl GridDelegate {
         }
         pk.iter()
             .map(|(ix, m)| {
-                params.push(original.get(*ix).map(cell_text));
+                params.push(original.get(*ix).map(|v| cell_text(d, v)));
                 format!(
                     "{} = {}",
                     d.quote(&m.name),
@@ -917,6 +927,7 @@ impl GridDelegate {
             .as_deref()
             .map(crate::widths::saved)
             .unwrap_or_default();
+        let dialect = self.pool.dialect();
         for (i, col) in self.columns.iter_mut().enumerate() {
             if let Some(w) = saved.get(&col.name) {
                 col.width = px(*w);
@@ -926,7 +937,7 @@ impl GridDelegate {
                 .rows
                 .values()
                 .take(200)
-                .map(|r| r.get(i).map(cell_text).unwrap_or_default())
+                .map(|r| r.get(i).map(|v| cell_text(dialect, v)).unwrap_or_default())
                 .collect();
             col.width = crate::widths::auto_width(&col.name, texts.iter().map(String::as_str));
         }
@@ -976,6 +987,7 @@ impl GridDelegate {
             return serde_json::to_string_pretty(&doc).unwrap_or_default();
         }
         crate::copy_as::format_rows(
+            self.pool.dialect(),
             crate::copy_as::CopyFormat::Json,
             columns,
             &[row.to_vec()],
@@ -1017,7 +1029,7 @@ impl GridDelegate {
         self.rows
             .get(&row_ix)
             .and_then(|r| r.get(col_ix))
-            .map(cell_text)
+            .map(|v| cell_text(self.pool.dialect(), v))
             .unwrap_or_default()
     }
 }
@@ -1198,7 +1210,8 @@ pub(crate) fn pretty_timestamp(s: &str) -> String {
     out
 }
 
-pub(crate) fn cell_text(v: &Value) -> String {
+/// A value as text, lists the way `dialect` writes them.
+pub(crate) fn cell_text(dialect: crate::engine::Dialect, v: &Value) -> String {
     match v {
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
@@ -1206,8 +1219,8 @@ pub(crate) fn cell_text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         // Postgres array literal (`{a,b}`, what an array column takes back);
         // elsewhere lists are JSON (MongoDB, MySQL JSON columns).
-        Value::Array(a) if crate::db::dialect() == crate::engine::Dialect::Postgres => {
-            let inner: Vec<String> = a.iter().map(cell_text).collect();
+        Value::Array(a) if dialect == crate::engine::Dialect::Postgres => {
+            let inner: Vec<String> = a.iter().map(|v| cell_text(dialect, v)).collect();
             format!("{{{}}}", inner.join(","))
         }
         Value::Array(_) | Value::Object(_) => json_preview(v),
@@ -1252,6 +1265,7 @@ fn json_preview(v: &Value) -> String {
 }
 
 pub(crate) fn render_value(
+    dialect: crate::engine::Dialect,
     value: Option<&Value>,
     pg_type: &str,
     right_align: bool,
@@ -1318,7 +1332,7 @@ pub(crate) fn render_value(
         }
         Value::Array(_) => base
             .text_color(t.colors.foreground)
-            .child(truncate_chars(&cell_text(v), 160))
+            .child(truncate_chars(&cell_text(dialect, v), 160))
             .into_any_element(),
         Value::Object(_) => base
             .text_color(t.colors.muted_foreground)
@@ -1611,6 +1625,7 @@ impl TableDelegate for GridDelegate {
                     )
                 } else {
                     this.child(render_value(
+                        self.pool.dialect(),
                         value.as_deref(),
                         &col.pg_type,
                         col.right_align,
@@ -1768,8 +1783,7 @@ impl GridDelegate {
 
 /// Open the row a foreign-key cell points at.
 fn follow_foreign_key(target: ForeignTarget, value: String, window: &mut Window, cx: &mut App) {
-    let view = cx.global::<crate::app::ThumbiHandle>().0.clone();
-    view.update(cx, |app, cx| {
+    with_app(app_of(window, cx), cx, |app, cx| {
         let (schema, table, column) = target;
         app.open_foreign_key(schema, table, column, value, window, cx)
     });
@@ -1840,7 +1854,7 @@ fn cell_menu(
                 let out = if fmt == CopyFormat::Json {
                     d.json_of(&cols, &row)
                 } else {
-                    format_rows(fmt, &cols, &[row], Some(&target), true)
+                    format_rows(d.pool.dialect(), fmt, &cols, &[row], Some(&target), true)
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(out));
             }));
@@ -1857,8 +1871,7 @@ fn cell_menu(
         move |m, _, _| {
             let quick = |label: String, op: FilterOp, v: String| {
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    let view = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                    view.update(cx, |app, cx| {
+                    with_app(app_of(window, cx), cx, |app, cx| {
                         app.quick_filter(col_ix, op, v.clone(), window, cx)
                     });
                 })
@@ -1893,8 +1906,7 @@ fn cell_menu(
     let any = !fs_opens.is_empty();
     for (label, table) in fs_opens {
         menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            let view = cx.global::<crate::app::ThumbiHandle>().0.clone();
-            view.update(cx, |app, cx| {
+            with_app(app_of(window, cx), cx, |app, cx| {
                 app.drill_open_active(table.clone(), window, cx)
             });
         }));
@@ -1977,8 +1989,7 @@ fn cell_menu(
                     let (Some(json), table) = (d.row_json(row_ix), d.table.clone()) else {
                         return;
                     };
-                    let view = cx.global::<crate::app::ThumbiHandle>().0.clone();
-                    view.update(cx, |app, cx| {
+                    with_app(app_of(window, cx), cx, |app, cx| {
                         app.send_to_chat(
                             format!("{} of {table}", words.row_cap),
                             json,

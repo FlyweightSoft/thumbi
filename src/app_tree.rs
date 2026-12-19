@@ -133,7 +133,7 @@ impl ThumbiApp {
 
     /// "Connect" on a saved connection: from the welcome screen connect
     /// right away, from a database, server, cluster or store switch this window over.
-    pub(super) fn open_saved(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_saved(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.screen != AppScreen::Connection {
             self.switch_connection_guarded(ix, window, cx);
         } else {
@@ -296,15 +296,23 @@ impl ThumbiApp {
                         window.dispatch_action(Box::new(NewConnection), cx);
                     }),
                 )
-                .item(PopupMenuItem::new("Connections…").on_click(|_, _, cx| {
-                    crate::tool_window::open(crate::tool_window::ToolKind::Connections, cx);
-                }))
+                .item(
+                    PopupMenuItem::new("Connections…").on_click(|_, window, cx| {
+                        let app = app_of(window, cx);
+                        crate::tool_window::open(
+                            crate::tool_window::ToolKind::Connections,
+                            app,
+                            cx,
+                        );
+                    }),
+                )
                 .separator()
                 .item(crate::theme::danger_item(
                     "Delete Group",
-                    move |_, _, cx| {
-                        let view = cx.global::<ThumbiHandle>().0.clone();
-                        view.update(cx, |this, cx| this.delete_group(d.clone(), cx));
+                    move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
+                            this.delete_group(d.clone(), cx)
+                        });
                     },
                 ))
             })

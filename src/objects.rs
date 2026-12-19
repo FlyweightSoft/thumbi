@@ -5,7 +5,7 @@
 use serde_json::Value;
 use sqlx::Row;
 
-use crate::db::{self, DbResult, GridColumnMeta, quote_ident};
+use crate::db::{self, DbResult, GridColumnMeta};
 
 /// What kind of object a script is for (mirrors `app::TableKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +58,14 @@ impl Script {
     }
 }
 
+/// `name` quoted for Postgres (the scripts and imports here that quote for
+/// themselves are its own).
+fn pg_ident(name: &str) -> String {
+    crate::engine::Dialect::Postgres.quote(name)
+}
+
 fn qualified(schema: &str, name: &str) -> String {
-    format!("{}.{}", quote_ident(schema), quote_ident(name))
+    format!("{}.{}", pg_ident(schema), pg_ident(name))
 }
 
 /// Script text for an object, from the connection's own driver.
@@ -210,7 +216,7 @@ async fn create_table(pool: &sqlx::PgPool, schema: &str, name: &str) -> DbResult
     let mut lines: Vec<String> = cols
         .iter()
         .map(|c| {
-            let mut l = format!("    {} {}", quote_ident(&c.name), c.sql_type);
+            let mut l = format!("    {} {}", pg_ident(&c.name), c.sql_type);
             if let Some(d) = &c.default {
                 l.push_str(&format!(" DEFAULT {d}"));
             }
@@ -230,7 +236,7 @@ async fn create_table(pool: &sqlx::PgPool, schema: &str, name: &str) -> DbResult
     .map_err(err)?;
     for r in &cons {
         let (n, def): (String, String) = (r.get(0), r.get(1));
-        lines.push(format!("    CONSTRAINT {} {def}", quote_ident(&n)));
+        lines.push(format!("    CONSTRAINT {} {def}", pg_ident(&n)));
     }
     let mut out = format!("CREATE TABLE {q} (\n{}\n);", lines.join(",\n"));
     let idx: Vec<String> = sqlx::query_scalar(
@@ -374,7 +380,7 @@ pub async fn import_json(db: &db::Db, schema: &str, name: &str, data: Vec<u8>) -
     if let Some(pool) = db.pg().cloned() {
         let cols = keys
             .iter()
-            .map(|k| quote_ident(k))
+            .map(|k| pg_ident(k))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
@@ -448,7 +454,7 @@ pub async fn import_csv(db: &db::Db, schema: &str, name: &str, data: Vec<u8>) ->
     if let Some(pool) = db.pg().cloned() {
         let cols: Vec<String> = header
             .split(',')
-            .map(|c| quote_ident(c.trim().trim_matches('"')))
+            .map(|c| pg_ident(c.trim().trim_matches('"')))
             .collect();
         let stmt = format!(
             "COPY {} ({}) FROM STDIN WITH (FORMAT csv, HEADER true)",

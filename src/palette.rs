@@ -3,8 +3,7 @@
 //! Built on gpui-kit's `Command` component (verified:
 //! component-0.6.6/src/command/{command,item,state}.rs). The palette dispatches
 //! nothing by itself here — items carry no `Action`; `on_confirm` maps the
-//! confirmed row back to a `RunFn` through the [`ThumbiHandle`] global, because
-//! the callback only receives `&mut App`.
+//! confirmed row back to a `RunFn` on the app of the window it is in.
 
 use crate::ui::SheetIn as _;
 use gpui_kit::assets::IconName;
@@ -14,7 +13,8 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::actions::*;
-use crate::app::{TableRef, ThumbiApp, ThumbiHandle};
+use crate::app::{TableRef, ThumbiApp};
+use crate::windows::{app_of, with_app};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum PaletteMode {
@@ -38,7 +38,9 @@ type BoxedRun = Box<dyn Fn(&mut ThumbiApp, &mut Window, &mut Context<ThumbiApp>)
 
 pub struct PaletteContext {
     pub connected: bool,
-    pub saved: Vec<String>,
+    /// Every saved connection: its id and label (two can share a label).
+    pub saved: Vec<(String, String)>,
+    /// The id of the open one.
     pub active_connection: String,
     pub databases: Vec<String>,
     pub current_database: String,
@@ -56,6 +58,8 @@ pub struct PaletteOverlay {
     pub table_rows: Vec<TableRef>,
     /// Databases / Connections modes: the names listed, in order.
     pub names: Vec<String>,
+    /// Connections mode: their ids, as the names.
+    pub ids: Vec<String>,
     /// The rows, built once per open / mode (not on every frame).
     pub items: std::cell::RefCell<Option<(PaletteMode, Vec<CommandItem>)>>,
 }
@@ -71,6 +75,7 @@ impl PaletteOverlay {
             table_rows: Vec::new(),
             items: Default::default(),
             names: Vec::new(),
+            ids: Vec::new(),
         }
     }
 }
@@ -107,6 +112,12 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         IconName::FolderOpen,
         Box::new(OpenConnections),
         &["manager", "groups", "saved"],
+    );
+    action(
+        "window: new window",
+        IconName::AppWindow,
+        Box::new(NewWindow),
+        &["open", "second", "side by side"],
     );
     action(
         "connection: import from Docker Compose…",
@@ -183,16 +194,27 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
             ),
         ));
     }
-    for (ix, name) in ctx.saved.iter().enumerate() {
-        if ctx.connected && *name == ctx.active_connection {
+    for (id, name) in &ctx.saved {
+        let target = id.clone();
+        dynamic.push((
+            format!("window: open {name} in new window"),
+            IconName::AppWindow,
+            std::rc::Rc::new(
+                move |_: &mut ThumbiApp, _: &mut Window, cx: &mut Context<ThumbiApp>| {
+                    crate::open_in_new_window(target.clone(), cx)
+                },
+            ),
+        ));
+        if ctx.connected && *id == ctx.active_connection {
             continue;
         }
+        let target = id.clone();
         dynamic.push((
             format!("connection: connect to {name}"),
             IconName::Plug,
             std::rc::Rc::new(
                 move |this: &mut ThumbiApp, w: &mut Window, cx: &mut Context<ThumbiApp>| {
-                    this.palette_switch_connection(ix, w, cx)
+                    this.palette_switch_connection(&target, w, cx)
                 },
             ),
         ));
@@ -850,8 +872,9 @@ impl ThumbiApp {
             .pt(px(48.))
             .items_start()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                let view = cx.global::<ThumbiHandle>().0.clone();
-                view.update(cx, |this, cx| this.close_palette(window, cx));
+                with_app(app_of(window, cx), cx, |this, cx| {
+                    this.close_palette(window, cx)
+                });
             })
             .flex()
             .flex_row()
@@ -880,14 +903,12 @@ impl ThumbiApp {
                             .items(items)
                             .placeholder(placeholder)
                             .on_confirm(|path, window, cx| {
-                                let view = cx.global::<ThumbiHandle>().0.clone();
-                                view.update(cx, |this, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
                                     this.palette_confirm(path.row, window, cx);
                                 });
                             })
                             .on_cancel(|window, cx| {
-                                let view = cx.global::<ThumbiHandle>().0.clone();
-                                view.update(cx, |this, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
                                     this.close_palette(window, cx);
                                 });
                             }),

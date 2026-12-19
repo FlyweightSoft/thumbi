@@ -133,7 +133,9 @@ And it's built the way developers like their tools:
 
 The home page opens with what you used last, one click (or <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd>) away, and your workspaces below it. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
 
-Connections, Local Services and Installed Tools open in windows of their own. Keep them beside your work or on a second screen; a connection you pick there opens in the main window, which asks first if unsaved work would go.
+Connections, Local Services and Installed Tools open in windows of their own. Keep them beside your work or on a second screen; a connection you pick there opens in the main window they were opened from, which asks first if unsaved work would go.
+
+To see two databases or servers side by side, right-click a connection and pick **Open in New Window**, or press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>N</kbd> for an empty one. Each window has its own connection, tabs and unsaved work; saved connections and workspaces stay the same in all of them.
 
 <img src="docs/screenshots/connections.png" alt="Saved connections across PostgreSQL, MySQL, Redis and MongoDB" width="100%">
 
@@ -269,6 +271,7 @@ On Windows and Linux, use <kbd>Ctrl</kbd> wherever the table shows <kbd>⌘</kbd
 | Command palette | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd> |
 | Quick open table | <kbd>⌘</kbd><kbd>P</kbd> |
 | New connection / Open connection | <kbd>⌘</kbd><kbd>N</kbd> / <kbd>⌘</kbd><kbd>⇧</kbd><kbd>O</kbd> |
+| New window | <kbd>⌘</kbd><kbd>⇧</kbd><kbd>N</kbd> |
 | New SQL tab | <kbd>⌘</kbd><kbd>T</kbd> |
 | Run current / Run all | <kbd>⌘</kbd><kbd>↵</kbd> / <kbd>⌘</kbd><kbd>⇧</kbd><kbd>↵</kbd> |
 | Save pending changes | <kbd>⌘</kbd><kbd>S</kbd> |

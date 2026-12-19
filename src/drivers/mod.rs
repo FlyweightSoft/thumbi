@@ -39,6 +39,34 @@ pub struct WindowReq {
     pub offset: i64,
 }
 
+/// What tells the sessions a connection pool has opened from others in the
+/// server's list (the name they go by, or their ids), for what must reach
+/// only its own.
+#[derive(Clone, Default)]
+pub struct OwnSessions(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+
+impl OwnSessions {
+    /// Whether a row of [`Driver::sessions`] is one of them.
+    pub fn has(&self, row: &Value) -> bool {
+        let own = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let is = |key: &str| match row.get(key) {
+            Some(Value::String(s)) => own.contains(s),
+            Some(Value::Number(n)) => own.contains(&n.to_string()),
+            _ => false,
+        };
+        is("id") || is("application")
+    }
+    /// Those of the pool this one replaces: its statements may still run.
+    pub fn adopt(&self, old: &OwnSessions) {
+        let old = old.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut own = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        own.extend(old);
+    }
+    pub fn add(&self, id: String) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
+    }
+}
+
 pub trait Driver: Send + Sync + 'static {
     fn engine(&self) -> Engine;
 
@@ -132,6 +160,10 @@ pub trait Driver: Send + Sync + 'static {
                 Box::pin(async move { Err(msg) })
             }
         }
+    }
+    /// Which of [`Driver::sessions`] are this connection's (None: not known).
+    fn own_sessions(&self) -> Option<&OwnSessions> {
+        None
     }
     /// Cancel session `id`'s running statement, or end the session (`kill`).
     fn signal_session(&self, id: String, kill: bool) -> Fut<()> {
@@ -680,12 +712,12 @@ pub(crate) mod live {
         let pk_val = first
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&pk.name))
-            .map(|(_, v)| crate::grid::cell_text(v))
+            .map(|(_, v)| crate::grid::cell_text(db.dialect(), v))
             .unwrap();
         let txt = first
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(text_col))
-            .map(|(_, v)| crate::grid::cell_text(v))
+            .map(|(_, v)| crate::grid::cell_text(db.dialect(), v))
             .unwrap();
         let dl = db.dialect();
         let col_meta = &cols[ix];

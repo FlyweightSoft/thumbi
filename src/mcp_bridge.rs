@@ -142,7 +142,10 @@ impl Host {
         let _rt = crate::db::runtime().enter();
         #[cfg(unix)]
         let (socket, listener) = {
-            let socket = dir.join(format!("mcp-{}.sock", std::process::id()));
+            // (Each window has a host of its own, for its own connection.)
+            static HOSTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = HOSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let socket = dir.join(format!("mcp-{}-{n}.sock", std::process::id()));
             let _ = std::fs::remove_file(&socket);
             let listener = tokio::net::UnixListener::bind(&socket)?;
             (socket, listener)

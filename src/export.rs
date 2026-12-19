@@ -20,7 +20,7 @@ use crate::ui::ButtonPresets as _;
 use serde_json::Value;
 
 use crate::copy_as::{CopyFormat, Target, format_rows, plain};
-use crate::db::{WhereClause, quote_ident};
+use crate::db::WhereClause;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -158,6 +158,7 @@ fn csv_cell(v: &Value, o: &Options) -> String {
 /// File contents for one table / result, `columns` already narrowed to the
 /// picked fields.
 pub fn render(
+    dialect: crate::engine::Dialect,
     opts: &Options,
     target: Option<(&str, &str)>,
     create_sql: Option<&str>,
@@ -219,7 +220,7 @@ pub fn render(
         Format::Sql => {
             let mut parts: Vec<String> = Vec::new();
             if let Some((schema, table)) = target {
-                let q = format!("{}.{}", quote_ident(schema), quote_ident(table));
+                let q = format!("{}.{}", dialect.quote(schema), dialect.quote(table));
                 if opts.sql_drop {
                     parts.push(format!("DROP TABLE IF EXISTS {q};"));
                 }
@@ -237,6 +238,7 @@ pub fn render(
                 });
                 if opts.sql_batch <= 1 {
                     parts.push(format_rows(
+                        dialect,
                         CopyFormat::Insert,
                         columns,
                         rows,
@@ -244,7 +246,13 @@ pub fn render(
                         false,
                     ));
                 } else {
-                    parts.push(multi_insert(columns, rows, t.as_ref(), opts.sql_batch));
+                    parts.push(multi_insert(
+                        dialect,
+                        columns,
+                        rows,
+                        t.as_ref(),
+                        opts.sql_batch,
+                    ));
                 }
             }
             parts.join("\n\n") + "\n"
@@ -256,17 +264,18 @@ pub fn render(
 
 /// `INSERT … VALUES (…), (…), …` with `batch` rows per statement.
 fn multi_insert(
+    dialect: crate::engine::Dialect,
     columns: &[String],
     rows: &[Vec<Value>],
     t: Option<&Target>,
     batch: usize,
 ) -> String {
     let table = t
-        .map(|t| format!("{}.{}", quote_ident(t.schema), quote_ident(t.table)))
+        .map(|t| format!("{}.{}", dialect.quote(t.schema), dialect.quote(t.table)))
         .unwrap_or_else(|| "\"table\"".into());
     let cols = columns
         .iter()
-        .map(|c| quote_ident(c))
+        .map(|c| dialect.quote(c))
         .collect::<Vec<_>>()
         .join(", ");
     rows.chunks(batch)
@@ -312,9 +321,8 @@ fn narrow(
     (cols, rows)
 }
 
-#[derive(Default)]
-struct OpenExport(Option<AnyWindowHandle>);
-impl Global for OpenExport {}
+/// The window among an app's ([`crate::windows::job`]).
+const JOB: &str = "export";
 
 pub struct ExportWindow {
     focus: FocusHandle,
@@ -339,10 +347,15 @@ pub struct ExportWindow {
 }
 
 impl ExportWindow {
-    pub fn open(pool: Option<crate::db::Db>, source: Source, cx: &mut App) {
-        if let Some(handle) = cx.default_global::<OpenExport>().0 {
-            let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-        }
+    /// `app`: the one it is opened from.
+    pub fn open(
+        app: &Entity<crate::app::ThumbiApp>,
+        pool: Option<crate::db::Db>,
+        source: Source,
+        cx: &mut App,
+    ) {
+        // (Each main window has one of its own.)
+        crate::windows::close_job(JOB, app.entity_id(), cx);
         let bounds = Bounds::centered(None, size(px(560.), px(660.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -354,12 +367,19 @@ impl ExportWindow {
             },
             move |window, cx| {
                 let view = cx.new(|cx| ExportWindow::new(pool, source, window, cx));
+                let this = view.downgrade();
+                let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
+                crate::windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
         );
         match result {
-            Ok(h) => cx.set_global(OpenExport(Some(h.into()))),
+            Ok(h) => {
+                crate::windows::set_job(JOB, app.entity_id(), h.into(), cx);
+                // (It uses that window's connection: they close together.)
+                crate::windows::attach(h.into(), app, cx);
+            }
             Err(e) => log::warn!("export window failed to open: {e}"),
         }
     }
@@ -443,6 +463,11 @@ impl ExportWindow {
         self.pool.as_ref().map(|p| p.engine())
     }
 
+    /// The SQL the rows are written in: the connection's they came from.
+    fn dialect(&self) -> crate::engine::Dialect {
+        self.engine().unwrap_or_default().dialect()
+    }
+
     /// The formats this source can be written as.
     fn formats(&self) -> Vec<Format> {
         match (self.engine(), &self.source) {
@@ -469,12 +494,13 @@ impl ExportWindow {
 
     /// The SELECT that produces the exported rows (shown, read-only).
     fn export_query(&self) -> String {
+        let dialect = self.dialect();
         let cols = if self.fields.is_empty() {
             "*".to_string()
         } else {
             self.fields
                 .iter()
-                .map(|f| quote_ident(f))
+                .map(|f| dialect.quote(f))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -501,11 +527,14 @@ impl ExportWindow {
                 .map(|t| {
                     let mut q = format!(
                         "SELECT {cols} FROM {}.{}",
-                        quote_ident(schema),
-                        quote_ident(t)
+                        dialect.quote(schema),
+                        dialect.quote(t)
                     );
                     if let Some(w) = filter {
-                        q.push_str(&format!(" WHERE {}", crate::filter::display_sql(w)));
+                        q.push_str(&format!(
+                            " WHERE {}",
+                            crate::filter::display_sql(dialect, w)
+                        ));
                     }
                     q + ";"
                 })
@@ -669,10 +698,12 @@ async fn run_export(
     let write = |path: PathBuf, text: String| {
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
+    let engine = pool.as_ref().map(|p| p.engine()).unwrap_or_default();
+    let dialect = engine.dialect();
     match source {
         Source::Result { columns, rows, .. } => {
             let (cols, rows) = narrow(&columns, rows, &fields);
-            write(target, render(&opts, None, None, &cols, &rows))?;
+            write(target, render(dialect, &opts, None, None, &cols, &rows))?;
             Ok(rows.len())
         }
         Source::Tables {
@@ -734,6 +765,7 @@ async fn run_export(
                     None
                 };
                 let text = render(
+                    dialect,
                     &opts,
                     Some((&schema, table)),
                     create.as_deref(),
@@ -1357,17 +1389,41 @@ mod tests {
             ..Options::default()
         };
         assert_eq!(
-            render(&o, None, None, &cols, &rows),
+            render(
+                crate::engine::Dialect::Postgres,
+                &o,
+                None,
+                None,
+                &cols,
+                &rows
+            ),
             "id;note;price\n1;\"a;b c\";2,5\n2;;3\n"
         );
         o.quote = Quote::Always;
         o.header = false;
         o.null_empty = false;
-        assert!(render(&o, None, None, &cols, &rows).starts_with("\"1\";\"a;b c\""));
+        assert!(
+            render(
+                crate::engine::Dialect::Postgres,
+                &o,
+                None,
+                None,
+                &cols,
+                &rows
+            )
+            .starts_with("\"1\";\"a;b c\"")
+        );
         o.format = Format::Sql;
         o.sql_create = false;
         o.sql_batch = 100;
-        let sql = render(&o, Some(("public", "t")), None, &cols, &rows);
+        let sql = render(
+            crate::engine::Dialect::Postgres,
+            &o,
+            Some(("public", "t")),
+            None,
+            &cols,
+            &rows,
+        );
         assert!(sql.starts_with(
             "INSERT INTO \"public\".\"t\" (\"id\", \"note\", \"price\") VALUES\n    (1, "
         ));
@@ -1386,7 +1442,14 @@ mod tests {
             ..Options::default()
         };
         assert_eq!(
-            render(&o, None, None, &cols, &rows),
+            render(
+                crate::engine::Dialect::Postgres,
+                &o,
+                None,
+                None,
+                &cols,
+                &rows
+            ),
             r#"[{"id":1,"note":null}]"#
         );
     }

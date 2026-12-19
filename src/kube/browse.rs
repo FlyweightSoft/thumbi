@@ -64,6 +64,9 @@ pub struct KindInfo {
     pub plural: &'static str,
     pub namespaced: bool,
     pub section: Section,
+    /// What a custom kind's definition asks its table to show. (Kept here:
+    /// two clusters may define one kind differently.)
+    pub columns: &'static [PrinterColumn],
 }
 
 const fn kind(
@@ -83,6 +86,7 @@ const fn kind(
         plural,
         namespaced,
         section,
+        columns: &[],
     }
 }
 
@@ -992,7 +996,7 @@ pub fn table(kind: &KindInfo, items: &[Value], all_namespaces: bool, now: DateTi
         ),
         _ => {
             // A custom resource: the columns its definition asks for.
-            let columns = printer_columns(kind);
+            let columns = kind.columns;
             let mut headers: Vec<&'static str> = columns.iter().map(|c| c.name).collect();
             headers.push("Age");
             (
@@ -1779,10 +1783,6 @@ pub struct PrinterColumn {
     pub kind: ColumnKind,
 }
 
-/// The columns of each custom kind (by `group/Kind`), as found.
-static COLUMNS: std::sync::Mutex<Vec<(String, Vec<PrinterColumn>)>> =
-    std::sync::Mutex::new(Vec::new());
-
 /// The same text, kept for the life of the app (each distinct text once:
 /// a custom kind's names live in `KindInfo`'s `&'static str`s).
 fn intern(text: &str) -> &'static str {
@@ -1796,21 +1796,21 @@ fn intern(text: &str) -> &'static str {
     kept
 }
 
-fn printer_columns(kind: &KindInfo) -> Vec<PrinterColumn> {
-    let key = format!("{}/{}", kind.group, kind.kind);
-    COLUMNS
-        .lock()
-        .map(|c| {
-            c.iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, cols)| cols.clone())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
+/// [`intern`] for a kind's columns.
+fn intern_columns(columns: Vec<PrinterColumn>) -> &'static [PrinterColumn] {
+    static SEEN: std::sync::Mutex<Vec<&'static [PrinterColumn]>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = seen.iter().find(|s| **s == columns.as_slice()) {
+        return found;
+    }
+    let kept: &'static [PrinterColumn] = Box::leak(columns.into_boxed_slice());
+    seen.push(kept);
+    kept
 }
 
-/// A custom kind from its CustomResourceDefinition (and its columns,
-/// remembered for its table). None for one that serves no version.
+/// A custom kind from its CustomResourceDefinition (and the columns
+/// of its table). None for one that serves no version.
 pub fn custom_kind(crd: &Value) -> Option<KindInfo> {
     let group = crd.pointer("/spec/group")?.as_str()?;
     let versions = crd.pointer("/spec/versions")?.as_array()?;
@@ -1861,11 +1861,6 @@ pub fn custom_kind(crd: &Value) -> Option<KindInfo> {
         })
         .take(6)
         .collect();
-    if let Ok(mut all) = COLUMNS.lock() {
-        let key = format!("{group}/{kind}");
-        all.retain(|(k, _)| *k != key);
-        all.push((key, columns));
-    }
     Some(KindInfo {
         label: intern(&label),
         group: intern(group),
@@ -1874,6 +1869,7 @@ pub fn custom_kind(crd: &Value) -> Option<KindInfo> {
         plural: intern(plural),
         namespaced,
         section: Section::Custom,
+        columns: intern_columns(columns),
     })
 }
 
@@ -1887,6 +1883,7 @@ pub async fn custom_kinds(client: Client) -> Result<Vec<KindInfo>, String> {
         plural: "customresourcedefinitions",
         namespaced: false,
         section: Section::Custom,
+        columns: &[],
     };
     let list = crds
         .api(client, "*")
@@ -2029,6 +2026,7 @@ pub async fn usage(
         plural,
         namespaced,
         section: Section::Cluster,
+        columns: &[],
     };
     let list = metrics
         .api(client, namespace)
@@ -2425,6 +2423,23 @@ mod tests {
         let texts: Vec<&str> = t.rows[0].cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["4", "True", "60m"]);
         assert_eq!(t.rows[0].cells[1].tone, Tone::Good);
+
+        // Another window's cluster defines it otherwise: this one's table
+        // stays as it was.
+        let mut other = crd.clone();
+        other["spec"]["versions"][1]["additionalPrinterColumns"] = json!([
+            {"name": "State", "type": "string", "jsonPath": ".status.state"}
+        ]);
+        let there = super::custom_kind(&other).unwrap();
+        let w = json!({"metadata": {"name": "a"}});
+        assert_eq!(
+            table(&there, std::slice::from_ref(&w), false, now()).headers,
+            ["State", "Age"]
+        );
+        assert_eq!(
+            table(&kind, &[w], false, now()).headers,
+            ["Size", "Ready", "Age"]
+        );
     }
 
     #[test]

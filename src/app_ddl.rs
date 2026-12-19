@@ -100,8 +100,12 @@ impl ThumbiApp {
                                 .collect()
                         };
                         st.update(cx, |s, cx| {
-                            s.delegate_mut()
-                                .set_result(cols, crate::sql::rows_to_vec(rows), None);
+                            s.delegate_mut().set_result(
+                                pool.dialect(),
+                                cols,
+                                crate::sql::rows_to_vec(rows),
+                                None,
+                            );
                             s.refresh(cx);
                             cx.notify();
                         });
@@ -125,7 +129,8 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.grid_tab(ix) else { return };
-        let q = db::quote_ident;
+        let dialect = tab.state.read(cx).delegate().pool.dialect();
+        let q = |n: &str| dialect.quote(n);
         let (schema, table) = (tab.table.schema.clone(), tab.table.name.clone());
         // MySQL and MariaDB have no trigger functions: the body is in the
         // trigger itself.

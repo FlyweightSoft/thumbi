@@ -13,7 +13,7 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::db::{self, IndexDef, Stmt};
+use crate::db::{IndexDef, Stmt};
 use crate::icons::DbIcon;
 
 const FIELDS: [(&str, f32); 7] = [
@@ -144,6 +144,8 @@ fn is_picker(field: usize) -> bool {
 pub struct IndexDelegate {
     pub schema: String,
     pub table: String,
+    /// The engine of the connection this table is on: its SQL is written here.
+    engine: crate::engine::Engine,
     pub editable: bool,
     pub rows: Vec<IndexRow>,
     /// Loaded at least once (the tab shows the count before that).
@@ -158,10 +160,16 @@ pub struct IndexDelegate {
 }
 
 impl IndexDelegate {
-    pub fn new(schema: String, table: String, editable: bool) -> Self {
+    pub fn new(
+        engine: crate::engine::Engine,
+        schema: String,
+        table: String,
+        editable: bool,
+    ) -> Self {
         Self {
             schema,
             table,
+            engine,
             editable,
             rows: Vec::new(),
             loaded: false,
@@ -348,7 +356,7 @@ impl IndexDelegate {
             F_COMMENT => row.comment = opt(text),
             // Picker cells take typed text only when it is one of the options.
             F_ALGO => {
-                if let Some(a) = crate::ddl::index_algorithms(db::engine())
+                if let Some(a) = crate::ddl::index_algorithms(self.engine)
                     .iter()
                     .find(|a| a.eq_ignore_ascii_case(&text))
                 {
@@ -370,7 +378,7 @@ impl IndexDelegate {
     /// The list under a picker cell, filtered by `query`.
     fn pick_options(&self, field: usize, query: &str) -> Vec<String> {
         match field {
-            F_ALGO => crate::combo::filter(crate::ddl::index_algorithms(db::engine()), query),
+            F_ALGO => crate::combo::filter(crate::ddl::index_algorithms(self.engine), query),
             F_UNIQUE => crate::combo::filter(&["Yes", "No"], query),
             _ => Vec::new(),
         }
@@ -522,7 +530,7 @@ impl IndexDelegate {
 
     fn ddl(&self) -> Result<Vec<String>, String> {
         use crate::ddl;
-        let e = db::engine();
+        let e = self.engine;
         let (schema, table) = (self.schema.as_str(), self.table.as_str());
         let mut out = Vec::new();
         for r in &self.rows {
@@ -852,7 +860,12 @@ mod tests {
 
     #[test]
     fn new_index_create_statement() {
-        let mut d = IndexDelegate::new("public".into(), "t".into(), true);
+        let mut d = IndexDelegate::new(
+            crate::engine::Engine::Postgres,
+            "public".into(),
+            "t".into(),
+            true,
+        );
         d.set_indexes(&[def("t_pkey", "id", Some("t_pkey"))]);
         let ix = d.add_index();
         d.rows[ix].columns = "email, lower(name)".into();
@@ -871,7 +884,12 @@ mod tests {
 
     #[test]
     fn drop_rename_and_redefine() {
-        let mut d = IndexDelegate::new("public".into(), "t".into(), true);
+        let mut d = IndexDelegate::new(
+            crate::engine::Engine::Postgres,
+            "public".into(),
+            "t".into(),
+            true,
+        );
         d.set_indexes(&[
             def("t_pkey", "id", Some("t_pkey")),
             def("t_a_idx", "a", None),

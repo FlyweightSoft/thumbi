@@ -735,24 +735,97 @@ pub fn upsert_connection(conn: SavedConnection) -> anyhow::Result<(Vec<SavedConn
     Ok((list, ix))
 }
 
+/// [`upsert_connection`] for a form that was opened on `was`: what wasn't
+/// changed in it stays as it is now (a tunnel added meanwhile, or what
+/// another window's form saved).
+pub fn save_edited(
+    was: Option<&SavedConnection>,
+    mut conn: SavedConnection,
+) -> anyhow::Result<(Vec<SavedConnection>, usize)> {
+    let list = load_connections();
+    if let (Some(was), Some(now)) = (was, by_id(&list, &conn.id)) {
+        conn = merged(was, &conn, now);
+    }
+    upsert_connection(conn)
+}
+
+/// `now` with what differs between `was` and `edited`, field by field.
+fn merged<T: Serialize + serde::de::DeserializeOwned + Clone>(was: &T, edited: &T, now: &T) -> T {
+    let fields = |value: &T| match serde_json::to_value(value) {
+        Ok(serde_json::Value::Object(fields)) => Some(fields),
+        _ => None,
+    };
+    let (Some(was), Some(new), Some(mut out)) = (fields(was), fields(edited), fields(now)) else {
+        return edited.clone();
+    };
+    // (An empty field may not be written at all.)
+    for key in was.keys().chain(new.keys()) {
+        if was.get(key) != new.get(key) {
+            match new.get(key) {
+                Some(value) => out.insert(key.clone(), value.clone()),
+                None => out.remove(key),
+            };
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(out)).unwrap_or_else(|_| edited.clone())
+}
+
 /// Keep a server's tunnels with its profile.
-pub fn set_forwards(id: &str, forwards: Vec<Forward>) -> anyhow::Result<()> {
+/// `change` is made to the list as it is now: another window may have
+/// changed it too.
+pub fn change_forwards(id: &str, change: impl FnOnce(&mut Vec<Forward>)) -> anyhow::Result<()> {
     let mut list = load_connections();
     if let Some(conn) = list.iter_mut().find(|c| c.id == id) {
-        conn.forwards = forwards;
+        change(&mut conn.forwards);
         save_connections(&list)?;
     }
     Ok(())
 }
 
-/// Write the projects on a server to its profile.
-pub fn set_projects(id: &str, projects: Vec<ServerProject>) -> anyhow::Result<()> {
+/// Write what was changed about the projects on a server to its profile:
+/// each as it was known, and as it is now. Only that is written, since
+/// another window may have filled in the rest.
+pub fn change_projects(
+    id: &str,
+    changed: Vec<(ServerProject, ServerProject)>,
+) -> anyhow::Result<()> {
     let mut list = load_connections();
     if let Some(conn) = list.iter_mut().find(|c| c.id == id) {
-        conn.projects = projects;
+        for (was, project) in changed {
+            change_project(&mut conn.projects, &was, &project);
+        }
         save_connections(&list)?;
     }
     Ok(())
+}
+
+/// Make the change from `was` to `project` to its entry in `projects`.
+pub fn change_project(
+    projects: &mut Vec<ServerProject>,
+    was: &ServerProject,
+    project: &ServerProject,
+) {
+    let now = projects.iter().find(|p| p.workspace == project.workspace);
+    let now = now.cloned().unwrap_or_else(|| ServerProject {
+        workspace: project.workspace.clone(),
+        ..Default::default()
+    });
+    put_project(projects, merged(was, project, &now));
+}
+
+/// Give a workspace's project on a server this entry, or none when blank.
+pub fn put_project(projects: &mut Vec<ServerProject>, project: ServerProject) {
+    let at = projects
+        .iter()
+        .position(|p| p.workspace == project.workspace);
+    match (at, project.is_blank()) {
+        (Some(at), false) => projects[at] = project,
+        (Some(at), true) => {
+            projects.remove(at);
+        }
+        (None, false) => projects.push(project),
+        (None, true) => {}
+    }
 }
 
 /// Whether another connection than `except` (an id) is called `name` where
@@ -986,42 +1059,18 @@ pub(crate) async fn run_db<T: Send + 'static>(
 
 // ---- data grid (Phase 6) ----
 
-/// The connected engine's SQL dialect: the workspace works with one
-/// connection at a time, and the identifiers / literals it builds follow it.
-static DIALECT: std::sync::RwLock<crate::engine::Dialect> =
-    std::sync::RwLock::new(crate::engine::Dialect::Postgres);
+// Which engine's SQL to write is never a setting of the process: every window
+// has a connection of its own, so each reader asks the `Db` it works on
+// (`Db::engine`, `Db::quote`). The functions below are Postgres' own.
 
-static ENGINE: std::sync::RwLock<crate::engine::Engine> =
-    std::sync::RwLock::new(crate::engine::Engine::Postgres);
-
-/// The connected engine (and its dialect).
-pub fn set_engine(e: crate::engine::Engine) {
-    if let Ok(mut w) = ENGINE.write() {
-        *w = e;
-    }
-    set_dialect(e.dialect());
+/// `name` quoted for Postgres.
+fn pg_ident(name: &str) -> String {
+    crate::engine::Dialect::Postgres.quote(name)
 }
 
-pub fn engine() -> crate::engine::Engine {
-    ENGINE.read().map(|e| *e).unwrap_or_default()
-}
-
-pub fn set_dialect(d: crate::engine::Dialect) {
-    if let Ok(mut w) = DIALECT.write() {
-        *w = d;
-    }
-}
-
-pub fn dialect() -> crate::engine::Dialect {
-    DIALECT
-        .read()
-        .map(|d| *d)
-        .unwrap_or(crate::engine::Dialect::Postgres)
-}
-
-/// Quote an identifier ("schema", "table", "column") for the connected engine.
-pub fn quote_ident(name: &str) -> String {
-    dialect().quote(name)
+/// `s` as a Postgres string literal.
+fn pg_literal(s: &str) -> String {
+    crate::engine::Dialect::Postgres.literal(s)
 }
 
 // ---- SQL execution (Phase 7) ----
@@ -1165,8 +1214,8 @@ pub fn is_destructive(stmt: &str) -> bool {
 
 /// Safe mode ("Confirm Before Saving"): statements that change data or schema
 /// — anything but a read, a transaction boundary or a session setting.
-pub fn is_write(stmt: &str) -> bool {
-    if classify_statement(stmt) == StmtKind::Query {
+pub fn is_write(engine: crate::engine::Engine, stmt: &str) -> bool {
+    if classify_statement(engine, stmt) == StmtKind::Query {
         return false;
     }
     let first = strip_leading_comments(stmt)
@@ -1212,7 +1261,7 @@ pub enum StmtKind {
 
 /// Classify by first keyword. Leading `--` line comments and `/* */` blocks are
 /// skipped, so editor buffers starting with a comment line classify correctly.
-pub fn classify_statement(sql: &str) -> StmtKind {
+pub fn classify_statement(engine: crate::engine::Engine, sql: &str) -> StmtKind {
     let first: String = strip_leading_comments(sql)
         .trim_start_matches(['(', ' ', '\t', '\n', '\r'])
         .split_whitespace()
@@ -1221,7 +1270,7 @@ pub fn classify_statement(sql: &str) -> StmtKind {
         .to_ascii_uppercase();
     // Shell calls (`db.x.find(…)`, `HGETALL k`) answer with rows, writes included.
     if matches!(
-        engine(),
+        engine,
         crate::engine::Engine::MongoDb
             | crate::engine::Engine::Redis
             | crate::engine::Engine::Firestore
@@ -1477,11 +1526,7 @@ pub(crate) async fn pg_fetch_columns(
 ) -> DbResult<Vec<GridColumnMeta>> {
     let pool = pool.clone();
     let (schema, table) = (schema.to_string(), table.to_string());
-    let label = format!(
-        "-- columns of {}.{}",
-        quote_ident(&schema),
-        quote_ident(&table)
-    );
+    let label = format!("-- columns of {}.{}", pg_ident(&schema), pg_ident(&table));
     run_logged(label, crate::console::Source::Meta, async move {
         fetch_columns_inner(&pool, &schema, &table).await
     })
@@ -1594,8 +1639,8 @@ pub(crate) async fn pg_fetch_count(
     let pool = pool.clone();
     let sql = format!(
         "SELECT COUNT(*) FROM {}.{} {}",
-        quote_ident(schema),
-        quote_ident(table),
+        pg_ident(schema),
+        pg_ident(table),
         where_sql(filter)
     );
     let params = filter.map(|w| w.params.clone()).unwrap_or_default();
@@ -1635,12 +1680,12 @@ pub(crate) async fn pg_fetch_window(
     let sql = format!(
         "SELECT row_to_json(t) FROM (SELECT {}* FROM {}.{} {} {} LIMIT ${} OFFSET ${}) t",
         if with_ctid {
-            format!("ctid::text AS {}, ", quote_ident(CTID_COL))
+            format!("ctid::text AS {}, ", pg_ident(CTID_COL))
         } else {
             String::new()
         },
-        quote_ident(schema),
-        quote_ident(table),
+        pg_ident(schema),
+        pg_ident(table),
         where_sql(filter),
         order_by.unwrap_or(""),
         n + 1,
@@ -1734,8 +1779,8 @@ pub(crate) async fn pg_audit_columns(
            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
           WHERE n.nspname = {} AND c.relname = {} AND a.attnum > 0 AND NOT a.attisdropped
           ORDER BY a.attnum",
-        quote_literal(schema),
-        quote_literal(table)
+        pg_literal(schema),
+        pg_literal(table)
     );
     let rows = pg_run_query_rows(pool, &sql, 10_000).await?;
     let text = |r: &serde_json::Value, k: &str| -> Option<String> {
@@ -1819,8 +1864,8 @@ pub(crate) async fn pg_fetch_triggers(
            JOIN pg_proc p ON p.oid = t.tgfoid
           WHERE NOT t.tgisinternal AND n.nspname = {} AND c.relname = {}
           ORDER BY 1",
-        quote_literal(schema),
-        quote_literal(table)
+        pg_literal(schema),
+        pg_literal(table)
     );
     pg_run_query_rows(pool, &sql, 10_000).await
 }
@@ -1957,12 +2002,6 @@ pub(crate) async fn pg_execute_batch(pool: &sqlx::PgPool, stmts: Vec<Stmt>) -> D
     .await
 }
 
-/// Single-quoted SQL literal for the connected engine (Postgres:
-/// standard_conforming_strings is on since PG 9.1).
-pub fn quote_literal(s: &str) -> String {
-    dialect().literal(s)
-}
-
 // ---- object tree (sidebar) ----
 
 /// Tables / views / matviews / functions of one schema.
@@ -2082,8 +2121,18 @@ fn io_reason(e: &std::io::Error) -> String {
 }
 
 /// Connect and keep the pool for the workspace (sidebar, grids, editor).
-pub async fn connect_pool(opts: PgConnectOptions) -> DbResult<sqlx::PgPool> {
-    let opts = opts.log_statements(log::LevelFilter::Off);
+/// `own` learns its sessions on the server.
+pub async fn connect_pool(
+    opts: PgConnectOptions,
+    own: crate::drivers::OwnSessions,
+) -> DbResult<sqlx::PgPool> {
+    // Told apart by name: behind a pooler a connection has no process id of
+    // its own.
+    let name = format!("thumbi-{}", new_connection_id());
+    let opts = opts
+        .application_name(&name)
+        .log_statements(log::LevelFilter::Off);
+    own.add(name);
     let handle = RUNTIME.handle().clone();
     handle
         .spawn(async move {
@@ -2265,8 +2314,9 @@ pub async fn result_edit_source(
 }
 
 /// Ask the server to cancel the statements of `sql` that are running now
-/// (matched by their text in the session list). How many it cancelled;
-/// an error when the engine has no session list.
+/// (matched by their text in the session list, among this connection's own
+/// sessions: another window may be running the same one). How many it
+/// cancelled; an error when the engine has no session list.
 pub async fn cancel_statements(db: &Db, sql: &str) -> DbResult<usize> {
     let wanted: Vec<String> = split_statements(sql)
         .iter()
@@ -2275,6 +2325,11 @@ pub async fn cancel_statements(db: &Db, sql: &str) -> DbResult<usize> {
         .collect();
     let rows = db.driver().sessions().await?;
     let mut cancelled = 0;
+    let own = db.driver().own_sessions();
+    let rows: Vec<serde_json::Value> = rows
+        .into_iter()
+        .filter(|row| own.is_none_or(|own| own.has(row)))
+        .collect();
     for id in running_ids(&rows, &wanted) {
         if db.driver().signal_session(id, false).await.is_ok() {
             cancelled += 1;
@@ -2396,7 +2451,8 @@ pub async fn fetch_objects(db: &Db, schema: &str) -> DbResult<ObjectTree> {
 
 #[cfg(test)]
 mod statement_tests {
-    use super::{is_destructive, is_write, statement_at};
+    use super::{StmtKind, classify_statement, is_destructive, is_write, statement_at};
+    use crate::engine::Engine;
 
     #[test]
     fn safe_mode_flags_only_irreversible_statements() {
@@ -2411,14 +2467,36 @@ mod statement_tests {
 
     #[test]
     fn safe_mode_save_confirm_flags_writes() {
-        assert!(is_write("INSERT INTO t VALUES (1)"));
-        assert!(is_write("-- fix\nUPDATE t SET a = 1 WHERE id = 2"));
-        assert!(is_write("/* x */ create table t (id int)"));
-        assert!(is_write("DROP TABLE t"));
-        assert!(!is_write("SELECT * FROM inserts"));
-        assert!(!is_write("with x as (select 1) select * from x"));
-        assert!(!is_write("BEGIN;"));
-        assert!(!is_write("set search_path = app"));
+        assert!(is_write(Engine::Postgres, "INSERT INTO t VALUES (1)"));
+        assert!(is_write(
+            Engine::Postgres,
+            "-- fix\nUPDATE t SET a = 1 WHERE id = 2"
+        ));
+        assert!(is_write(
+            Engine::Postgres,
+            "/* x */ create table t (id int)"
+        ));
+        assert!(is_write(Engine::Postgres, "DROP TABLE t"));
+        assert!(!is_write(Engine::Postgres, "SELECT * FROM inserts"));
+        assert!(!is_write(
+            Engine::Postgres,
+            "with x as (select 1) select * from x"
+        ));
+        assert!(!is_write(Engine::Postgres, "BEGIN;"));
+        assert!(!is_write(Engine::Postgres, "set search_path = app"));
+    }
+
+    #[test]
+    fn a_statement_is_judged_by_the_engine_it_runs_on() {
+        // (Each window has its own: the other's must not decide.) Shell
+        // calls answer with rows, whatever they are called.
+        for engine in [Engine::Redis, Engine::MongoDb, Engine::Firestore] {
+            assert_eq!(classify_statement(engine, "SET k v"), StmtKind::Query);
+        }
+        for engine in [Engine::Postgres, Engine::MySql, Engine::MariaDb] {
+            assert_eq!(classify_statement(engine, "SET k = v"), StmtKind::Other);
+            assert!(is_write(engine, "CREATE TABLE t (id int)"));
+        }
     }
 
     #[test]
@@ -2660,6 +2738,43 @@ mod tests {
     }
 
     #[test]
+    fn a_form_writes_only_what_was_changed_in_it() {
+        let opened = SavedConnection {
+            id: "1".into(),
+            name: "web".into(),
+            host: "a.example.com".into(),
+            folder: Some("Work".into()),
+            ..dev_default()
+        };
+        // Meanwhile: another host, a project and a use.
+        let now = SavedConnection {
+            host: "b.example.com".into(),
+            last_used: Some(7),
+            projects: vec![ServerProject {
+                workspace: "w".into(),
+                folder: "/srv/w".into(),
+                ..Default::default()
+            }],
+            ..opened.clone()
+        };
+        let edited = SavedConnection {
+            name: "web 2".into(),
+            folder: None,
+            ..opened.clone()
+        };
+        let kept = merged(&opened, &edited, &now);
+        assert_eq!((kept.name.as_str(), kept.folder), ("web 2", None));
+        assert_eq!(kept.host, "b.example.com");
+        assert_eq!((kept.last_used, kept.projects.len()), (Some(7), 1));
+        // Changed in both: what is being saved now.
+        let both = SavedConnection {
+            host: "c.example.com".into(),
+            ..opened.clone()
+        };
+        assert_eq!(merged(&opened, &both, &now).host, "c.example.com");
+    }
+
+    #[test]
     fn upsert_adds_replaces_and_renames_by_id() {
         let with_id = |id: &str, name: &str| SavedConnection {
             id: id.into(),
@@ -2719,7 +2834,7 @@ mod tests {
     fn pool_for_tests() -> sqlx::PgPool {
         RUNTIME
             .handle()
-            .block_on(connect_pool(dev_opts()))
+            .block_on(connect_pool(dev_opts(), Default::default()))
             .expect("docker PG reachable")
     }
 
@@ -2744,27 +2859,45 @@ mod tests {
         let parts =
             split_statements("SELECT ';';\n-- comment;\nSELECT $tag$; $tag$; /* ; */ SELECT 1;");
         assert_eq!(parts.len(), 3, "got {parts:?}");
-        assert_eq!(classify_statement("  select 1"), StmtKind::Query);
         assert_eq!(
-            classify_statement("WITH x AS (SELECT 1) SELECT * FROM x"),
+            classify_statement(crate::engine::Engine::Postgres, "  select 1"),
             StmtKind::Query
         );
-        assert_eq!(classify_statement("update t set a=1"), StmtKind::Mutation);
         assert_eq!(
-            classify_statement("CREATE TABLE t (a INT)"),
+            classify_statement(
+                crate::engine::Engine::Postgres,
+                "WITH x AS (SELECT 1) SELECT * FROM x"
+            ),
+            StmtKind::Query
+        );
+        assert_eq!(
+            classify_statement(crate::engine::Engine::Postgres, "update t set a=1"),
+            StmtKind::Mutation
+        );
+        assert_eq!(
+            classify_statement(crate::engine::Engine::Postgres, "CREATE TABLE t (a INT)"),
             StmtKind::Other
         );
         // Leading comments must not hide the real first keyword (E2E: the
         // default editor buffer starts with a `--` comment line).
         assert_eq!(
-            classify_statement("-- New query (⌘↵ to run)\nSELECT * FROM t LIMIT 100;"),
+            classify_statement(
+                crate::engine::Engine::Postgres,
+                "-- New query (⌘↵ to run)\nSELECT * FROM t LIMIT 100;"
+            ),
             StmtKind::Query
         );
         assert_eq!(
-            classify_statement("/* block */\n-- line\n  update t set a=1"),
+            classify_statement(
+                crate::engine::Engine::Postgres,
+                "/* block */\n-- line\n  update t set a=1"
+            ),
             StmtKind::Mutation
         );
-        assert_eq!(classify_statement("-- only a comment"), StmtKind::Other);
+        assert_eq!(
+            classify_statement(crate::engine::Engine::Postgres, "-- only a comment"),
+            StmtKind::Other
+        );
 
         // Real execution shapes.
         let pool = pool_for_tests();

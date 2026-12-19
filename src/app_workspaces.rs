@@ -145,13 +145,10 @@ impl ThumbiApp {
     pub(super) fn persist_workspaces(&mut self, cx: &mut Context<Self>) {
         // A draft nobody has put anything in isn't written; the first
         // name, connection, folder or profile makes it a workspace.
-        let draft = match self.draft_untouched() {
-            true => self.ws_draft.as_ref().map(|(id, _)| id.clone()),
-            false => {
-                self.ws_draft = None;
-                None
-            }
-        };
+        let draft = self.draft_id();
+        if draft.is_none() {
+            self.ws_draft = None;
+        }
         let saved = match draft {
             Some(id) => {
                 let kept: Vec<Workspace> = self
@@ -167,6 +164,7 @@ impl ThumbiApp {
         if let Err(e) = saved {
             self.collection_notice = Some(format!("Save failed: {e:#}"));
         }
+        self.share_lists(cx);
         cx.notify();
     }
 
@@ -182,6 +180,12 @@ impl ThumbiApp {
                     && w.environments.is_empty()
             })
         })
+    }
+
+    /// The id of that untouched draft.
+    pub(super) fn draft_id(&self) -> Option<String> {
+        let draft = self.ws_draft.as_ref().filter(|_| self.draft_untouched());
+        draft.map(|(id, _)| id.clone())
     }
 
     /// Leaving the "New Workspace" page without using it leaves nothing.
@@ -284,11 +288,10 @@ impl ThumbiApp {
             current.clone().unwrap_or_else(|| "No Group".to_string()),
         )
         .dropdown_menu(move |mut menu, _, _| {
-            let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
             let pick = move |to: Option<String>| {
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let to = to.clone();
-                    app(cx).update(cx, |this, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
                         if let Some(new) = this.ws_new.as_mut() {
                             new.group = to;
                         }
@@ -420,6 +423,7 @@ impl ThumbiApp {
         };
         // (A new one starts with the field empty, to be typed into.)
         let draft = self.draft_untouched();
+        self.collection_edit_was = name.clone();
         let input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("Workspace name");
             if !draft {
@@ -441,12 +445,13 @@ impl ThumbiApp {
     }
 
     /// Take the typed name, unless it is empty or another workspace's.
-    fn commit_collection_name(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn commit_collection_name(&mut self, cx: &mut Context<Self>) {
         let (Some((input, _)), Some(ix)) = (&self.collection_edit, self.collection_ix()) else {
             return;
         };
         let new = input.read(cx).value().trim().to_string();
-        if new.is_empty() || new == self.workspaces[ix].name {
+        // (Untouched: another window may have renamed the workspace since.)
+        if new.is_empty() || new == self.workspaces[ix].name || new == self.collection_edit_was {
             return;
         }
         if self.workspaces.iter().any(|w| w.name == new) {
@@ -455,6 +460,7 @@ impl ThumbiApp {
             return;
         }
         self.workspaces[ix].name = new.clone();
+        self.collection_edit_was = new.clone();
         self.collection = Some(new);
         self.collection_notice = None;
         self.persist_workspaces(cx);
@@ -470,6 +476,12 @@ impl ThumbiApp {
     }
 
     fn delete_workspace(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (By its id: another window may rename it, or give the name to
+        // another one, before the answer.)
+        let Some(id) = (self.workspaces.iter().find(|w| w.name == name)).map(|w| w.id.clone())
+        else {
+            return;
+        };
         let answer = crate::dialog_keys::confirm(
             window,
             PromptLevel::Warning,
@@ -484,18 +496,16 @@ impl ThumbiApp {
             }
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 // Its environments' variables and private folders go too.
-                let mut gone = Vec::new();
-                for w in this.workspaces.iter().filter(|w| w.name == name) {
-                    for env in &w.environments {
-                        env.forget(w);
-                    }
-                    gone.push(w.id.clone());
+                let Some(at) = this.workspaces.iter().position(|w| w.id == id) else {
+                    return;
+                };
+                let open = this.collection_ix() == Some(at);
+                let gone = this.workspaces.remove(at);
+                for env in &gone.environments {
+                    env.forget(&gone);
                 }
-                for id in gone {
-                    this.forget_scripts_of(&id);
-                }
-                this.workspaces.retain(|w| w.name != name);
-                if this.collection.as_deref() == Some(name.as_str()) {
+                this.forget_scripts_of(&id, cx);
+                if open {
                     this.collection = None;
                     this.collection_edit = None;
                 }
@@ -585,13 +595,14 @@ impl ThumbiApp {
     }
 
     /// A connection made from a workspace's page: it joins that workspace.
+    /// (An id: it may have been renamed since.)
     pub(crate) fn adopt_into_workspace(
         &mut self,
         workspace: &str,
         connection: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == workspace)
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace)
             && !w.connections.iter().any(|c| c == connection)
         {
             w.connections.push(connection.to_string());
@@ -643,10 +654,11 @@ impl ThumbiApp {
     }
 
     /// Open one link, in its own editor or in `other`.
-    fn open_code(&mut self, ix: usize, other: Option<Editor>, cx: &mut Context<Self>) {
+    fn open_code(&mut self, path: &str, other: Option<Editor>, cx: &mut Context<Self>) {
         let Some(link) = self
             .collection_ix()
-            .and_then(|w| self.workspaces[w].code.get(ix).cloned())
+            .and_then(|w| self.workspaces[w].code.iter().find(|l| l.path == path))
+            .cloned()
         else {
             return;
         };
@@ -668,18 +680,19 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    fn set_code_editor(&mut self, ix: usize, editor: Editor, cx: &mut Context<Self>) {
-        if let Some(link) = self.open_workspace_mut().and_then(|w| w.code.get_mut(ix)) {
+    fn set_code_editor(&mut self, path: &str, editor: Editor, cx: &mut Context<Self>) {
+        if let Some(link) = self
+            .open_workspace_mut()
+            .and_then(|w| w.code.iter_mut().find(|l| l.path == path))
+        {
             link.editor = editor;
             self.persist_workspaces(cx);
         }
     }
 
-    fn remove_code(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(w) = self.open_workspace_mut()
-            && ix < w.code.len()
-        {
-            w.code.remove(ix);
+    fn remove_code(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(w) = self.open_workspace_mut() {
+            w.code.retain(|l| l.path != path);
             self.persist_workspaces(cx);
         }
     }
@@ -691,10 +704,12 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut App,
     ) -> PopupMenu {
-        let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
         // Read when the menu opens, not while rendering every row.
+        let Some(app) = app_of(window, cx) else {
+            return menu;
+        };
         let (groups, current) = {
-            let this = app(cx).read(cx);
+            let this = app.read(cx);
             let current = this
                 .workspaces
                 .iter()
@@ -709,8 +724,8 @@ impl ThumbiApp {
                 m = m.item(
                     PopupMenuItem::new(group.clone())
                         .checked(current.as_deref() == Some(group.as_str()))
-                        .on_click(move |_, _, cx| {
-                            app(cx).update(cx, |this, cx| {
+                        .on_click(move |_, window, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
                                 this.move_ws_to_group(&workspace, Some(to.clone()), cx)
                             });
                         }),
@@ -720,14 +735,16 @@ impl ThumbiApp {
             m.item(
                 PopupMenuItem::new("No Group")
                     .checked(current.is_none())
-                    .on_click(move |_, _, cx| {
-                        app(cx).update(cx, |this, cx| this.move_ws_to_group(&none, None, cx));
+                    .on_click(move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
+                            this.move_ws_to_group(&none, None, cx)
+                        });
                     }),
             )
             .separator()
             .item(
                 PopupMenuItem::new("New Group…").on_click(move |_, window, cx| {
-                    app(cx).update(cx, |this, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
                         let group = this.new_ws_group(window, cx);
                         this.move_ws_to_group(&fresh, Some(group), cx);
                     });
@@ -735,18 +752,20 @@ impl ThumbiApp {
             )
         });
         let (open, edit, code, delete) = (name.clone(), name.clone(), name.clone(), name);
-        menu.item(PopupMenuItem::new("Open").on_click(move |_, _, cx| {
-            app(cx).update(cx, |this, cx| this.open_collection(open.clone(), cx));
+        menu.item(PopupMenuItem::new("Open").on_click(move |_, window, cx| {
+            with_app(app_of(window, cx), cx, |this, cx| {
+                this.open_collection(open.clone(), cx)
+            });
         }))
         .item(PopupMenuItem::new("Edit…").on_click(move |_, window, cx| {
-            app(cx).update(cx, |this, cx| {
+            with_app(app_of(window, cx), cx, |this, cx| {
                 this.open_collection(edit.clone(), cx);
                 this.edit_collection(window, cx);
             });
         }))
         .item(
-            PopupMenuItem::new("Open All Code").on_click(move |_, _, cx| {
-                app(cx).update(cx, |this, cx| {
+            PopupMenuItem::new("Open All Code").on_click(move |_, window, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     this.open_collection(code.clone(), cx);
                     this.open_all_code(cx);
                 });
@@ -758,7 +777,7 @@ impl ThumbiApp {
         .item(crate::theme::danger_item(
             "Delete…",
             move |_, window, cx| {
-                app(cx).update(cx, |this, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     this.delete_workspace(delete.clone(), window, cx)
                 });
             },
@@ -772,7 +791,8 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<PopupMenu>> {
-        let app = cx.global::<ThumbiHandle>().0.read(cx);
+        let app = app_of(window, cx)?;
+        let app = app.read(cx);
         let connection = app.form.saved.get(ix)?.id.clone();
         let spaces: Vec<(String, bool)> = app
             .workspaces
@@ -786,9 +806,8 @@ impl ThumbiApp {
             for (name, inside) in &spaces {
                 let (workspace, connection) = (name.clone(), connection.clone());
                 m = m.item(PopupMenuItem::new(name.clone()).checked(*inside).on_click(
-                    move |_, _, cx| {
-                        let view = cx.global::<ThumbiHandle>().0.clone();
-                        view.update(cx, |this, cx| {
+                    move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
                             this.toggle_in_workspace(&workspace, &connection, cx)
                         });
                     },
@@ -807,6 +826,7 @@ impl ThumbiApp {
         if let Err(e) = workspaces::save_groups(&self.ws_groups) {
             self.collection_notice = Some(format!("Save failed: {e:#}"));
         }
+        self.share_lists(cx);
         cx.notify();
     }
 
@@ -951,18 +971,19 @@ impl ThumbiApp {
         };
         row.context_menu(move |menu, _, _| {
             let (rename, delete) = (group.clone(), group.clone());
-            let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
             menu.item(
                 PopupMenuItem::new("Rename Group").on_click(move |_, window, cx| {
-                    app(cx).update(cx, |this, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
                         this.start_ws_group_rename(rename.clone(), window, cx)
                     });
                 }),
             )
             .item(crate::theme::danger_item(
                 "Delete Group",
-                move |_, _, cx| {
-                    app(cx).update(cx, |this, cx| this.delete_ws_group(&delete, cx));
+                move |_, window, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        this.delete_ws_group(&delete, cx)
+                    });
                 },
             ))
         })
@@ -1236,6 +1257,9 @@ impl ThumbiApp {
             .find(|e| *e != editor)
             .unwrap_or(editor);
         let path = std::path::PathBuf::from(&link.path);
+        // (A menu left open finds its link by the path: another window may
+        // have taken one out of the list.)
+        let at: SharedString = link.path.clone().into();
         let trailing = if editing {
             div()
                 .flex_none()
@@ -1248,20 +1272,23 @@ impl ThumbiApp {
                         .small()
                         .label(editor.label())
                         .dropdown_caret(true)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for choice in Editor::ALL {
-                                menu = menu.item(
-                                    PopupMenuItem::new(choice.label())
-                                        .checked(choice == editor)
-                                        .on_click(move |_, _, cx| {
-                                            let view = cx.global::<ThumbiHandle>().0.clone();
-                                            view.update(cx, |this, cx| {
-                                                this.set_code_editor(ix, choice, cx)
-                                            });
-                                        }),
-                                );
+                        .dropdown_menu({
+                            let at = at.clone();
+                            move |mut menu, _, _| {
+                                for choice in Editor::ALL {
+                                    let at = at.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(choice.label())
+                                            .checked(choice == editor)
+                                            .on_click(move |_, window, cx| {
+                                                with_app(app_of(window, cx), cx, |this, cx| {
+                                                    this.set_code_editor(&at, choice, cx)
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
                             }
-                            menu
                         }),
                 )
                 .child(
@@ -1270,10 +1297,13 @@ impl ThumbiApp {
                         IconName::Close,
                         "Unlink This Folder",
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove_code(ix, cx);
-                    })),
+                    .on_click({
+                        let at = at.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.remove_code(&at, cx);
+                        })
+                    }),
                 )
                 .into_any_element()
         } else {
@@ -1337,22 +1367,27 @@ impl ThumbiApp {
             )
             .child(trailing)
             .when(!editing, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| this.open_code(ix, None, cx)))
+                let at = at.clone();
+                d.on_click(cx.listener(move |this, _, _, cx| this.open_code(&at, None, cx)))
             })
             .context_menu(move |menu, _, _| {
                 let reveal = path.clone();
-                let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
+                let (open, elsewhere, gone) = (at.clone(), at.clone(), at.clone());
                 menu.item(
                     PopupMenuItem::new(format!("Open in {}", editor.label())).on_click(
-                        move |_, _, cx| {
-                            app(cx).update(cx, |this, cx| this.open_code(ix, None, cx));
+                        move |_, window, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
+                                this.open_code(&open, None, cx)
+                            });
                         },
                     ),
                 )
                 .item(
                     PopupMenuItem::new(format!("Open in {}", other.label())).on_click(
-                        move |_, _, cx| {
-                            app(cx).update(cx, |this, cx| this.open_code(ix, Some(other), cx));
+                        move |_, window, cx| {
+                            with_app(app_of(window, cx), cx, |this, cx| {
+                                this.open_code(&elsewhere, Some(other), cx)
+                            });
                         },
                     ),
                 )
@@ -1361,9 +1396,14 @@ impl ThumbiApp {
                         .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
                 )
                 .separator()
-                .item(crate::theme::danger_item("Remove Link", move |_, _, cx| {
-                    app(cx).update(cx, |this, cx| this.remove_code(ix, cx));
-                }))
+                .item(crate::theme::danger_item(
+                    "Remove Link",
+                    move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
+                            this.remove_code(&gone, cx)
+                        });
+                    },
+                ))
             })
             .into_any_element()
     }
@@ -1569,14 +1609,13 @@ impl ThumbiApp {
                 )
                 .tooltip("The group this workspace is listed under")
                 .dropdown_menu(move |mut menu, _, _| {
-                    let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
                     for group in &groups {
                         let (name, to) = (workspace.clone(), group.clone());
                         menu = menu.item(
                             PopupMenuItem::new(group.clone())
                                 .checked(current.as_deref() == Some(group.as_str()))
-                                .on_click(move |_, _, cx| {
-                                    app(cx).update(cx, |this, cx| {
+                                .on_click(move |_, window, cx| {
+                                    with_app(app_of(window, cx), cx, |this, cx| {
                                         this.move_ws_to_group(&name, Some(to.clone()), cx)
                                     });
                                 }),
@@ -1588,9 +1627,10 @@ impl ThumbiApp {
                     menu.item(
                         PopupMenuItem::new("No Group")
                             .checked(current.is_none())
-                            .on_click(move |_, _, cx| {
-                                app(cx)
-                                    .update(cx, |this, cx| this.move_ws_to_group(&none, None, cx));
+                            .on_click(move |_, window, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
+                                    this.move_ws_to_group(&none, None, cx)
+                                });
                             }),
                     )
                 })
@@ -1664,8 +1704,13 @@ impl ThumbiApp {
                         .toolbar_icon(IconName::Plus)
                         .label("New Connection")
                         .tooltip("Create a Connection in This Workspace")
-                        .on_click(move |_, _, cx| {
-                            crate::dialog::ConnDialog::open_for_workspace(workspace.clone(), cx);
+                        .on_click(move |_, window, cx| {
+                            let app = app_of(window, cx);
+                            crate::dialog::ConnDialog::open_for_workspace(
+                                workspace.clone(),
+                                app,
+                                cx,
+                            );
                         })
                         .into_any_element()
                 }),
@@ -1743,9 +1788,10 @@ impl ThumbiApp {
                                     .icon(IconName::Plus)
                                     .on_click({
                                         let workspace = workspace.clone();
-                                        move |_, _, cx| {
+                                        move |_, window, cx| {
                                             crate::dialog::ConnDialog::open_for_workspace(
                                                 workspace.clone(),
+                                                app_of(window, cx),
                                                 cx,
                                             );
                                         }

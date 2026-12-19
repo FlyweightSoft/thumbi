@@ -17,12 +17,6 @@ fn obj_kind(kind: &TableKind) -> ObjKind {
     }
 }
 
-/// Run `f` on the app from a menu click (menus only get `&mut App`).
-fn with_app(cx: &mut App, f: impl FnOnce(&mut ThumbiApp, &mut Context<ThumbiApp>)) {
-    let view = cx.global::<ThumbiHandle>().0.clone();
-    view.update(cx, f);
-}
-
 impl ThumbiApp {
     pub(super) fn object_menu(
         kind: TableKind,
@@ -34,16 +28,24 @@ impl ThumbiApp {
         let is_table = kind == TableKind::Table;
         let is_fn = kind == TableKind::Function;
         let ok = obj_kind(&kind);
-        let words = cx.global::<crate::app::ThumbiHandle>().0.read(cx).words();
+        // (The app whose sidebar this is the menu of.)
+        let Some(app) = app_of(window, cx) else {
+            return menu;
+        };
+        let words = app.read(cx).words();
 
         let (k, n) = (kind.clone(), name.clone());
         let script_menu = PopupMenu::build(window, cx, move |mut m, _, _| {
             for &which in Script::for_kind(ok) {
                 let (k, n) = (k.clone(), n.clone());
-                m = m.item(PopupMenuItem::new(which.label()).on_click(move |_, _, cx| {
-                    let (k, n) = (k.clone(), n.clone());
-                    with_app(cx, |app, cx| app.copy_script(k, n, which, cx));
-                }));
+                m = m.item(
+                    PopupMenuItem::new(which.label()).on_click(move |_, window, cx| {
+                        let (k, n) = (k.clone(), n.clone());
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.copy_script(k, n, which, cx)
+                        });
+                    }),
+                );
             }
             m
         });
@@ -54,7 +56,9 @@ impl ThumbiApp {
                 m = m.item(
                     PopupMenuItem::new(which.label()).on_click(move |_, window, cx| {
                         let (k, n) = (k.clone(), n.clone());
-                        with_app(cx, |app, cx| app.script_to_editor(k, n, which, window, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.script_to_editor(k, n, which, window, cx)
+                        });
                     }),
                 );
             }
@@ -72,7 +76,7 @@ impl ThumbiApp {
             let (k, n) = (kind.clone(), name.clone());
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                 let (k, n) = (k.clone(), n.clone());
-                with_app(cx, |app, cx| f(app, k, n, window, cx));
+                with_app(app_of(window, cx), cx, |app, cx| f(app, k, n, window, cx));
             })
         };
 
@@ -87,7 +91,7 @@ impl ThumbiApp {
             let (k, n) = (kind.clone(), name.clone());
             crate::theme::danger_item(label, move |_, window, cx| {
                 let (k, n) = (k.clone(), n.clone());
-                with_app(cx, |app, cx| f(app, k, n, window, cx));
+                with_app(app_of(window, cx), cx, |app, cx| f(app, k, n, window, cx));
             })
         };
 
@@ -145,13 +149,7 @@ impl ThumbiApp {
         }
         if is_table && words.table == "collection" && name.contains(['#', '*']) {
             // A document's fields or a collection group: nothing to import into.
-        } else if is_table
-            && cx
-                .global::<crate::app::ThumbiHandle>()
-                .0
-                .read(cx)
-                .is_firestore()
-        {
+        } else if is_table && app.read(cx).is_firestore() {
             menu = menu.item(item("Import Documents…", |app, _, n, w, cx| {
                 app.import_firestore(Some(n), w, cx)
             }));
@@ -173,15 +171,19 @@ impl ThumbiApp {
             let dup = PopupMenu::build(window, cx, move |m, _, _| {
                 let (a, b) = (n1.clone(), n2.clone());
                 m.item(
-                    PopupMenuItem::new("Structure Only").on_click(move |_, _, cx| {
+                    PopupMenuItem::new("Structure Only").on_click(move |_, window, cx| {
                         let a = a.clone();
-                        with_app(cx, |app, cx| app.duplicate_object(a, false, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.duplicate_object(a, false, cx)
+                        });
                     }),
                 )
                 .item(
-                    PopupMenuItem::new("Structure and Data").on_click(move |_, _, cx| {
+                    PopupMenuItem::new("Structure and Data").on_click(move |_, window, cx| {
                         let b = b.clone();
-                        with_app(cx, |app, cx| app.duplicate_object(b, true, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.duplicate_object(b, true, cx)
+                        });
                     }),
                 )
             });
@@ -194,13 +196,7 @@ impl ThumbiApp {
             })
             .action(Box::new(RefreshActive)),
         );
-        if is_table
-            && cx
-                .global::<crate::app::ThumbiHandle>()
-                .0
-                .read(cx)
-                .reorders_columns()
-        {
+        if is_table && app.read(cx).reorders_columns() {
             menu = menu.item(item("Move Audit Columns Last", |app, _, n, w, cx| {
                 app.audit_last(vec![n], w, cx)
             }));
@@ -229,7 +225,7 @@ impl ThumbiApp {
             .map(|(c, _)| (c.id.clone(), c.database.clone()));
         // The password this workspace connected with (maybe not stored).
         let session = self.active_conn.as_ref().map(|(_, pw)| pw.clone());
-        crate::backup::BackupWindow::open(mode, pre, session, cx);
+        crate::backup::BackupWindow::open(cx.entity_id(), mode, pre, session, cx);
     }
 
     /// Export window for a table / view; an open, filtered grid of it
@@ -252,6 +248,7 @@ impl ThumbiApp {
         all.extend(self.objects.views.iter().cloned());
         all.extend(self.objects.matviews.iter().cloned());
         crate::export::ExportWindow::open(
+            &cx.entity(),
             self.pool.clone(),
             crate::export::Source::Tables {
                 schema,
@@ -397,19 +394,23 @@ impl ThumbiApp {
             return;
         };
         let schema = self.current_schema.clone();
+        // (Which connection: another window may show a table of this name.)
+        let (at, words) = (&self.active_name, self.words());
+        let detail = match cascade {
+            true => format!(
+                "Deletes every row on “{at}”, and every row referencing it in other tables \
+                 (CASCADE). This can't be undone."
+            ),
+            false => format!(
+                "Deletes every {} of the {} on “{at}”. This can't be undone.",
+                words.row, words.table
+            ),
+        };
         let answer = crate::dialog_keys::confirm(
             window,
             PromptLevel::Critical,
             &format!("Truncate “{name}”?"),
-            Some(if cascade {
-                "Deletes every row, and every row referencing it in other tables (CASCADE). This can't be undone.".to_string()
-            } else {
-                format!(
-                    "Deletes every {} of the {}. This can't be undone.",
-                    self.words().row, self.words().table
-                )
-            }
-            .as_str()),
+            Some(&detail),
             "Truncate",
             cx,
         );
@@ -419,8 +420,8 @@ impl ThumbiApp {
             }
             let sql = format!(
                 "TRUNCATE TABLE {}.{}{}",
-                db::quote_ident(&schema),
-                db::quote_ident(&name),
+                pool.quote(&schema),
+                pool.quote(&name),
                 if cascade { " CASCADE" } else { "" }
             );
             let result = db::run_exec(&pool, &sql).await;
@@ -519,6 +520,7 @@ impl ThumbiApp {
         if let Some(order) = order {
             objects::save_group_order(&self.group_scope(), &order);
             self.obj_group_order = order;
+            self.share_obj_groups(cx);
             cx.notify();
         }
     }
@@ -544,7 +546,24 @@ impl ThumbiApp {
 
     fn persist_obj_groups(&mut self, cx: &mut Context<Self>) {
         objects::save_object_groups(&self.group_scope(), &self.obj_groups);
+        self.share_obj_groups(cx);
         cx.notify();
+    }
+
+    /// Other windows showing the same schema show the same folders.
+    fn share_obj_groups(&self, cx: &mut Context<Self>) {
+        let scope = self.group_scope();
+        for app in windows::others(cx.entity_id(), cx) {
+            let scope = scope.clone();
+            cx.defer(move |cx| {
+                app.update(cx, |app, cx| {
+                    if app.pool.is_some() && app.group_scope() == scope {
+                        app.reload_obj_groups();
+                        cx.notify();
+                    }
+                })
+            });
+        }
     }
 
     /// Sidebar `+`: New Table / View / Function-Procedure / Group.
@@ -576,8 +595,10 @@ impl ThumbiApp {
             .child(Icon::new(IconName::ChevronDown).size(px(11.)).text_color(muted))
             .dropdown_menu(move |menu, _, _| {
                 let function = PopupMenuItem::new("New Function/Procedure").on_click(|_, window, cx| {
-                    with_app(cx, |app, cx| {
-                        let s = db::quote_ident(&app.current_schema);
+                    with_app(app_of(window, cx), cx, |app, cx| {
+                        let Some(s) = app.pool.as_ref().map(|p| p.quote(&app.current_schema)) else {
+                            return;
+                        };
                         let text = format!(
                             "CREATE OR REPLACE FUNCTION {s}.\"new_function\"()\nRETURNS integer\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    RETURN 1;\nEND;\n$$;\n\n-- Procedure:\n-- CREATE OR REPLACE PROCEDURE {s}.\"new_procedure\"()\n-- LANGUAGE plpgsql\n-- AS $$\n-- BEGIN\n-- END;\n-- $$;"
                         );
@@ -585,15 +606,15 @@ impl ThumbiApp {
                     });
                 });
                 menu.item(PopupMenuItem::new(format!("New {table_cap}")).on_click(|_, window, cx| {
-                    with_app(cx, |app, cx| app.new_table_editor(window, cx));
+                    with_app(app_of(window, cx), cx, |app, cx| app.new_table_editor(window, cx));
                 }))
                 .item(PopupMenuItem::new("New View").on_click(|_, window, cx| {
-                    with_app(cx, |app, cx| app.new_view_editor(window, cx));
+                    with_app(app_of(window, cx), cx, |app, cx| app.new_view_editor(window, cx));
                 }))
                 .item(function)
                     .separator()
                     .item(PopupMenuItem::new("New Group…").on_click(|_, window, cx| {
-                        with_app(cx, |app, cx| app.new_obj_group(None, window, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| app.new_obj_group(None, window, cx));
                     }))
                     .separator()
                     .item(
@@ -783,14 +804,18 @@ impl ThumbiApp {
                 menu.item(
                     PopupMenuItem::new("Rename Group").on_click(move |_, window, cx| {
                         let r = r.clone();
-                        with_app(cx, |app, cx| app.start_obj_group_rename(r, window, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.start_obj_group_rename(r, window, cx)
+                        });
                     }),
                 )
                 .item(crate::theme::danger_item(
                     "Delete Group",
-                    move |_, _, cx| {
+                    move |_, window, cx| {
                         let d = d.clone();
-                        with_app(cx, |app, cx| app.delete_obj_group(d, cx));
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.delete_obj_group(d, cx)
+                        });
                     },
                 ))
             })
@@ -874,34 +899,44 @@ impl ThumbiApp {
         cx: &mut Context<PopupMenu>,
     ) -> Entity<PopupMenu> {
         let groups: Vec<String> = {
-            let view = cx.global::<ThumbiHandle>().0.clone();
-            view.read(cx)
-                .obj_groups
-                .iter()
-                .map(|g| g.name.clone())
-                .collect()
+            let app = app_of(window, cx);
+            app.map(|app| {
+                let groups = &app.read(cx).obj_groups;
+                groups.iter().map(|g| g.name.clone()).collect()
+            })
+            .unwrap_or_default()
         };
         PopupMenu::build(window, cx, move |mut m, _, _| {
             let m0 = member.clone();
-            m = m.item(PopupMenuItem::new("No Group").on_click(move |_, _, cx| {
-                let m0 = m0.clone();
-                with_app(cx, |app, cx| app.move_obj_to_group(m0, None, cx));
-            }));
+            m = m.item(
+                PopupMenuItem::new("No Group").on_click(move |_, window, cx| {
+                    let m0 = m0.clone();
+                    with_app(app_of(window, cx), cx, |app, cx| {
+                        app.move_obj_to_group(m0, None, cx)
+                    });
+                }),
+            );
             if !groups.is_empty() {
                 m = m.separator();
             }
             for g in &groups {
                 let (mm, gg) = (member.clone(), g.clone());
-                m = m.item(PopupMenuItem::new(g.clone()).on_click(move |_, _, cx| {
-                    let (mm, gg) = (mm.clone(), gg.clone());
-                    with_app(cx, |app, cx| app.move_obj_to_group(mm, Some(gg), cx));
-                }));
+                m = m.item(
+                    PopupMenuItem::new(g.clone()).on_click(move |_, window, cx| {
+                        let (mm, gg) = (mm.clone(), gg.clone());
+                        with_app(app_of(window, cx), cx, |app, cx| {
+                            app.move_obj_to_group(mm, Some(gg), cx)
+                        });
+                    }),
+                );
             }
             let mn = member.clone();
             m.separator().item(
                 PopupMenuItem::new("New Group…").on_click(move |_, window, cx| {
                     let mn = mn.clone();
-                    with_app(cx, |app, cx| app.new_obj_group(Some(mn), window, cx));
+                    with_app(app_of(window, cx), cx, |app, cx| {
+                        app.new_obj_group(Some(mn), window, cx)
+                    });
                 }),
             )
         })
@@ -989,14 +1024,14 @@ impl ThumbiApp {
                     for (row, name, on) in columns.clone() {
                         let st = st.clone();
                         menu = menu.item(PopupMenuItem::new(name).checked(on).on_click(
-                            move |_, _, cx| {
+                            move |_, window, cx| {
                                 if let Some(st) = &st {
                                     st.update(cx, |st, cx| {
                                         st.delegate_mut().toggle_pk(row);
                                         cx.notify();
                                     });
                                 }
-                                with_app(cx, |_, cx| cx.notify());
+                                with_app(app_of(window, cx), cx, |_, cx| cx.notify());
                             },
                         ));
                     }
@@ -1122,14 +1157,14 @@ impl ThumbiApp {
             name: name.clone(),
             kind: TableKind::Table,
         };
-        let id_type = pool.engine().new_table_id_type();
+        let engine = pool.engine();
         let state = crate::grid::new_state(
             GridDelegate::new(pool, schema.clone(), name.clone(), true),
             window,
             cx,
         );
         let st = crate::structure::new_state(
-            StructureDelegate::new_table(schema, name.clone(), id_type),
+            StructureDelegate::new_table(engine, schema, name.clone()),
             window,
             cx,
         );
@@ -1195,11 +1230,14 @@ impl ThumbiApp {
                     .map(|(_, n)| n.clone())
             })
             .or_else(|| self.objects.tables.first().cloned());
+        let Some(db) = self.pool.clone() else {
+            return;
+        };
         let body = match source {
             Some(t) => format!(
                 "SELECT *\nFROM {}.{}",
-                db::quote_ident(&self.current_schema),
-                db::quote_ident(&t)
+                db.quote(&self.current_schema),
+                db.quote(&t)
             ),
             None => "SELECT 1 AS \"one\"".to_string(),
         };

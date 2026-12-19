@@ -99,6 +99,7 @@ pub(crate) fn split_date(text: &str) -> (Option<NaiveDate>, String) {
 impl CellEditor {
     /// Build the right editor for `meta`'s type, focused / opened.
     pub fn new<T: CellEditHost>(
+        dialect: crate::engine::Dialect,
         row: usize,
         col: usize,
         meta: Option<&GridColumnMeta>,
@@ -114,7 +115,7 @@ impl CellEditor {
         });
         let text = current
             .filter(|v| !v.is_null())
-            .map(cell_text)
+            .map(|v| cell_text(dialect, v))
             .unwrap_or_default();
         let is_null = current.is_none_or(Value::is_null);
 
@@ -441,7 +442,11 @@ pub(crate) fn split_time(suffix: &str) -> (String, String) {
 
 /// Resolve an editor's value against the cell's original: `None` = unchanged
 /// (drop any pending change), `Some(v)` = pending value (`None` = NULL).
-pub fn change_for(value: Option<EditValue>, original: Option<&Value>) -> Option<Option<String>> {
+pub fn change_for(
+    dialect: crate::engine::Dialect,
+    value: Option<EditValue>,
+    original: Option<&Value>,
+) -> Option<Option<String>> {
     let orig_null = original.is_none_or(Value::is_null);
     match value? {
         EditValue::Null if orig_null => None,
@@ -450,7 +455,9 @@ pub fn change_for(value: Option<EditValue>, original: Option<&Value>) -> Option<
             let unchanged = if orig_null {
                 t.is_empty()
             } else {
-                original.map(cell_text).is_some_and(|o| o == t)
+                original
+                    .map(|v| cell_text(dialect, v))
+                    .is_some_and(|o| o == t)
             };
             (!unchanged).then_some(Some(t))
         }
@@ -515,14 +522,46 @@ mod tests {
     #[test]
     fn change_detection() {
         let orig = json!("paid");
-        assert!(change_for(Some(EditValue::Text("paid".into())), Some(&orig)).is_none());
+        assert!(
+            change_for(
+                crate::engine::Dialect::Postgres,
+                Some(EditValue::Text("paid".into())),
+                Some(&orig)
+            )
+            .is_none()
+        );
         assert_eq!(
-            change_for(Some(EditValue::Text("shipped".into())), Some(&orig)),
+            change_for(
+                crate::engine::Dialect::Postgres,
+                Some(EditValue::Text("shipped".into())),
+                Some(&orig)
+            ),
             Some(Some("shipped".into()))
         );
-        assert_eq!(change_for(Some(EditValue::Null), Some(&orig)), Some(None));
-        assert!(change_for(Some(EditValue::Null), Some(&json!(null))).is_none());
-        assert!(change_for(Some(EditValue::Text(String::new())), None).is_none());
-        assert!(change_for(None, Some(&orig)).is_none());
+        assert_eq!(
+            change_for(
+                crate::engine::Dialect::Postgres,
+                Some(EditValue::Null),
+                Some(&orig)
+            ),
+            Some(None)
+        );
+        assert!(
+            change_for(
+                crate::engine::Dialect::Postgres,
+                Some(EditValue::Null),
+                Some(&json!(null))
+            )
+            .is_none()
+        );
+        assert!(
+            change_for(
+                crate::engine::Dialect::Postgres,
+                Some(EditValue::Text(String::new())),
+                None
+            )
+            .is_none()
+        );
+        assert!(change_for(crate::engine::Dialect::Postgres, None, Some(&orig)).is_none());
     }
 }

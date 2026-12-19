@@ -13,6 +13,7 @@ use crate::objects::{ObjKind, Script};
 pub struct Pg {
     pub engine: Engine,
     pub pool: sqlx::PgPool,
+    pub own: super::OwnSessions,
 }
 
 pub async fn connect(
@@ -22,10 +23,12 @@ pub async fn connect(
     password: String,
 ) -> DbResult<Db> {
     let opts = db::connect_options(&host, port, &conn.database, &conn.user, &password, conn.ssl);
-    let pool = db::connect_pool(opts).await?;
+    let own = super::OwnSessions::default();
+    let pool = db::connect_pool(opts, own.clone()).await?;
     Ok(Db::new(Pg {
         engine: conn.engine,
         pool,
+        own,
     }))
 }
 
@@ -38,6 +41,10 @@ fn fut<T: Send + 'static>(
 impl Driver for Pg {
     fn engine(&self) -> Engine {
         self.engine
+    }
+
+    fn own_sessions(&self) -> Option<&super::OwnSessions> {
+        Some(&self.own)
     }
 
     fn pg(&self) -> Option<&sqlx::PgPool> {

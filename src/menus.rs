@@ -65,11 +65,13 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| window_command(cx, "hideOtherApplications:", |_| {}));
     cx.on_action(|_: &ShowAllApps, cx| window_command(cx, "unhideAllApplications:", |_| {}));
     cx.on_action(|_: &CloseWindow, cx| window_command(cx, "performClose:", |_| {}));
-    cx.on_action(|_: &ShowMainWindow, cx| crate::show_main_window(cx));
+    // (Later: the window in front, which may be the one, is busy with this.)
+    cx.on_action(|_: &ShowMainWindow, cx| cx.defer(crate::show_main_window));
+    cx.on_action(|_: &NewWindow, cx| crate::new_window(cx));
     // (Whichever window is in front.)
-    cx.on_action(|_: &OpenConnections, cx| tool_window::open(ToolKind::Connections, cx));
-    cx.on_action(|_: &LocalServices, cx| tool_window::open(ToolKind::Services, cx));
-    cx.on_action(|_: &InstalledTools, cx| tool_window::open(ToolKind::Installed, cx));
+    cx.on_action(|_: &OpenConnections, cx| tool_window::open(ToolKind::Connections, None, cx));
+    cx.on_action(|_: &LocalServices, cx| tool_window::open(ToolKind::Services, None, cx));
+    cx.on_action(|_: &InstalledTools, cx| tool_window::open(ToolKind::Installed, None, cx));
     cx.on_action(|_: &OpenHelp, cx| cx.open_url(REPO));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues/new")));
     // The standard macOS Window-menu shortcuts.
@@ -124,6 +126,7 @@ pub fn refresh(cx: &mut App) {
             MenuItem::action("Quit Thumbi", Quit),
         ])),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
             MenuItem::action("New Connection…", NewConnection),
             MenuItem::action("New Workspace", NewWorkspace),
             MenuItem::action("Connections…", OpenConnections),

@@ -196,4 +196,23 @@ mod live_tests {
             );
         }
     }
+
+    #[test]
+    fn only_a_pools_own_sessions_are_its() {
+        use crate::drivers::OwnSessions;
+        use serde_json::json;
+        let (one, two) = (OwnSessions::default(), OwnSessions::default());
+        one.add("thumbi-a".into());
+        two.add("12".into());
+        // Postgres: by the name it goes by; MySQL: by the id.
+        let postgres = json!({"id": 12, "application": "thumbi-a"});
+        let mysql = json!({"id": 12});
+        assert!(one.has(&postgres) && !one.has(&mysql));
+        assert!(two.has(&mysql));
+        assert!(!one.has(&json!({"id": 7, "application": null})));
+        // Reconnected: what still runs on the old connection stays its own.
+        let new = OwnSessions::default();
+        new.adopt(&one);
+        assert!(new.has(&postgres));
+    }
 }

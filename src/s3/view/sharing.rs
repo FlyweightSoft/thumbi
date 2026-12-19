@@ -142,6 +142,8 @@ impl StoreView {
     /// Opened a folder: remember it.
     pub(super) fn note_visit(&mut self) {
         if let Some(place) = self.here() {
+            // (As they are now: another window may have the same store open.)
+            self.places = places::load(&self.conn.id);
             self.places.visited(place);
             places::save(&self.conn.id, &self.places);
         }
@@ -149,7 +151,12 @@ impl StoreView {
 
     pub(super) fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
         if let Some(place) = self.here() {
-            self.places.toggle(place);
+            // What the button showed decides, on the places as they are now.
+            let marked = self.places.is_bookmarked(&place);
+            self.places = places::load(&self.conn.id);
+            if self.places.is_bookmarked(&place) == marked {
+                self.places.toggle(place);
+            }
             places::save(&self.conn.id, &self.places);
             cx.notify();
         }

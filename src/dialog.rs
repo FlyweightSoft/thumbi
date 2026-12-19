@@ -27,21 +27,25 @@ mod mongo;
 #[path = "dialog_s3.rs"]
 mod s3;
 
-use crate::app::{ThumbiHandle, short_version};
+use crate::app::{ThumbiApp, short_version};
 use crate::conn::ConnectionForm;
 use crate::db::{self, SslMode};
+use crate::windows;
 
-/// The open dialog window, so cmd-n focuses it instead of stacking a second one.
-#[derive(Default)]
-struct OpenDialog(Option<AnyWindowHandle>);
-impl Global for OpenDialog {}
-
-/// The workspace a new connection was started from: saving it puts it there.
-#[derive(Default)]
-struct AdoptInto(Option<String>);
-impl Global for AdoptInto {}
+/// The dialog among an app's windows ([`windows::job`]), so cmd-n focuses
+/// it instead of stacking a second one.
+const JOB: &str = "connection";
 
 pub struct ConnDialog {
+    /// The app it was opened from: what Connect connects.
+    app: WeakEntity<ThumbiApp>,
+    /// The workspace a new connection was started from: saving it puts it
+    /// there.
+    /// (Its id.)
+    adopt: Option<String>,
+    /// The profile as it was opened or last saved: only what was changed
+    /// here since is written.
+    opened: db::SavedConnection,
     form: ConnectionForm,
     focus: FocusHandle,
     /// Tag picker (kit Select): "none" + the environment tags.
@@ -179,7 +183,14 @@ impl ConnDialog {
         .detach();
     }
 
-    pub fn new(form: ConnectionForm, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        app: WeakEntity<ThumbiApp>,
+        adopt: Option<String>,
+        opened: db::SavedConnection,
+        form: ConnectionForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut items: Vec<SharedString> = vec![NO_TAG.into()];
         items.extend(
             db::ConnTag::ALL
@@ -263,6 +274,9 @@ impl ConnDialog {
         let mut subs = vec![sub, ssl_sub, group_sub];
         subs.extend(Self::mongo_subscriptions(&form, window, cx));
         let mut this = Self {
+            app,
+            adopt,
+            opened,
             form,
             focus: cx.focus_handle(),
             tag_select,
@@ -400,7 +414,12 @@ impl ConnDialog {
     }
 
     /// Edit (or duplicate, with `as_copy`) a saved profile in the dialog.
-    pub fn open_edit(conn: db::SavedConnection, as_copy: bool, cx: &mut App) {
+    pub fn open_edit(
+        conn: db::SavedConnection,
+        as_copy: bool,
+        app: Option<Entity<ThumbiApp>>,
+        cx: &mut App,
+    ) {
         let mut conn = conn;
         if as_copy {
             conn.name = format!("{} copy", conn.name);
@@ -409,25 +428,36 @@ impl ConnDialog {
             conn.id = String::new();
             conn.keychain_name = None;
         }
-        cx.set_global(AdoptInto(None));
-        Self::open_with(Some(conn), !as_copy, cx);
+        Self::open_with(Some(conn), !as_copy, None, app, cx);
     }
 
     /// Open the dialog as a new centered window, as tall as its content.
-    pub fn open(cx: &mut App) {
-        cx.set_global(AdoptInto(None));
-        Self::open_with(None, false, cx);
+    /// `app` is the one whose window it is opened from.
+    pub fn open(app: Option<Entity<ThumbiApp>>, cx: &mut App) {
+        Self::open_with(None, false, None, app, cx);
     }
 
     /// Open the dialog for a new connection that goes into `workspace` once
     /// it is saved.
-    pub fn open_for_workspace(workspace: String, cx: &mut App) {
-        cx.set_global(AdoptInto(Some(workspace)));
-        Self::open_with(None, false, cx);
+    pub fn open_for_workspace(workspace: String, app: Option<Entity<ThumbiApp>>, cx: &mut App) {
+        let all = crate::workspaces::load();
+        let Some(workspace) = all.into_iter().find(|w| w.name == workspace).map(|w| w.id) else {
+            return;
+        };
+        Self::open_with(None, false, Some(workspace), app, cx);
     }
 
-    fn open_with(conn: Option<db::SavedConnection>, editing: bool, cx: &mut App) {
-        if let Some(handle) = cx.default_global::<OpenDialog>().0
+    fn open_with(
+        conn: Option<db::SavedConnection>,
+        editing: bool,
+        adopt: Option<String>,
+        app: Option<Entity<ThumbiApp>>,
+        cx: &mut App,
+    ) {
+        let Some(app) = app else {
+            return;
+        };
+        if let Some(handle) = windows::job(JOB, app.entity_id(), cx)
             && cx
                 .update_window(handle, |_, window, _| window.activate_window())
                 .is_ok()
@@ -443,6 +473,7 @@ impl ConnDialog {
         let height = known_height(layout_key(choosing, false, false, engine, ssh, false))
             .unwrap_or_else(|| estimated_height(choosing, engine, ssh));
         let bounds = Bounds::centered(None, size(px(DIALOG_W), px(height)), cx);
+        let owner = app.downgrade();
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -458,14 +489,26 @@ impl ConnDialog {
                 if editing {
                     form.editing = Some(initial.id.clone());
                 }
-                let view = cx.new(|cx| ConnDialog::new(form, window, cx));
+                let view = cx.new(|cx| ConnDialog::new(owner, adopt, initial, form, window, cx));
+                let this = view.downgrade();
+                let open = move |cx: &App| this.upgrade().is_some_and(|v| !v.read(cx).choosing);
+                windows::on_loss(
+                    window,
+                    move |cx| {
+                        open(cx).then(|| "The connection form that is open will be closed.".into())
+                    },
+                    cx,
+                );
                 let focus = view.read(cx).focus.clone();
                 focus.focus(window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
         );
         match result {
-            Ok(handle) => cx.set_global(OpenDialog(Some(handle.into()))),
+            Ok(handle) => {
+                windows::set_job(JOB, app.entity_id(), handle.into(), cx);
+                windows::attach(handle.into(), &app, cx);
+            }
             Err(e) => eprintln!("connection dialog failed to open: {e}"),
         }
     }
@@ -552,15 +595,25 @@ impl ConnDialog {
     /// A name is the connection's within each workspace it is in: two
     /// "Database"s may not share one (nor two connections in no workspace),
     /// but every workspace can have its own.
+    /// Also refused: what another window deleted while it was edited here.
     fn name_taken_notice(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(id) = &self.form.editing
+            && db::by_id(&db::load_connections(), id).is_none()
+        {
+            self.form.notice = Some((false, "This connection was deleted meanwhile.".to_string()));
+            cx.notify();
+            return true;
+        }
         // Where it is (editing) or is going (new, from a workspace's page).
         let within = match &self.form.editing {
             Some(id) => crate::workspaces::holding(&crate::workspaces::load(), id),
-            None => cx
-                .try_global::<AdoptInto>()
-                .and_then(|a| a.0.clone())
-                .into_iter()
-                .collect(),
+            None => {
+                let all = crate::workspaces::load();
+                let to = all
+                    .into_iter()
+                    .filter(|w| self.adopt.as_ref() == Some(&w.id));
+                to.map(|w| w.name).collect()
+            }
         };
         if !db::connection_name_taken(name, Some(&self.form.id), &within) {
             return false;
@@ -599,20 +652,20 @@ impl ConnDialog {
     ) -> Result<(), String> {
         // Saved under its id: in place when editing, else added.
         let original = self.form.editing.clone();
+        let was = original.is_some().then_some(&self.opened);
         let (list, ix) =
-            db::upsert_connection(conn.clone()).map_err(|e| format!("Save failed: {e:#}"))?;
+            db::save_edited(was, conn.clone()).map_err(|e| format!("Save failed: {e:#}"))?;
+        // (What the form holds, not what was merged into it: the window can
+        // stay open, to be saved again.)
+        self.opened = conn.clone();
         self.form.saved = list;
         self.form.selected = Some(ix);
         self.form.editing = Some(conn.id.clone());
         // The welcome screen lists saved connections — show it now, not only
         // after a restart.
-        let main = cx.global::<ThumbiHandle>().0.clone();
         // A connection made from a workspace's page joins that workspace.
-        let adopt = original
-            .is_none()
-            .then(|| cx.default_global::<AdoptInto>().0.take())
-            .flatten();
-        main.update(cx, |app, cx| {
+        let adopt = original.is_none().then(|| self.adopt.take()).flatten();
+        let _ = self.app.update(cx, |app, cx| {
             app.reload_saved_connections(cx);
             if let Some(workspace) = adopt {
                 app.adopt_into_workspace(&workspace, &conn.id, cx);
@@ -668,10 +721,7 @@ impl ConnDialog {
         }
         // Connecting replaces what the main window has open: ask first when
         // that would throw away unsaved changes or queries.
-        let lost = cx
-            .try_global::<ThumbiHandle>()
-            .map(|h| h.0.clone())
-            .and_then(|main| main.read(cx).lost_work(cx));
+        let lost = (self.app.upgrade()).and_then(|main| main.read(cx).lost_work(cx));
         if let (Some(lost), false) = (lost, std::mem::take(&mut self.replace_ok)) {
             let answer = crate::dialog_keys::confirm(
                 window,
@@ -714,7 +764,6 @@ impl ConnDialog {
                 ),
                 Err(_) => None,
             };
-            let main = cx.update(|cx| cx.global::<ThumbiHandle>().0.clone());
             let _ = weak.update(cx, |this: &mut ConnDialog, cx| {
                 this.form.busy = false;
                 match result {
@@ -724,6 +773,10 @@ impl ConnDialog {
                         let saved = stored
                             .unwrap_or(Ok(None))
                             .and_then(|w| this.save_profile(&conn, cx).map(|()| w));
+                        // (The window it is for; the dialog closes with it.)
+                        let Some(main) = this.app.upgrade() else {
+                            return;
+                        };
                         main.update(cx, |app, cx| {
                             match saved {
                                 Ok(None) => {}
@@ -740,7 +793,7 @@ impl ConnDialog {
                         });
                         // What it opened is there, whichever window the
                         // dialog was opened from.
-                        crate::tool_window::in_main(cx, true, |_, _, _| {});
+                        crate::tool_window::in_main(main, cx, true, |_, _, _| {});
                     }
                     Err(e) => {
                         this.form.notice = Some((false, e));

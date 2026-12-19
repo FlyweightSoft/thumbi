@@ -172,47 +172,60 @@ pub fn restart_to_update_guarded(cx: &mut App) {
 }
 
 /// Run `then`, which ends this run of the app, once the user agrees to lose
-/// any unsaved changes, queries or a running uninstall (asked in the main window).
+/// any unsaved changes, queries or a running uninstall, in whichever window
+/// (asked in one that has some).
 fn leave_guarded(cx: &mut App, title: &'static str, button: &'static str, then: fn(&mut App)) {
-    let lost = cx
-        .try_global::<ThumbiHandle>()
-        .map(|h| h.0.clone())
-        .and_then(|view| {
-            let app = view.read(cx);
-            let lost = app.lost_work(cx).map(|l| format!("{l} will be discarded."));
+    // Deferred: the action arrives while a window is being updated, when
+    // neither it nor its app can be reached from here.
+    cx.defer(move |cx| {
+        let mains = windows::mains(cx);
+        let several = mains.len() > 1;
+        let mut lost = Vec::new();
+        let mut ask_in = Vec::new();
+        for (window, app) in &mains {
+            let app = app.read(cx);
+            let work = app.lost_work(cx).map(|l| format!("{l} will be discarded."));
             // (Its terminal goes with the app, halfway through.)
             let cut = app
                 .uninstalling()
                 .then(|| "The uninstall that is running will be stopped.".to_string());
-            let all: Vec<String> = lost.into_iter().chain(cut).collect();
-            (!all.is_empty()).then(|| all.join(" "))
-        });
-    let (Some(lost), Some(main)) = (lost, cx.try_global::<crate::MainWindow>().map(|w| w.0)) else {
-        then(cx);
-        return;
-    };
-    // Deferred: the action arrives while the window is being updated, when
-    // it can't be reached from here.
-    cx.defer(move |cx| {
-        let asked = main.update(cx, |_, window, cx| {
-            window.activate_window();
-            let answer = crate::dialog_keys::confirm(
-                window,
-                PromptLevel::Warning,
-                title,
-                Some(&lost),
-                button,
-                cx,
-            );
-            cx.spawn(async move |cx| {
-                if answer.await {
-                    cx.update(then);
-                }
-            })
-            .detach();
-        });
-        if asked.is_err() {
-            then(cx);
+            let here: Vec<String> = work.into_iter().chain(cut).collect();
+            if here.is_empty() {
+                continue;
+            }
+            ask_in.push(*window);
+            lost.push(match several {
+                true => format!("{}: {}", app.window_label(), here.join(" ")),
+                false => here.join(" "),
+            });
         }
+        if lost.is_empty() {
+            then(cx);
+            return;
+        }
+        let lost = lost.join("\n");
+        for window in ask_in {
+            let asked = window.update(cx, |_, window, cx| {
+                window.activate_window();
+                let answer = crate::dialog_keys::confirm(
+                    window,
+                    PromptLevel::Warning,
+                    title,
+                    Some(&lost),
+                    button,
+                    cx,
+                );
+                cx.spawn(async move |cx| {
+                    if answer.await {
+                        cx.update(then);
+                    }
+                })
+                .detach();
+            });
+            if asked.is_ok() {
+                return;
+            }
+        }
+        // (Nobody could be asked: the work stays, and so does the app.)
     });
 }

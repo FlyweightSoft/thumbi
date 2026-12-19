@@ -16,8 +16,9 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::db::{self, GridColumnMeta, Stmt};
+use crate::db::{GridColumnMeta, Stmt};
 use crate::icons::DbIcon;
+use crate::windows::{app_of, with_app};
 
 /// Structure grid columns.
 const FIELDS: [(&str, f32); 6] = [
@@ -124,6 +125,8 @@ fn is_picker(field: usize) -> bool {
 pub struct StructureDelegate {
     pub schema: String,
     pub table: String,
+    /// The engine of the connection this table is on: its SQL is written here.
+    engine: crate::engine::Engine,
     /// Base tables only; views / matviews show their columns read-only.
     pub editable: bool,
     pub rows: Vec<StructRow>,
@@ -141,10 +144,17 @@ pub struct StructureDelegate {
 }
 
 impl StructureDelegate {
-    pub fn new(schema: String, table: String, editable: bool, metas: &[GridColumnMeta]) -> Self {
+    pub fn new(
+        engine: crate::engine::Engine,
+        schema: String,
+        table: String,
+        editable: bool,
+        metas: &[GridColumnMeta],
+    ) -> Self {
         Self {
             schema,
             table,
+            engine,
             editable,
             rows: metas.iter().map(StructRow::from_meta).collect(),
             editing: None,
@@ -156,17 +166,18 @@ impl StructureDelegate {
         }
     }
 
-    /// A new table: an `id` primary key to start from, `id_type` being the
-    /// engine's auto-numbering integer (`Engine::new_table_id_type`).
-    pub fn new_table(schema: String, table: String, id_type: &str) -> Self {
+    /// A new table: an `id` primary key to start from, of the engine's
+    /// auto-numbering integer.
+    pub fn new_table(engine: crate::engine::Engine, schema: String, table: String) -> Self {
         Self {
             schema,
             table,
+            engine,
             editable: true,
             rows: vec![StructRow {
                 orig: None,
                 name: "id".into(),
-                sql_type: id_type.into(),
+                sql_type: engine.new_table_id_type().into(),
                 nullable: false,
                 default: None,
                 comment: None,
@@ -356,7 +367,7 @@ impl StructureDelegate {
     fn type_matches(&self, query: &str) -> Vec<String> {
         let q = query.trim().to_lowercase();
         let all = self.user_types.iter().cloned().chain(
-            crate::ddl::type_names(db::engine())
+            crate::ddl::type_names(self.engine)
                 .iter()
                 .map(|t| t.to_string()),
         );
@@ -583,7 +594,7 @@ impl StructureDelegate {
     }
 
     fn ddl(&self) -> Result<Vec<String>, String> {
-        let e = db::engine();
+        let e = self.engine;
         if self.create {
             crate::ddl::create_table(e, &self.schema, &self.table, &self.rows)
         } else {
@@ -854,22 +865,18 @@ impl TableDelegate for StructureDelegate {
                             st.focus_handle(cx).focus(window, cx);
                             cx.notify();
                         });
-                        if let Some(app) = cx.try_global::<crate::app::ThumbiHandle>() {
-                            app.0.clone().update(cx, |_, cx| cx.notify());
-                        }
+                        with_app(app_of(window, cx), cx, |_, cx| cx.notify());
                     }),
                 )
                 .separator()
                 .map(|m| {
-                    let on_click = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let on_click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         del.update(cx, |st, cx| {
                             st.delegate_mut().toggle_delete(row_ix);
                             cx.notify();
                         });
                         // The status bar's pending count lives in the app.
-                        if let Some(app) = cx.try_global::<crate::app::ThumbiHandle>() {
-                            app.0.clone().update(cx, |_, cx| cx.notify());
-                        }
+                        with_app(app_of(window, cx), cx, |_, cx| cx.notify());
                     };
                     if deleted {
                         m.item(PopupMenuItem::new("Undo Drop Column").on_click(on_click))
@@ -932,8 +939,29 @@ mod tests {
     }
 
     #[test]
+    fn two_windows_each_write_their_own_engines_ddl() {
+        use crate::engine::Engine;
+        let open = |engine| {
+            let columns = [meta("id", "int", true), meta("a", "text", false)];
+            StructureDelegate::new(engine, "app".into(), "t".into(), true, &columns)
+        };
+        // Both open at once, the second one last.
+        let (mut first, mut second) = (open(Engine::Postgres), open(Engine::MySql));
+        first.rows[1].name = "b".into();
+        second.rows[1].name = "b".into();
+        let sql = |d: &StructureDelegate| {
+            let all: Vec<String> = d.save_statements().into_iter().map(|s| s.sql).collect();
+            all.join(";")
+        };
+        assert!(sql(&first).contains(r#""app"."t""#), "{}", sql(&first));
+        assert!(sql(&second).contains("`t`"), "{}", sql(&second));
+        assert!(!sql(&second).contains('"'), "{}", sql(&second));
+    }
+
+    #[test]
     fn ddl_for_every_kind_of_change() {
         let mut d = StructureDelegate::new(
+            crate::engine::Engine::Postgres,
             "public".into(),
             "t".into(),
             true,
@@ -971,8 +999,11 @@ mod tests {
 
     #[test]
     fn create_table_uses_primary_key_columns() {
-        let mut d =
-            StructureDelegate::new_table("public".into(), "untitled_table_1".into(), "serial");
+        let mut d = StructureDelegate::new_table(
+            crate::engine::Engine::Postgres,
+            "public".into(),
+            "untitled_table_1".into(),
+        );
         let ix = d.add_column();
         d.rows[ix].name = "tenant".into();
         d.rows[ix].sql_type = "int4".into();

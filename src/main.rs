@@ -73,11 +73,17 @@ mod updater;
 mod whats_new;
 mod widths;
 mod window_size;
+mod windows;
 mod workspaces;
 
-/// Handle of the main (connection / workspace) window, for dock reopen.
-pub(crate) struct MainWindow(pub(crate) AnyWindowHandle);
-impl Global for MainWindow {}
+/// What a main window starts with.
+enum Start {
+    /// The app was started: the last connection, when that is wanted.
+    Launch,
+    Home,
+    /// The saved connection of this id.
+    Connection(String),
+}
 
 fn main() {
     // Started by an AI agent as its MCP server: relay to the running app.
@@ -116,17 +122,10 @@ fn main() {
         omarchy::watch(cx);
         themes::watch(cx);
         dock::set_icon();
-        // The windows beside it show the main window's app: they go with it.
-        cx.on_window_closed(|cx, id| {
-            if cx
-                .try_global::<MainWindow>()
-                .is_some_and(|main| main.0.window_id() == id)
-            {
-                tool_window::close_all(cx);
-            }
-        })
-        .detach();
-        open_main_window(cx, true);
+        // The windows beside a main one show its app: they go with it.
+        cx.on_window_closed(|cx, id| windows::closed(id, cx))
+            .detach();
+        open_main_window(cx, Start::Launch);
         // Automated UI checks run the app without taking focus.
         if !background() {
             cx.activate(true);
@@ -139,35 +138,66 @@ pub fn background() -> bool {
     crate::env::var_os("BACKGROUND").is_some()
 }
 
-/// Bring the main window forward, or open it again on the home screen if
-/// it was closed (Dock click, Window ▸ Thumbi).
+/// Bring the main window used last forward, or open one on the home screen
+/// if all were closed (Dock click, Window ▸ Thumbi).
 pub fn show_main_window(cx: &mut App) {
-    if let Some(handle) = cx.try_global::<MainWindow>().map(|m| m.0)
+    if let Some((handle, _)) = windows::front(cx)
         && cx
             .update_window(handle, |_, window, _| window.activate_window())
             .is_ok()
     {
         return;
     }
-    open_main_window(cx, false);
+    open_main_window(cx, Start::Home);
     cx.activate(true);
 }
 
-fn open_main_window(cx: &mut App, auto_connect: bool) {
-    // Small like a launcher on the welcome screen; full size when the last
-    // connection is about to reopen.
-    let reopening = auto_connect && settings::get().reopen_last && db::last_connection().is_some();
+/// Another main window, on the home screen: a second connection beside the
+/// first.
+pub(crate) fn new_window(cx: &mut App) {
+    // (Opening draws it: not in the middle of another window's work.)
+    cx.defer(|cx| open_main_window(cx, Start::Home));
+}
+
+/// Another main window, connecting to the saved connection `id`.
+pub(crate) fn open_in_new_window(id: String, cx: &mut App) {
+    cx.defer(move |cx| open_main_window(cx, Start::Connection(id)));
+}
+
+fn open_main_window(cx: &mut App, start: Start) {
+    // Small like a launcher on the welcome screen; full size when a
+    // connection is about to open.
+    let reopening = match start {
+        Start::Launch => settings::get().reopen_last && db::last_connection().is_some(),
+        Start::Home => false,
+        Start::Connection(_) => true,
+    };
     let (w, h) = if reopening {
         window_size::WORKSPACE
     } else {
         window_size::WELCOME
     };
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    // Beside another one: a little lower, so that both show.
+    let beside = windows::front(cx).and_then(|(handle, _)| {
+        handle
+            .update(cx, |_, window, cx| {
+                (window.bounds().origin, window.display(cx).map(|d| d.id()))
+            })
+            .ok()
+    });
+    let (display_id, bounds) = match beside {
+        Some((at, display)) => {
+            let at = at + point(px(32.), px(32.));
+            (display, Bounds::new(at, size(px(w), px(h))))
+        }
+        None => (None, Bounds::centered(None, size(px(w), px(h)), cx)),
+    };
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(720.), px(440.))),
             focus: !crate::background(),
+            display_id,
             ..TitleBar::window_options()
         },
         |window, cx| {
@@ -188,7 +218,7 @@ fn open_main_window(cx: &mut App, auto_connect: bool) {
             });
             let view =
                 cx.new(|cx| app::ThumbiApp::new(form, filter, conn_search, history_search, cx));
-            cx.set_global(app::ThumbiHandle(view.clone()));
+            windows::main_opened(window, &view, cx);
             let own = window.window_handle();
             view.update(cx, |app, _| app.own_window = Some(own));
             if reopening {
@@ -212,16 +242,26 @@ fn open_main_window(cx: &mut App, auto_connect: bool) {
             window.on_window_should_close(cx, move |window, cx| {
                 close_view.update(cx, |app, cx| app.on_close_request(window, cx))
             });
-            if auto_connect {
-                // ⌘Q and relaunch lands straight back in the last connection.
-                view.update(cx, |app, cx| app.auto_connect(cx));
-                whats_new::announce(window, cx);
+            match start {
+                Start::Launch => {
+                    // ⌘Q and relaunch lands straight back in the last
+                    // connection.
+                    view.update(cx, |app, cx| app.auto_connect(cx));
+                    whats_new::announce(window, cx);
+                }
+                Start::Home => {}
+                Start::Connection(id) => view.update(cx, |app, cx| {
+                    if let Some(ix) = app.saved_ix(&id) {
+                        app.open_saved(ix, window, cx);
+                    }
+                }),
             }
             cx.new(|cx| Root::new(view, window, cx))
         },
     );
     match result {
-        Ok(handle) => cx.set_global(MainWindow(handle.into())),
+        // (What shows differently with several windows open.)
+        Ok(_) => cx.refresh_windows(),
         Err(e) => eprintln!("failed to open window: {e}"),
     }
 }

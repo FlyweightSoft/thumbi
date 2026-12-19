@@ -123,6 +123,14 @@ pub struct ClusterView {
 }
 
 impl ClusterView {
+    /// How many pod shells are open, and how many ports are forwarded.
+    pub fn open_work(&self) -> (usize, usize) {
+        let shells = (self.dock.tabs.iter())
+            .filter(|t| matches!(t, dock::DockTab::Shell { .. }))
+            .count();
+        (shells, self.dock.forwards.len())
+    }
+
     /// A manifest is open with changes not saved.
     pub fn unsaved(&self, cx: &App) -> bool {
         self.manifests

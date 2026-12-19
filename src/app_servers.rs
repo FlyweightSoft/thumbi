@@ -61,9 +61,32 @@ fn save_server_connection(server: &Server) -> Result<(), String> {
         .map_err(|e| format!("{e:#}"))
 }
 
+impl ServersState {
+    pub(super) fn list(&self) -> &[Server] {
+        &self.list
+    }
+
+    /// The list as another window has it now.
+    pub(super) fn set_list(&mut self, list: Vec<Server>) {
+        self.list = list;
+    }
+}
+
 impl ThumbiApp {
+    /// A server is being installed, started, stopped or removed.
+    pub(super) fn services_busy(&self) -> bool {
+        !self.servers.jobs.is_empty()
+    }
+
+    /// Another window is at work on this server.
+    fn busy_elsewhere(&self, id: &str, cx: &mut Context<Self>) -> bool {
+        windows::others(cx.entity_id(), cx)
+            .iter()
+            .any(|app| app.read(cx).servers.jobs.contains_key(id))
+    }
+
     pub(super) fn services_opened(&mut self, cx: &mut Context<Self>) {
-        self.regroup_local_connections();
+        self.regroup_local_connections(cx);
         self.servers.shown = true;
         self.servers.notice = None;
         self.watch_servers(cx);
@@ -82,7 +105,7 @@ impl ThumbiApp {
 
     /// The group for these connections had another name at first: move
     /// them (and it) to the present one.
-    pub(super) fn regroup_local_connections(&mut self) {
+    pub(super) fn regroup_local_connections(&mut self, cx: &mut Context<Self>) {
         let (old, new) = (servers::OLD_GROUP, servers::GROUP);
         let mut moved = false;
         for conn in self.form.saved.iter_mut() {
@@ -101,13 +124,18 @@ impl ThumbiApp {
                 self.groups[at] = new.to_string();
             }
             let _ = db::save_groups(&self.groups);
+            moved = true;
+        }
+        if moved {
+            self.share_lists(cx);
         }
     }
 
-    fn persist_servers(&mut self) {
+    fn persist_servers(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = servers::save(&self.servers.list) {
             self.servers.notice = Some(format!("Save failed: {e:#}"));
         }
+        self.share_lists(cx);
     }
 
     /// Look at the servers every second while the window is open or work is
@@ -157,7 +185,7 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) {
         let id = server.id();
-        if self.servers.jobs.contains_key(&id) {
+        if self.servers.jobs.contains_key(&id) || self.busy_elsewhere(&id, cx) {
             return;
         }
         let progress = Arc::new(Progress::default());
@@ -200,7 +228,7 @@ impl ThumbiApp {
             port: servers::free_port(kind, &self.servers.list, servers::port_taken),
         };
         self.servers.list.push(server.clone());
-        self.persist_servers();
+        self.persist_servers(cx);
         let (work_server, id) = (server.clone(), server.id());
         self.server_job(
             &server.clone(),
@@ -222,7 +250,7 @@ impl ThumbiApp {
                 Err(e) => {
                     // Nothing half-installed stays in the list.
                     this.servers.list.retain(|s| s.id() != id);
-                    this.persist_servers();
+                    this.persist_servers(cx);
                     let _ = run::remove(&server);
                     servers::tidy(&this.servers.list);
                     if e != install::CANCELLED {
@@ -252,36 +280,55 @@ impl ThumbiApp {
         );
     }
 
-    /// The main window has this server's connection open.
-    fn server_in_use(&self, server: &Server) -> bool {
-        !self.active_id.is_empty() && self.active_id == server.connection_id()
-    }
-
-    /// What stopping or deleting a server in use does to the main window.
-    fn in_use_detail(&self, cx: &App) -> String {
-        match self.lost_work(cx) {
-            Some(lost) => format!(
-                "It is open in the main window, which disconnects. {lost} will be discarded."
-            ),
-            None => "It is open in the main window, which disconnects.".to_string(),
-        }
-    }
-
-    /// Before its server goes: leave the connection to it.
-    fn leave_server(&mut self, server: &Server, cx: &mut Context<Self>) {
+    /// The main windows that have this server's connection open.
+    fn server_users(&self, server: &Server, cx: &mut Context<Self>) -> Vec<Entity<ThumbiApp>> {
         let id = server.connection_id();
-        tool_window::in_main(cx, false, move |this, window, cx| {
-            if this.active_id == id {
-                Self::run_disconnect(this, window, cx);
+        let mut users = windows::others(cx.entity_id(), cx);
+        users.retain(|app| app.read(cx).active_id == id);
+        if self.active_id == id {
+            users.push(cx.entity());
+        }
+        users
+    }
+
+    /// What stopping or deleting a server in use does to the windows it is
+    /// open in.
+    fn in_use_detail(&self, users: &[Entity<ThumbiApp>], cx: &mut Context<Self>) -> String {
+        let me = cx.entity();
+        let mut detail = match users.len() {
+            1 => "It is open in a window, which disconnects.".to_string(),
+            n => format!("It is open in {n} windows, which disconnect."),
+        };
+        for user in users {
+            let lost = match *user == me {
+                true => self.lost_work(cx),
+                false => user.read(cx).lost_work(cx),
+            };
+            if let Some(lost) = lost {
+                detail.push_str(&format!(" {lost} will be discarded."));
             }
-        });
+        }
+        detail
+    }
+
+    /// Before its server goes: leave the connection to it, in every window.
+    fn leave_server(&mut self, server: &Server, cx: &mut Context<Self>) {
+        for user in self.server_users(server, cx) {
+            let id = server.connection_id();
+            tool_window::in_main(user, cx, false, move |this, window, cx| {
+                if this.active_id == id {
+                    Self::run_disconnect(this, window, cx);
+                }
+            });
+        }
     }
 
     fn stop_server(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.server_by_id(id) else {
             return;
         };
-        if !self.server_in_use(&server) {
+        let users = self.server_users(&server, cx);
+        if users.is_empty() {
             self.stop_server_now(&server, cx);
             return;
         }
@@ -289,7 +336,7 @@ impl ThumbiApp {
             window,
             PromptLevel::Warning,
             &format!("Stop {}?", server.title()),
-            Some(&self.in_use_detail(cx)),
+            Some(&self.in_use_detail(&users, cx)),
             "Stop and Disconnect",
             cx,
         );
@@ -328,7 +375,7 @@ impl ThumbiApp {
             self.reload_saved_connections(cx);
         }
         let (id, web) = (server.id(), server.web_url());
-        if self.servers.jobs.contains_key(&id) {
+        if self.servers.jobs.contains_key(&id) || self.busy_elsewhere(&id, cx) {
             return;
         }
         let progress = Arc::new(Progress::default());
@@ -370,8 +417,9 @@ impl ThumbiApp {
         let mut detail = "The server is stopped and removed with all the data in it. \
                           This can't be undone."
             .to_string();
-        if self.server_in_use(&server) {
-            detail = format!("{} {detail}", self.in_use_detail(cx));
+        let users = self.server_users(&server, cx);
+        if !users.is_empty() {
+            detail = format!("{} {detail}", self.in_use_detail(&users, cx));
         }
         let answer = crate::dialog_keys::confirm(
             window,
@@ -395,7 +443,7 @@ impl ThumbiApp {
                     move |this, done, cx| match done {
                         Ok(()) => {
                             this.servers.list.retain(|s| s.id() != id);
-                            this.persist_servers();
+                            this.persist_servers(cx);
                             servers::tidy(&this.servers.list);
                             // Its saved connection goes with it.
                             let conn_id = server.connection_id();
@@ -414,6 +462,7 @@ impl ThumbiApp {
                                 this.groups.remove(at);
                                 let _ = db::save_groups(&this.groups);
                             }
+                            this.share_lists(cx);
                         }
                         Err(e) => this.servers.notice = Some(e),
                     },
@@ -487,7 +536,7 @@ impl ThumbiApp {
             return;
         }
         self.servers.list[at].port = port;
-        self.persist_servers();
+        self.persist_servers(cx);
         // The saved connection follows.
         let conn_id = old.connection_id();
         if let Some(conn) = self.form.saved.iter_mut().find(|c| c.id == conn_id) {
@@ -497,6 +546,7 @@ impl ThumbiApp {
             }
             let _ = db::save_connections(&self.form.saved);
         }
+        self.share_lists(cx);
         self.servers.notice = None;
     }
 
@@ -524,9 +574,10 @@ impl ThumbiApp {
                     }
                 };
                 menu = menu.item(PopupMenuItem::new(label).checked(have).on_click(
-                    move |_, _, cx| {
-                        let view = cx.global::<ThumbiHandle>().0.clone();
-                        view.update(cx, |this, cx| this.add_server(kind, version, cx));
+                    move |_, window, cx| {
+                        with_app(app_of(window, cx), cx, |this, cx| {
+                            this.add_server(kind, version, cx)
+                        });
                     },
                 ));
             }
@@ -535,7 +586,6 @@ impl ThumbiApp {
     }
 
     fn server_menu(id: String, up: bool, menu: PopupMenu) -> PopupMenu {
-        let app = |cx: &mut App| cx.global::<ThumbiHandle>().0.clone();
         let Some(server) = servers::load().into_iter().find(|s| s.id() == id) else {
             return menu;
         };
@@ -568,7 +618,7 @@ impl ThumbiApp {
                 "Change Port…"
             })
             .on_click(move |_, window, cx| {
-                app(cx).update(cx, |this, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     this.edit_server_port(port_id.clone(), window, cx)
                 });
             }),
@@ -577,7 +627,7 @@ impl ThumbiApp {
         .item(crate::theme::danger_item(
             "Delete…",
             move |_, window, cx| {
-                app(cx).update(cx, |this, cx| {
+                with_app(app_of(window, cx), cx, |this, cx| {
                     this.delete_server(delete_id.clone(), window, cx)
                 });
             },

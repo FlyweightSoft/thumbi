@@ -792,7 +792,13 @@ impl Store {
         };
         let total: u64 = items.iter().map(|(_, _, s)| s).sum();
         progress.total.fetch_add(total, Ordering::Relaxed);
-        let scratch = std::env::temp_dir().join(format!("thumbi-s3-copy-{}", std::process::id()));
+        // (One of its own: copies run side by side, in one window or two.)
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "thumbi-s3-copy-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
         for (from_key, to_key, size) in &items {
             progress.check()?;
             if from_key.ends_with('/') {

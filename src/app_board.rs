@@ -1432,10 +1432,9 @@ impl ThumbiApp {
                     menu = menu.item(
                         PopupMenuItem::new(by.label())
                             .checked(*by == current)
-                            .on_click(move |_, _, cx| {
-                                let app = cx.global::<ThumbiHandle>().0.clone();
+                            .on_click(move |_, window, cx| {
                                 let key = key.clone();
-                                app.update(cx, |this, cx| {
+                                with_app(app_of(window, cx), cx, |this, cx| {
                                     this.set_board(
                                         |b| match table {
                                             true => b.groups = key,

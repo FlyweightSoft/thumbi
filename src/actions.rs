@@ -96,6 +96,7 @@ gpui_kit::actions!(
         ShowAllApps,
         CloseWindow,
         ShowMainWindow,
+        NewWindow,
         HideApp,
         Disconnect,
         ShowTablesPanel,
@@ -146,6 +147,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-k", OpenDatabase, Some("ThumbiApp")),
         KeyBinding::new("secondary-shift-k", OpenConnection, Some("ThumbiApp")),
         KeyBinding::new("secondary-n", NewConnection, Some("ThumbiApp")),
+        // (From any window.)
+        KeyBinding::new("secondary-shift-n", NewWindow, None),
         KeyBinding::new("secondary-o", OpenSqlFile, Some("ThumbiApp")),
         KeyBinding::new("secondary-shift-s", SaveQueryAs, Some("ThumbiApp")),
         KeyBinding::new("secondary-shift-o", OpenConnections, Some("ThumbiApp")),
