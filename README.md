@@ -199,7 +199,9 @@ Amazon S3 and compatible stores such as MinIO: buckets, folders, upload, downloa
 
 A workspace is a project: the connections that belong to it, its code folders (opened in VSCodium or Visual Studio Code), and its environments. One connection can be in several workspaces, and workspaces can be grouped by client.
 
-**Profiles** (dev, staging, prod…) keep a project's variables in the keychain and give each ticked CLI (`aws`, `gcloud`, `kubectl`, `helm`, `docker`, `firebase`…) its own private config folder, so a login in one project is never seen by another. **Open Terminal** starts your shell in the project with all of it set, and `WORKSPACE_NAME` / `WORKSPACE_ENV` are there for your prompt.
+**Profiles** (dev, staging, prod…) are this Mac's setup with changes for one project. A profile's page lists the CLIs you have with their version and who each is signed in as. They start as you are on this Mac; **Separate** gives one (`aws`, `gcloud`, `az`, `kubectl`, `helm`, `oci`, `docker`, `firebase`, `stripe`, `gh`, `npm`, `claude`, `codex`) a config folder of the profile's own, and **Sign In** runs its login there.
+
+Secrets work the same way. **This Mac's Secrets** go to every profile, and a profile adds its own or overrides one. A shared secret that would sign in a separate CLI (`GH_TOKEN` when `gh` is separate) is held back. A variable your shell's startup files set beats both, and the page says so. Values are in the keychain. **Open Terminal** starts your shell in the project with all of it set, and `WORKSPACE_NAME` / `WORKSPACE_ENV` are there for your prompt. Profiles apply in Thumbi's terminals and scripts, not in other terminal apps.
 
 **Scripts** come from a `workspace.scripts.json` file at the root of a linked code folder:
 

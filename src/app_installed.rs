@@ -228,7 +228,22 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    fn rescan_installed(&mut self, cx: &mut Context<Self>) {
+    /// The copy of a command the terminal runs, as the last look found it:
+    /// where it came from and its version. `None` until there was a look.
+    pub(super) fn installed_at(
+        &self,
+        name: &str,
+    ) -> Option<Option<(&'static str, Option<String>)>> {
+        let scan = self.installed.scan.as_ref()?;
+        Some(
+            scan.commands
+                .iter()
+                .find(|c| c.name == name && c.found())
+                .map(|c| (c.source, c.version.clone())),
+        )
+    }
+
+    pub(super) fn rescan_installed(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.installed.scanning, true) {
             return;
         }

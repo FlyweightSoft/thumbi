@@ -309,6 +309,10 @@ fn path() -> PathBuf {
     crate::db::connections_path().with_file_name("workspaces.json")
 }
 
+fn newer_path() -> PathBuf {
+    path().with_file_name("separate-clis.json")
+}
+
 fn groups_path() -> PathBuf {
     path().with_file_name("workspace_groups.json")
 }
@@ -329,6 +333,11 @@ pub fn load() -> Vec<Workspace> {
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
+    std::fs::read_to_string(newer_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<env::Newer>(&text).ok())
+        .unwrap_or_default()
+        .put_back(&mut all);
     // Workspaces from before they had ids get one now.
     let mut added = false;
     for workspace in all.iter_mut().filter(|w| w.id.is_empty()) {
@@ -408,6 +417,10 @@ pub fn qualified_name(all: &[Workspace], conn: &crate::db::SavedConnection) -> S
 }
 
 pub fn save(all: &[Workspace]) -> anyhow::Result<()> {
+    let newer = env::Newer::of(all);
+    if newer != env::Newer::default() || newer_path().exists() {
+        crate::db::write_atomic(&newer_path(), &serde_json::to_string_pretty(&newer)?)?;
+    }
     crate::db::write_atomic(&path(), &serde_json::to_string_pretty(all)?)
 }
 

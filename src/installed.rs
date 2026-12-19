@@ -195,7 +195,7 @@ impl Command {
 
     /// The shell would pick this file (it is there and marked as a
     /// program), whether or not it then works.
-    fn found(&self) -> bool {
+    pub fn found(&self) -> bool {
         !matches!(
             self.problem,
             Some(Problem::Dangling(_) | Problem::NotExecutable)
@@ -611,8 +611,12 @@ fn terminal_path() -> (OsString, PathFrom) {
     // or .bashrc. Without -i if that hangs or fails.
     let mut why = String::new();
     for flags in [&["-l", "-i", "-c"][..], &["-l", "-c"][..]] {
-        match ask_shell(&shell, flags, Duration::from_secs(6)) {
-            Ok(path) => return (path, PathFrom::Shell(name)),
+        match ask_shell(&shell, flags, "printenv PATH", &[], Duration::from_secs(6)) {
+            Ok(path) => {
+                let path = path.to_string_lossy();
+                let path = path.lines().next().unwrap_or_default().trim_end();
+                return (path.into(), PathFrom::Shell(name));
+            }
             Err(e) => why = e,
         }
     }
@@ -629,6 +633,37 @@ fn terminal_path() -> (OsString, PathFrom) {
 #[cfg(not(unix))]
 fn terminal_path() -> (OsString, PathFrom) {
     (std::env::var_os("PATH").unwrap_or_default(), PathFrom::App)
+}
+
+/// Which of these variables the shell's own startup files set, over what
+/// a terminal is started with. Only the names are kept.
+#[cfg(unix)]
+pub fn shell_sets(names: &[&'static str]) -> Vec<String> {
+    // Each starts as a mark; whichever comes out different was set. (A
+    // place nothing can be made in, as some of them name a folder.)
+    const MARK: &str = "/var/empty/thumbi";
+    let set: Vec<(&str, &str)> = names.iter().map(|n| (*n, MARK)).collect();
+    let flags = ["-l", "-i", "-c"];
+    let wait = Duration::from_secs(6);
+    let Ok(text) = ask_shell(&login_shell(), &flags, "printenv", &set, wait) else {
+        return Vec::new();
+    };
+    let text = text.to_string_lossy();
+    changed(&text, names, MARK)
+}
+
+#[cfg(not(unix))]
+pub fn shell_sets(_: &[&'static str]) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn changed(text: &str, names: &[&'static str], mark: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, value)| names.contains(name) && *value != mark)
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 /// The user's login shell: `$SHELL`, else the account's.
@@ -657,14 +692,20 @@ pub(crate) fn login_shell() -> PathBuf {
 /// shell and anything it started are stopped once the PATH is in, or
 /// after `wait`.
 #[cfg(unix)]
-fn ask_shell(shell: &Path, flags: &[&str], wait: Duration) -> Result<OsString, String> {
+fn ask_shell(
+    shell: &Path,
+    flags: &[&str],
+    ask: &str,
+    set: &[(&str, &str)],
+    wait: Duration,
+) -> Result<OsString, String> {
     use std::io::Read as _;
     use std::os::unix::process::CommandExt as _;
     use std::process::Stdio;
 
     // (`printenv` is a program, so this reads the same in sh, zsh, bash,
     // fish and nu.)
-    let line = format!("echo {START}; printenv PATH; echo {END}");
+    let line = format!("echo {START}; {ask}; echo {END}");
     let mut command = std::process::Command::new(shell);
     // A new terminal window on a Mac starts from this, not from the PATH
     // of whatever started the app (a terminal's own additions would show
@@ -673,6 +714,7 @@ fn ask_shell(shell: &Path, flags: &[&str], wait: Duration) -> Result<OsString, S
         command.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     }
     let mut child = command
+        .envs(set.iter().copied())
         .args(flags)
         .arg(line)
         .stdin(Stdio::null())
@@ -723,10 +765,8 @@ fn ask_shell(shell: &Path, flags: &[&str], wait: Duration) -> Result<OsString, S
 fn between_markers(out: &str) -> Option<String> {
     let after = out.split_once(START)?.1;
     let body = after.split_once(END)?.0;
-    body.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(str::to_string)
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_string())
 }
 
 /// What identifies a file whatever path reaches it.
@@ -2119,14 +2159,37 @@ mod tests {
 
     #[test]
     fn asks_a_real_shell_for_its_path() {
-        let path = ask_shell(Path::new("/bin/sh"), &["-c"], Duration::from_secs(10)).unwrap();
+        let path = ask_shell(
+            Path::new("/bin/sh"),
+            &["-c"],
+            "printenv PATH",
+            &[],
+            Duration::from_secs(10),
+        )
+        .unwrap();
         assert!(!path.is_empty());
+        // What the startup files change is told from what they leave.
+        let all = ask_shell(
+            Path::new("/bin/sh"),
+            &["-c"],
+            "GH_TOKEN=mine; printenv",
+            &[("GH_TOKEN", "mark"), ("KUBECONFIG", "mark")],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let names = ["GH_TOKEN", "KUBECONFIG"];
+        assert_eq!(
+            changed(&all.to_string_lossy(), &names, "mark"),
+            ["GH_TOKEN"]
+        );
         // A shell that never answers is given up on (the PATH line is
         // only its `$0` here).
         let started = Instant::now();
         let err = ask_shell(
             Path::new("/bin/sh"),
             &["-c", "sleep 30;"],
+            "printenv PATH",
+            &[],
             Duration::from_millis(300),
         );
         assert!(err.is_err());
