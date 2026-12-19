@@ -1,7 +1,7 @@
 //! GitHub Projects, read through the GitHub CLI (`gh`) with the login of
 //! a workspace's profile or of this computer: which projects there are, a
 //! project's cards, and what a card's details show. Nothing here changes
-//! anything on GitHub: every call is a GraphQL query.
+//! anything on GitHub: every call is a GraphQL query, or a GET.
 
 use std::collections::HashSet;
 use std::io::Write as _;
@@ -14,11 +14,16 @@ use serde_json::Value;
 
 use crate::workspaces::Workspace;
 
+pub mod patch;
+pub mod pull;
+
 /// GitHub hands out cards a hundred at a time; a project with more than
 /// this many pages is shown in part, and the board says so.
 const PAGES: usize = 20;
 /// The one GitHub that boards are read from.
 pub const HOST: &str = "github.com";
+/// The most that is taken of one answer.
+const MOST: u64 = 64 * 1024 * 1024;
 /// A `gh` that hasn't answered by then is stopped.
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -42,6 +47,25 @@ pub struct Board {
     pub groups: String,
 }
 
+/// Whose logins a workspace reads pull requests with (kept in
+/// `workspaces.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Logins {
+    /// The profile (by id; empty: this computer's own login) chosen for
+    /// pull requests opened by their link.
+    pub profile: Option<String>,
+    /// The account that each profile's login was. Another one is never
+    /// shown unasked.
+    pub accounts: std::collections::BTreeMap<String, String>,
+}
+
+impl Logins {
+    pub fn is_empty(&self) -> bool {
+        *self == Logins::default()
+    }
+}
+
 /// Why GitHub couldn't be read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
@@ -62,16 +86,16 @@ pub enum Problem {
 impl Problem {
     pub fn explain(&self) -> String {
         match self {
-            Problem::NoGh => "Boards are read with the GitHub CLI (gh), which isn't installed.",
+            Problem::NoGh => "GitHub is read with the GitHub CLI (gh), which isn't installed.",
             Problem::SignedOut => "The GitHub CLI (gh) isn't signed in here.",
             Problem::NoLogin => {
-                "This profile's GitHub CLI (gh) has no login of its own. Sign in, so that the \
-                 board is never read with another account of this computer."
+                "This profile's GitHub CLI (gh) has no login of its own. Sign in, so that \
+                 GitHub is never read with another account of this computer."
             }
             Problem::BadToken(name) => {
                 return format!(
-                    "GitHub no longer accepts the token in {name}. Replace it with a new one that \
-                     has the read:project scope."
+                    "GitHub no longer accepts the token in {name}. Replace it with a new one \
+                     (boards need the read:project scope)."
                 );
             }
             Problem::NoPermission(None) => {
@@ -140,9 +164,7 @@ impl Source {
             .find(|e| e.id == self.profile)
         else {
             return Err(Problem::Other(
-                "The profile this board used was deleted. Choose the project again, with the \
-                 login to read it with."
-                    .to_string(),
+                "The profile whose login this used was deleted. Choose another login.".to_string(),
             ));
         };
         match profile.gh(&self.workspace) {
@@ -708,7 +730,14 @@ pub fn details(source: &Source, content: &str) -> Result<Details, Problem> {
 // ---- reading the answers ----
 
 fn text(v: &Value) -> String {
-    v.as_str().unwrap_or_default().to_string()
+    printable(v.as_str().unwrap_or_default())
+}
+
+/// Without control characters.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
 }
 
 /// An address to open: only ever a web one.
@@ -878,20 +907,158 @@ fn pull_state(v: &Value) -> State {
     }
 }
 
-/// Markdown without its `<!-- … -->`: templates are full of notes to
-/// whoever fills them in.
+/// A text as it is shown: without its HTML comments, and with its
+/// pictures as links, since nothing is fetched from where a stranger's
+/// text says. Code keeps all it has.
 fn without_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some((before, after)) = rest.split_once("<!--") {
-        let Some((_, after)) = after.split_once("-->") else {
-            break;
+    while let Some(at) = rest.find(['`', '~', '<', '!']) {
+        let starts_line = {
+            let before = rest[..at].trim_end_matches(' ');
+            match before.is_empty() {
+                true => {
+                    out.trim_end_matches(' ').is_empty()
+                        || out.trim_end_matches(' ').ends_with('\n')
+                }
+                false => before.ends_with('\n'),
+            }
         };
-        out.push_str(before);
-        rest = after;
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let taken = match rest.as_bytes()[0] {
+            // (One with a backslash before it is only a mark.)
+            b'`' if out.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1 => {
+                out.push('`');
+                1
+            }
+            b'`' | b'~' => {
+                let n = code_end(rest, starts_line);
+                out.push_str(&rest[..n]);
+                n
+            }
+            b'!' => match rest.strip_prefix("![") {
+                // "![words](address)" is a link but for the mark.
+                Some(words) if is_picture(words) => {
+                    out.push_str(match words.starts_with(']') {
+                        true => "[Image: open in the browser",
+                        false => "[Image: ",
+                    });
+                    2
+                }
+                // "vec![]": so that it reads as that, and never as a picture.
+                Some(_) => {
+                    out.push_str("!\\[");
+                    2
+                }
+                // (Before a link that is made here it would make a picture.)
+                None => {
+                    let next = rest.trim_start_matches('!');
+                    out.push_str(match next.starts_with(['[', '<']) {
+                        true => "&#33;",
+                        false => "!",
+                    });
+                    1
+                }
+            },
+            _ => match (rest.strip_prefix("<!--"), rest.get(..4)) {
+                (Some(comment), _) if comment.contains("-->") => {
+                    4 + comment.find("-->").unwrap_or(0) + 3
+                }
+                (None, Some(tag)) if tag.eq_ignore_ascii_case("<img") && rest.contains('>') => {
+                    let end = rest.find('>').unwrap_or(0);
+                    let address = ["src=\"", "src='"].iter().find_map(|mark| {
+                        let from = rest[..end].to_ascii_lowercase().find(mark)? + mark.len();
+                        rest[from..end].split(['"', '\'']).next()
+                    });
+                    out.push_str(&match address.filter(|a| a.starts_with("http")) {
+                        Some(address) => {
+                            format!("[Image: open in the browser]({})", encoded(address))
+                        }
+                        None => "Image".to_string(),
+                    });
+                    end + 1
+                }
+                _ => {
+                    out.push('<');
+                    1
+                }
+            },
+        };
+        rest = &rest[taken..];
     }
     out.push_str(rest);
-    out.trim().to_string()
+    printable(out.trim())
+}
+
+/// An address that can't end the link it is put in.
+fn encoded(address: &str) -> String {
+    let mut out = String::with_capacity(address.len());
+    for c in address.chars() {
+        match c {
+            '(' | ')' | '<' | '>' | '[' | ']' | '!' | '\\' | '\0'..=' ' => {
+                out.push_str(&format!("%{:02X}", c as u32))
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// After "![": its words end, and an address or a name of one follows.
+fn is_picture(words: &str) -> bool {
+    let mut depth = 1;
+    // (Nobody's words for a picture are longer.)
+    for (at, c) in words.char_indices().take(1000) {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return words[at + 1..].starts_with(['(', '[']);
+        }
+    }
+    false
+}
+
+/// How far the code goes that starts here: a block between fences, or
+/// words between backticks. Only the marks, when nothing ends it.
+fn code_end(text: &str, starts_line: bool) -> usize {
+    let mark = text.as_bytes()[0];
+    let run = |s: &str| s.bytes().take_while(|b| *b == mark).count();
+    let n = run(text);
+    let first = text.lines().next().unwrap_or_default();
+    if n >= 3 && starts_line && !(mark == b'`' && first[n..].contains('`')) {
+        let mut at = 0;
+        for (ix, line) in text.split_inclusive('\n').enumerate() {
+            at += line.len();
+            let line = line.trim();
+            if ix > 0 && run(line) >= n && run(line) == line.len() {
+                break;
+            }
+        }
+        return at;
+    }
+    if mark == b'~' {
+        return n;
+    }
+    let mut at = n;
+    while let Some(next) = text[at..].find('`') {
+        // (An empty line ends the paragraph, and what was open in it.)
+        let between = text[at..at + next].split_once('\n');
+        let mut lines = between.map_or("", |(_, rest)| rest).split_inclusive('\n');
+        if lines.any(|l| l.ends_with('\n') && l.trim().is_empty()) {
+            return n;
+        }
+        at += next;
+        let found = run(&text[at..]);
+        at += found;
+        if found == n {
+            return at;
+        }
+    }
+    n
 }
 
 /// `refused` is why GitHub kept a part of it back, when it did.
@@ -1026,6 +1193,12 @@ impl Gh {
         read_answer(ok, &out, &err, self.access.token.as_deref())
     }
 
+    /// Read one of GitHub's addresses (`repos/…`).
+    fn get(&self, path: &str) -> Result<Value, Problem> {
+        let (ok, out, err) = self.run(&["api", "--method", "GET", "--hostname", HOST, path], "")?;
+        read_page(ok, &out, &err, self.access.token.as_deref())
+    }
+
     fn run(&self, args: &[&str], input: &str) -> Result<(bool, String, String), Problem> {
         let failed = |e: std::io::Error| Problem::Other(format!("gh didn't start: {e}"));
         let mut command = std::process::Command::new(&self.program);
@@ -1082,16 +1255,22 @@ impl Gh {
         let all = |pipe: Option<std::thread::JoinHandle<String>>| {
             pipe.and_then(|p| p.join().ok()).unwrap_or_default()
         };
-        Ok((status.success(), all(out), all(err)))
+        let out = all(out);
+        if out.len() as u64 >= MOST {
+            return Err(Problem::Other(
+                "It is too much to show here. Open it on GitHub instead.".to_string(),
+            ));
+        }
+        Ok((status.success(), out, all(err)))
     }
 }
 
 /// Read a pipe to its end on a thread of its own, so `gh` never waits for
 /// room in it.
-fn collect(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+fn collect(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
+        let _ = std::io::Read::read_to_end(&mut pipe.take(MOST), &mut bytes);
         String::from_utf8_lossy(&bytes).into_owned()
     })
 }
@@ -1139,7 +1318,25 @@ fn read_answer(
             .find_map(|e| e["message"].as_str());
         return Ok((answer["data"].clone(), refused.map(String::from)));
     }
-    let said = err.trim();
+    Err(match message {
+        Some(message) => Problem::Other(format!("GitHub says: {message}")),
+        None => failure(ok, out, err, token),
+    })
+}
+
+/// The same for an address that was read: what is there, or the problem.
+fn read_page(ok: bool, out: &str, err: &str, token: Option<&str>) -> Result<Value, Problem> {
+    match serde_json::from_str::<Value>(out) {
+        Ok(page) if ok => Ok(page),
+        Ok(page) if page["status"] != "401" && page["message"].is_string() => Err(Problem::Other(
+            format!("GitHub says: {}", text(&page["message"])),
+        )),
+        _ => Err(failure(ok, out, err, token)),
+    }
+}
+
+/// Why `gh` has no answer, from what it printed.
+fn failure(ok: bool, out: &str, err: &str, token: Option<&str>) -> Problem {
     let signed_out = [
         "gh auth login",
         "Bad credentials",
@@ -1147,21 +1344,27 @@ fn read_answer(
         "authentication token",
     ];
     if !ok
-        && message.is_none()
         && signed_out
             .iter()
-            .any(|s| said.contains(s) || out.contains(s))
+            .any(|s| err.contains(s) || out.contains(s))
     {
-        return Err(match token {
+        return match token {
             Some(name) => Problem::BadToken(name.to_string()),
             None => Problem::SignedOut,
-        });
+        };
     }
-    Err(Problem::Other(match message {
-        Some(message) => format!("GitHub says: {message}"),
-        None if !said.is_empty() => said.lines().take(3).collect::<Vec<_>>().join(" "),
-        None => "GitHub's answer couldn't be read.".to_string(),
-    }))
+    // (After the error come its hints on using gh, for scripts.)
+    let said: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .take_while(|l| !l.starts_with("hint:"))
+        .filter(|l| !l.is_empty())
+        .take(3)
+        .collect();
+    Problem::Other(match said.is_empty() {
+        true => "GitHub's answer couldn't be read.".to_string(),
+        false => said.join(" "),
+    })
 }
 
 #[cfg(test)]
@@ -1371,6 +1574,83 @@ mod tests {
         assert_eq!(
             read("", "error connecting to api.github.com", None),
             Problem::Other("error connecting to api.github.com".into())
+        );
+    }
+
+    #[test]
+    fn pictures_become_links_and_comments_go() {
+        let shown = |text: &str, as_: &str| assert_eq!(without_comments(text), as_);
+        shown(
+            "a ![my shot](https://x.y/a.png) b ![](https://x.y/b.png)\n",
+            "a [Image: my shot](https://x.y/a.png) b \
+             [Image: open in the browser](https://x.y/b.png)",
+        );
+        shown(
+            "<IMG width=\"9\"\n SRC=\"https://x.y/a.png\"/> é! <img broken",
+            "[Image: open in the browser](https://x.y/a.png) é! <img broken",
+        );
+        shown("a <!-- x\n```\n--> b <b> <!-- open", "a  b <b> <!-- open");
+        shown(
+            "use vec![] and #![allow(x)], ![a [b]][c]",
+            "use vec!\\[] and #!\\[allow(x)], [Image: a [b]][c]",
+        );
+        // Nothing around them makes a picture again.
+        shown(
+            "a!<img src='https://x.y'> b!![c](d) !<!-- -->[e](f) g!!",
+            "a&#33;[Image: open in the browser](https://x.y) b&#33;[Image: c](d) \
+             &#33;[e](f) g!!",
+        );
+        shown(
+            "<img src='https://x)![p](https://y'> <img src='data:x'>",
+            "[Image: open in the browser](https://x%29%21%5Bp%5D%28https://y) Image",
+        );
+        shown(
+            "it`s\n \n![a](b)\n\ndon`t",
+            "it`s\n \n[Image: a](b)\n\ndon`t",
+        );
+        shown("\\`![a](b)\\`", "\\`[Image: a](b)\\`");
+        let long = "![".repeat(50_000);
+        assert_eq!(without_comments(&long).len(), 150_000);
+        // In code they are what is talked about.
+        for code in [
+            "```html\n![a](b) <!-- c -->\n```\nd",
+            "use `<!-- prettier-ignore -->` and ``a ` <img>`` here",
+            "~~~\n<!-- c -->",
+        ] {
+            shown(code, code);
+        }
+        shown(
+            "```npm test``` fails\n![a](b)\n~~old~~ ` <!-- c -->!",
+            "```npm test``` fails\n[Image: a](b)\n~~old~~ ` !",
+        );
+    }
+
+    #[test]
+    fn reads_an_address_or_says_why_not() {
+        assert_eq!(read_page(true, "[1]", "", None), Ok(json!([1])));
+        let gone = r#"{"message":"Not Found","status":"404"}"#;
+        assert_eq!(
+            read_page(false, gone, "gh: Not Found (HTTP 404)", None),
+            Err(Problem::Other("GitHub says: Not Found".into()))
+        );
+        let bad = r#"{"message":"Bad credentials","status":"401"}"#;
+        assert_eq!(
+            read_page(
+                false,
+                bad,
+                "gh: Bad credentials (HTTP 401)",
+                Some("GH_TOKEN")
+            ),
+            Err(Problem::BadToken("GH_TOKEN".into()))
+        );
+        // The hints gh prints for scripts aren't the reason.
+        assert_eq!(
+            read_page(false, "", "error connecting\nhint: do this", None),
+            Err(Problem::Other("error connecting".into()))
+        );
+        assert_eq!(
+            read_page(true, "", "hint: do this", None),
+            Err(Problem::Other("GitHub's answer couldn't be read.".into()))
         );
     }
 

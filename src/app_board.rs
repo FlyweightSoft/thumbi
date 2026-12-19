@@ -221,7 +221,7 @@ impl BoardPage {
     }
 }
 
-fn state_look(
+pub(super) fn state_look(
     card_kind: Kind,
     state: State,
     t: &gpui_kit::component::theme::Theme,
@@ -241,7 +241,7 @@ fn state_look(
 }
 
 /// A person, as two letters on a colour of their own.
-fn face(login: &str) -> Div {
+pub(super) fn face(login: &str) -> Div {
     let hue = login
         .bytes()
         .fold(0u32, |h, b| (h.wrapping_mul(31) + b as u32) % 360);
@@ -260,7 +260,7 @@ fn face(login: &str) -> Div {
         .child(letters)
 }
 
-fn pill(text: impl Into<SharedString>, color: Hsla, fg: Hsla) -> Div {
+pub(super) fn pill(text: impl Into<SharedString>, color: Hsla, fg: Hsla) -> Div {
     div()
         .flex_none()
         .max_w(zrem(180.))
@@ -294,7 +294,7 @@ fn card_place(card: &Card) -> String {
 }
 
 /// This profile's `gh` keeps a login of its own.
-fn own_gh(w: &Workspace, profile: &str) -> bool {
+pub(super) fn own_gh(w: &Workspace, profile: &str) -> bool {
     w.environments
         .iter()
         .any(|e| e.id == profile && is_separate(&e.private, Cli::Gh))
@@ -311,16 +311,21 @@ fn search_words(typed: &str, looked_up: Option<&str>) -> String {
 
 /// The command that puts a missing login right. A profile's own `gh`
 /// keeps its login in the profile's folder, not in this Mac's keychain.
-fn cure(problem: &Problem, separate: bool) -> Option<(&'static str, String)> {
+/// `scope`: the permission to ask for too.
+pub(super) fn cure(
+    problem: &Problem,
+    separate: bool,
+    scope: Option<&str>,
+) -> Option<(&'static str, String)> {
     let (label, command) = match problem {
         Problem::SignedOut | Problem::NoLogin => ("Sign In", "login"),
         Problem::NoPermission(None) => ("Give Permission", "refresh"),
         _ => return None,
     };
-    let command = format!(
-        "gh auth {command} --hostname {} -s read:project",
-        github::HOST
-    );
+    let mut command = format!("gh auth {command} --hostname {}", github::HOST);
+    if let Some(scope) = scope {
+        command.push_str(&format!(" -s {scope}"));
+    }
     Some((
         label,
         // (A profile sent to a folder by a secret has its own login too.)
@@ -430,6 +435,7 @@ impl ThumbiApp {
 
     fn refresh_board(&mut self, cx: &mut Context<Self>) {
         let in_front = self.screen == AppScreen::Connection
+            && self.review.is_none()
             && self.board_workspace().map(|w| &w.name) == self.collection.as_ref()
             && cx.active_window().is_some();
         let Some(page) = self.board.as_ref().filter(|_| in_front) else {
@@ -696,13 +702,23 @@ impl ThumbiApp {
             None => w.board.clone().unwrap_or_default().profile,
         };
         let name = w.name.clone();
+        self.sign_in_to_github(&name, &profile, command, cx);
+    }
+
+    pub(super) fn sign_in_to_github(
+        &mut self,
+        name: &str,
+        profile: &str,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
         let title = "gh sign-in".to_string();
         // (An older notice isn't about this.)
         self.collection_notice = None;
         if profile.is_empty() {
-            self.run_on_this_mac(&name, title, command, cx);
+            self.run_on_this_mac(name, title, command, cx);
         } else {
-            self.run_in_env(&name, &profile, None, Some((title, command)), cx);
+            self.run_in_env(name, profile, None, Some((title, command)), cx);
             // (A profile that can't start its terminal says why there.)
             if let Some(notice) = self.collection_notice.take() {
                 self.toast(false, notice);
@@ -803,10 +819,26 @@ impl ThumbiApp {
             "GitHub Board",
             w.board.iter().count().to_string(),
             Some(
-                Button::new("ws-board-open")
-                    .toolbar_icon(icon)
-                    .label(label)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx)))
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("ws-pull-open")
+                            .toolbar_icon(IconName::GitPullRequest)
+                            .label("Open Pull Request")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.ask_for_pull(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("ws-board-open")
+                            .toolbar_icon(icon)
+                            .label(label)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_board(window, cx)),
+                            ),
+                    )
                     .into_any_element(),
             ),
             cx,
@@ -985,7 +1017,6 @@ impl ThumbiApp {
         )
     }
 
-    /// What went wrong, and the way to put it right.
     fn board_problem(
         &self,
         w: &Workspace,
@@ -993,8 +1024,37 @@ impl ThumbiApp {
         problem: &Problem,
         cx: &mut Context<Self>,
     ) -> Div {
+        let cure = cure(problem, own_gh(w, profile), Some("read:project"));
+        self.github_problem(
+            problem,
+            cure,
+            |this, cx| match this.board.as_ref().is_some_and(|p| p.choosing.is_some()) {
+                true => {
+                    let owner = this
+                        .board
+                        .as_ref()
+                        .and_then(|p| p.choosing.as_ref())
+                        .and_then(|c| c.owner.clone());
+                    this.list_projects(owner, cx)
+                }
+                false => this.load_board(cx),
+            },
+            |this, command, cx| this.cure_board(command, cx),
+            cx,
+        )
+    }
+
+    /// What went wrong, and the ways to put it right: the command for it,
+    /// with its button's label.
+    pub(super) fn github_problem(
+        &self,
+        problem: &Problem,
+        cure: Option<(&'static str, String)>,
+        retry: fn(&mut Self, &mut Context<Self>),
+        run: fn(&mut Self, String, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
         let muted = cx.theme().muted_foreground;
-        let cure = cure(problem, own_gh(w, profile));
         div()
             .flex()
             .flex_col()
@@ -1040,19 +1100,7 @@ impl ThumbiApp {
                             .small()
                             .outline()
                             .label("Try Again")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match this.board.as_ref().is_some_and(|p| p.choosing.is_some()) {
-                                    true => {
-                                        let owner = this
-                                            .board
-                                            .as_ref()
-                                            .and_then(|p| p.choosing.as_ref())
-                                            .and_then(|c| c.owner.clone());
-                                        this.list_projects(owner, cx)
-                                    }
-                                    false => this.load_board(cx),
-                                }
-                            })),
+                            .on_click(cx.listener(move |this, _, _, cx| retry(this, cx))),
                     )
                     .children(cure.map(|(label, command)| {
                         Button::new("board-cure")
@@ -1060,9 +1108,9 @@ impl ThumbiApp {
                             .primary()
                             .label(label)
                             .tooltip("Runs the command above in a terminal here")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.cure_board(command.clone(), cx)
-                            }))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| run(this, command.clone(), cx)),
+                            )
                     })),
             )
     }
@@ -1313,16 +1361,18 @@ impl ThumbiApp {
                         problem.explain()
                     )))
                     .children(
-                        cure(problem, own_gh(w, &board.profile)).map(|(label, command)| {
-                            Button::new("board-old-cure")
-                                .small()
-                                .primary()
-                                .label(label)
-                                .tooltip(format!("Runs {command} in a terminal here"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.cure_board(command.clone(), cx)
-                                }))
-                        }),
+                        cure(problem, own_gh(w, &board.profile), Some("read:project")).map(
+                            |(label, command)| {
+                                Button::new("board-old-cure")
+                                    .small()
+                                    .primary()
+                                    .label(label)
+                                    .tooltip(format!("Runs {command} in a terminal here"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.cure_board(command.clone(), cx)
+                                    }))
+                            },
+                        ),
                     )
             }))
             .child(
@@ -1836,9 +1886,16 @@ impl ThumbiApp {
                                         .child(format!("#{} {}", link.number, link.title)),
                                 )
                                 .when_some(link.url.clone(), |d, url| {
-                                    d.cursor_pointer()
-                                        .hover(|d| d.underline())
-                                        .on_click(move |_, _, cx| cx.open_url(&url))
+                                    // A pull request opens here.
+                                    let pull = github::pull::place(&url);
+                                    d.cursor_pointer().hover(|d| d.underline()).on_click(
+                                        cx.listener(move |this, _, window, cx| match &pull {
+                                            Some(pull) => {
+                                                this.review_card(pull.clone(), window, cx)
+                                            }
+                                            None => cx.open_url(&url),
+                                        }),
+                                    )
                                 }),
                         );
                     }
@@ -1928,6 +1985,21 @@ impl ThumbiApp {
                             None => String::new(),
                         },
                     ))
+                    .children(
+                        (card.kind == Kind::Pull)
+                            .then(|| github::pull::place(card.url.as_deref()?))
+                            .flatten()
+                            .map(|pull| {
+                                Button::new("board-card-review")
+                                    .small()
+                                    .primary()
+                                    .label("Review")
+                                    .tooltip("Read its changes, discussion and checks here")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.review_card(pull.clone(), window, cx)
+                                    }))
+                            }),
+                    )
                     .children(card.url.clone().map(|url| {
                         Button::new("board-card-web")
                             .toolbar_icon(IconName::ExternalLink)
@@ -1978,7 +2050,7 @@ impl ThumbiApp {
     }
 }
 
-fn markdown(id: String, text: &str) -> AnyElement {
+pub(super) fn markdown(id: String, text: &str) -> AnyElement {
     div()
         .text_size(zrem(13.))
         .child(
@@ -2223,7 +2295,8 @@ mod tests {
 
     #[test]
     fn the_cure_is_shown_for_what_a_terminal_can_put_right() {
-        let command = |p: &Problem, separate| cure(p, separate).map(|(_, c)| c);
+        let command =
+            |p: &Problem, separate| cure(p, separate, Some("read:project")).map(|(_, c)| c);
         assert_eq!(
             command(&Problem::SignedOut, true).as_deref(),
             Some("gh auth login --hostname github.com -s read:project --insecure-storage")
@@ -2231,6 +2304,13 @@ mod tests {
         assert_eq!(
             command(&Problem::NoPermission(None), false).as_deref(),
             Some("gh auth refresh --hostname github.com -s read:project")
+        );
+        // Pull requests need nothing beyond what any login has.
+        assert_eq!(
+            cure(&Problem::SignedOut, false, None)
+                .map(|(_, c)| c)
+                .as_deref(),
+            Some("gh auth login --hostname github.com")
         );
         // gh won't change a token that isn't its own.
         let token = Problem::NoPermission(Some("GH_TOKEN".into()));

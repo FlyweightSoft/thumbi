@@ -205,6 +205,8 @@ Secrets work the same way. **This Mac's Secrets** go to every profile, and a pro
 
 **GitHub Board** shows a workspace's GitHub project: its issues and pull requests in columns by status (or another field, assignee, milestone or repository) or as a table you can sort and group, with search, filters and a card's description, comments and linked pull requests. It is read with the [GitHub CLI](https://cli.github.com) (`gh`), signed in as a profile or as this Mac, so each client's board uses that client's account. The login needs the `read:project` permission, and the board has a button that asks GitHub for it. Thumbi only reads: nothing on GitHub is changed.
 
+**Review a pull request** in Thumbi from its card on the board, or open any github.com pull request by its link with **Open Pull Request** on the workspace's page. You see in a sentence whether it can be merged and what is missing, then its changes file by file, the discussion and the checks. Files that GitHub leaves out of the changes are named and can be loaded whole. New commits never move what you are reading: a bar offers to show them. Press `?` there for the keys. You choose whose GitHub login reads it, and Thumbi stops and asks if that login has become another account. This only reads too; comments, approvals and merging are still done on GitHub.
+
 **Scripts** come from a `workspace.scripts.json` file at the root of a linked code folder:
 
 ```json

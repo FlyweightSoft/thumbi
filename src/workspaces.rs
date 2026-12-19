@@ -175,6 +175,9 @@ pub struct Workspace {
     /// The GitHub project it shows as a board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<crate::github::Board>,
+    /// The logins it reads pull requests with, once one was chosen.
+    #[serde(skip_serializing_if = "crate::github::Logins::is_empty")]
+    pub github: crate::github::Logins,
 }
 
 impl Workspace {

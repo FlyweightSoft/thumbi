@@ -67,6 +67,8 @@ mod nested_view;
 mod objects_menu;
 #[path = "app_panels.rs"]
 mod panels;
+#[path = "app_review.rs"]
+mod review_view;
 #[path = "app_rowdetail.rs"]
 mod rowdetail;
 #[path = "app_scripts.rs"]
@@ -481,6 +483,8 @@ pub struct ThumbiApp {
     env_edit: Option<envs_view::EnvEdit>,
     /// The open workspace's GitHub project, while its page shows.
     board: Option<board_view::BoardPage>,
+    /// A pull request of the open workspace, while its page shows.
+    review: Option<review_view::ReviewPage>,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
     /// The last local terminal closed: return to the workspaces on the
@@ -608,6 +612,7 @@ impl ThumbiApp {
             env_filter: None,
             env_edit: None,
             board: None,
+            review: None,
             servers: servers_view::ServersState::load(),
             installed: Default::default(),
             scripts: scripts_view::ScriptsState::load(),
@@ -3639,7 +3644,7 @@ impl ThumbiApp {
             cx.notify();
         } else if self.filter.read(cx).focus_handle(cx).is_focused(w) {
             self.close_sidebar_filter(w, cx);
-        } else if self.close_card(cx) {
+        } else if self.step_back_from_review(w, cx) || self.close_card(cx) {
         } else if self.cancel_editors(cx) {
             // The editor held focus; without this ⌘S etc. go nowhere.
             self.focus_active_table(w, cx);
@@ -5407,7 +5412,8 @@ impl Render for ThumbiApp {
         // focused element away): take it back, or no shortcut (⇧⌘O, ⌘N…)
         // fires until the next click.
         if window.focused(cx).is_none() {
-            self.focus.focus(window, cx);
+            let focus = self.review_focus().unwrap_or(&self.focus).clone();
+            focus.focus(window, cx);
         }
         // Welcome-screen failures (connect, import…) go out as toasts.
         if self.screen == AppScreen::Connection

@@ -396,6 +396,7 @@ impl ThumbiApp {
         self.collection = Some(name);
         self.env_edit = None;
         self.board = None;
+        self.review = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.reload_scripts(cx);
@@ -407,6 +408,7 @@ impl ThumbiApp {
         self.collection = None;
         self.env_edit = None;
         self.board = None;
+        self.review = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.clear_conn_search = true;
@@ -1511,6 +1513,9 @@ impl ThumbiApp {
         let ui = crate::settings::ui_font();
         if self.env_edit.is_some() {
             return self.render_env_editor(wix, cx);
+        }
+        if self.review.is_some() {
+            return self.render_review(wix, cx);
         }
         if self.board.is_some() {
             return self.render_board(wix, cx);
