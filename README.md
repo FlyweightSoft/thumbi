@@ -131,7 +131,7 @@ And it's built the way developers like their tools:
 
 <img src="docs/screenshots/welcome.png" alt="Welcome screen with workspaces" width="100%">
 
-The home page opens with what you used last, one click (or <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd>) away, and your workspaces below it. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
+The home page shows your workspaces, the one you used last first; <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd> open the latest five. Each card also names the connection you had open last, and a click on it goes straight there. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
 
 Connections, Local Services and Installed Tools open in windows of their own. Keep them beside your work or on a second screen; a connection you pick there opens in the main window they were opened from, which asks first if unsaved work would go.
 

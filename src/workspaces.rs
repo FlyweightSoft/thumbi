@@ -178,9 +178,23 @@ pub struct Workspace {
     /// The logins it reads pull requests with, once one was chosen.
     #[serde(skip_serializing_if = "crate::github::Logins::is_empty")]
     pub github: crate::github::Logins,
+    /// When its page or a terminal of it was last opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<i64>,
 }
 
 impl Workspace {
+    /// Its connection that was open last.
+    pub fn last_connection<'a>(
+        &self,
+        saved: &'a [crate::db::SavedConnection],
+    ) -> Option<&'a crate::db::SavedConnection> {
+        saved
+            .iter()
+            .filter(|c| c.last_used.is_some() && self.connections.contains(&c.id))
+            .max_by_key(|c| c.last_used)
+    }
+
     /// "3 connections · 2 code".
     pub fn summary(&self) -> String {
         let n = self.connections.len();
@@ -245,6 +259,37 @@ pub fn using<'a>(
     all.iter()
         .filter(|w| w.connections.iter().any(|c| c == connection || through(c)))
         .collect()
+}
+
+/// The workspaces by when they were used, the last one first; those never
+/// used stay in their order at the end.
+///
+/// A connection opened from elsewhere (the search, Connections) counts for
+/// the workspace it is in. One in several counts for none of them: there is
+/// no telling which it was opened for.
+pub fn by_use<'a>(
+    all: &'a [Workspace],
+    saved: &[crate::db::SavedConnection],
+) -> Vec<&'a Workspace> {
+    // Whose each connection is: none's, once it is in two.
+    let mut owner: std::collections::HashMap<&str, Option<usize>> = Default::default();
+    for (ix, w) in all.iter().enumerate() {
+        for id in &w.connections {
+            let its = owner.entry(id).or_insert(Some(ix));
+            if *its != Some(ix) {
+                *its = None;
+            }
+        }
+    }
+    let mut used: Vec<Option<i64>> = all.iter().map(|w| w.last_used).collect();
+    for c in saved {
+        if let Some(Some(ix)) = owner.get(c.id.as_str()) {
+            used[*ix] = used[*ix].max(c.last_used);
+        }
+    }
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|ix| std::cmp::Reverse(used[*ix]));
+    order.into_iter().map(|ix| &all[ix]).collect()
 }
 
 /// A connection (by id) was deleted: it leaves every workspace.
@@ -433,7 +478,7 @@ pub fn save(all: &[Workspace]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CodeLink, Editor, Workspace, forget_connection, free_name, link_by_id, name_clash,
+        CodeLink, Editor, Workspace, by_use, forget_connection, free_name, link_by_id, name_clash,
         qualified_name, using,
     };
 
@@ -647,5 +692,41 @@ mod tests {
         assert_eq!(all[0].group, None);
         // No group, no key: an older build reads the file as before.
         assert!(!serde_json::to_string(&all).unwrap().contains("group"));
+    }
+
+    #[test]
+    fn the_workspace_used_last_comes_first() {
+        let conn = |id: &str, used: Option<i64>| crate::db::SavedConnection {
+            id: id.into(),
+            last_used: used,
+            ..crate::db::dev_default()
+        };
+        let ws = |name: &str, ids: &[&str], used: Option<i64>| Workspace {
+            id: name.into(),
+            name: name.into(),
+            connections: ids.iter().map(|id| id.to_string()).collect(),
+            last_used: used,
+            ..Default::default()
+        };
+        let saved = [
+            conn("a", Some(5)),
+            conn("b", Some(9)),
+            conn("both", Some(99)),
+            conn("never", None),
+        ];
+        let all = [
+            ws("New", &["never"], None),
+            ws("Empty", &[], None),
+            ws("Page", &["a"], Some(7)),
+            ws("Connection", &["a2", "b", "both"], Some(1)),
+            ws("Shared", &["both"], Some(8)),
+        ];
+        let names: Vec<&str> = (by_use(&all, &saved).iter())
+            .map(|w| w.name.as_str())
+            .collect();
+        assert_eq!(names, ["Connection", "Shared", "Page", "New", "Empty"]);
+        let last = |w: &Workspace| w.last_connection(&saved).map(|c| c.id.clone());
+        assert_eq!(last(&all[3]).as_deref(), Some("both"));
+        assert_eq!(last(&all[0]), None);
     }
 }

@@ -3777,14 +3777,7 @@ impl ThumbiApp {
             self.tab_at(ix, cx);
             return;
         }
-        // ⌘N = the N-th *recent* profile, matching the welcome list.
-        if let Some(&real) = self.recent_indexes().get(ix)
-            && let Some(conn) = self.form.saved.get(real).cloned()
-        {
-            self.form.selected = Some(real);
-            self.form.load(&conn, w, cx);
-            self.connect_now(w, cx);
-        }
+        self.open_nth_at_home(ix, w, cx);
     }
 
     // ---------- welcome screen ----------

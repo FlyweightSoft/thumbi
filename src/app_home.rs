@@ -1,9 +1,9 @@
 //! The home page (child module of `app`): a search over everything saved,
-//! what was used last, the workspaces, and along the bottom what starts
-//! something new.
+//! the workspaces with the one used last first, and along the bottom what
+//! starts something new.
 //!
 //! The search has the focus, so typing finds: ↑ and ↓ choose, Enter opens
-//! and Escape empties it. ⌘1–⌘5 open what was used last.
+//! and Escape empties it. ⌘1–⌘5 open the workspaces used last.
 
 use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::spinner::Spinner;
@@ -17,8 +17,8 @@ const MARGIN: f32 = 20.;
 pub(super) const GAP: f32 = 12.;
 /// The narrowest a tile gets, at the usual size of the text.
 const TILE_MIN: f32 = 208.;
-/// How many of what was used last are shown: the ones with a shortcut.
-const RECENT: usize = 5;
+/// How many tiles have a shortcut (⌘1–⌘5).
+pub(super) const SHORTCUTS: usize = 5;
 /// A search shows no more connections than this.
 const MOST_FOUND: usize = 8;
 
@@ -326,50 +326,29 @@ impl ThumbiApp {
             }))
     }
 
-    /// What was used last, then the workspaces.
+    /// The workspaces; before there are any, the connections.
     fn home_overview(&self, across: usize, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let mut page = div().flex().flex_col().pb(px(MARGIN));
 
-        let recent = self.recent_indexes();
         let terminals = self.local_count(cx);
-        let mut cards: Vec<AnyElement> = Vec::new();
         if terminals > 0 {
-            cards.push(self.terminals_card(terminals, cx));
+            page = page.child(self.home_line(
+                "home-terminals",
+                IconName::SquareTerminal,
+                match terminals {
+                    1 => "1 terminal is running".to_string(),
+                    n => format!("{n} terminals are running"),
+                },
+                cx,
+                |this, cx| this.show_local(cx),
+            ));
         }
-        let room = across.min(RECENT).saturating_sub(cards.len()).max(1);
-        if recent.is_empty() {
-            // Nothing was opened yet: what there is to open.
-            cards.extend((0..self.form.saved.len().min(room)).map(|ix| self.card(ix, None, cx)));
-        } else {
-            let shown = recent.iter().take(room).enumerate();
-            cards.extend(shown.map(|(n, &ix)| self.card(ix, Some(n), cx)));
-        }
-        if !cards.is_empty() {
-            let title = match recent.is_empty() && terminals == 0 {
-                true => "Connections",
-                false => "Continue",
-            };
-            let all = self.form.saved.len();
-            let more = (all > room).then(|| {
-                Button::new("home-all-connections")
-                    .ghost()
-                    .small()
-                    .label(format!("All {all} Connections"))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Connections, cx)),
-                    )
-                    .into_any_element()
-            });
-            page = page.child(
-                workspaces_view::tile_section()
-                    .child(home_heading(title, more, cx))
-                    .child(workspaces_view::tile_grid(cards)),
-            );
-        }
-
         // (An unused "New Workspace" draft isn't one of them.)
         let total = self.workspaces.len() - self.draft_untouched() as usize;
+        if total == 0 && !self.form.saved.is_empty() {
+            page = page.child(self.home_connections(across, cx));
+        }
         let group = (total > 0).then(|| {
             Button::new("ws-new-group")
                 .ghost()
@@ -403,6 +382,23 @@ impl ThumbiApp {
                 )
             }
         });
+        // What isn't on any tile is still there.
+        let loose = match total {
+            0 => 0,
+            _ => self.loose_connections(),
+        };
+        if loose > 0 {
+            page = page.child(self.home_line(
+                "home-loose",
+                IconName::Database,
+                match loose {
+                    1 => "1 connection is not in a workspace".to_string(),
+                    n => format!("{n} connections are not in a workspace"),
+                },
+                cx,
+                |this, cx| this.open_tool(ToolKind::Connections, cx),
+            ));
+        }
         div()
             .id("welcome-scroll")
             .flex_1()
@@ -410,6 +406,100 @@ impl ThumbiApp {
             .overflow_y_scroll()
             .child(page)
             .into_any_element()
+    }
+
+    /// How many saved connections are in no workspace.
+    fn loose_connections(&self) -> usize {
+        let held: std::collections::HashSet<&str> = (self.workspaces.iter())
+            .flat_map(|w| w.connections.iter().map(String::as_str))
+            .collect();
+        let loose = |c: &&SavedConnection| !held.contains(c.id.as_str());
+        self.form.saved.iter().filter(loose).count()
+    }
+
+    /// With no workspace yet: the connections as tiles, the one used last
+    /// first. ⌘1–⌘5 open those then.
+    fn home_connections(&self, across: usize, cx: &mut Context<Self>) -> Div {
+        let room = 2 * across;
+        let recent = self.recent_indexes();
+        let all = self.form.saved.len();
+        let others = (0..all)
+            .filter(|ix| !recent.contains(ix))
+            .map(|ix| (None, ix));
+        let shown = recent.iter().enumerate().map(|(n, &ix)| (Some(n), ix));
+        let cards: Vec<AnyElement> = shown
+            .chain(others)
+            .take(room)
+            .map(|(n, ix)| self.card(ix, n.filter(|n| *n < SHORTCUTS), cx))
+            .collect();
+        let more = (all > room).then(|| {
+            Button::new("home-all-connections")
+                .ghost()
+                .small()
+                .label(format!("All {all} Connections"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Connections, cx)))
+                .into_any_element()
+        });
+        workspaces_view::tile_section()
+            .child(home_heading("Connections", more, cx))
+            .child(workspaces_view::tile_grid(cards))
+    }
+
+    /// ⌘1–⌘5 on the home page: the workspace used last, the one before…
+    /// With no workspaces, the connections.
+    pub(super) fn open_nth_at_home(
+        &mut self,
+        n: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.home_in_front() {
+            return;
+        }
+        let names: Vec<String> = (self.workspaces_by_use().iter())
+            .map(|w| w.name.clone())
+            .collect();
+        let found = if names.is_empty() {
+            self.recent_indexes().get(n).copied().map(Found::Connection)
+        } else {
+            names.into_iter().nth(n).map(Found::Workspace)
+        };
+        if let Some(found) = found {
+            self.open_found(found, window, cx);
+        }
+    }
+
+    /// One quiet line that opens something.
+    fn home_line(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        text: String,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Div {
+        let muted = cx.theme().muted_foreground;
+        workspaces_view::tile_section().child(
+            div().flex().child(
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .mx(px(-8.))
+                    .rounded(crate::theme::RADIUS_MD)
+                    .text_size(zrem(13.))
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(muted.opacity(0.14)))
+                    .child(Icon::new(icon).size(px(14.)))
+                    .child(text)
+                    .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                    .on_click(cx.listener(move |this, _, _, cx| open(this, cx))),
+            ),
+        )
     }
 
     /// A connection as a tile: its name, where it belongs and when it was
@@ -461,27 +551,6 @@ impl ThumbiApp {
             this.open_found(Found::Connection(ix), window, cx);
         }))
         .context_menu(move |menu, window, cx| Self::connection_menu(ix, menu, window, cx))
-        .into_any_element()
-    }
-
-    /// The terminals that are still running.
-    fn terminals_card(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let name = match count {
-            1 => "1 Terminal".to_string(),
-            n => format!("{n} Terminals"),
-        };
-        self.tile(
-            ("home-terminals", 0),
-            crate::ui::icon_tile(IconName::SquareTerminal, None, cx)
-                .size(px(32.))
-                .into_any_element(),
-            name,
-            "Running".to_string(),
-            None,
-            None,
-            cx,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.show_local(cx)))
         .into_any_element()
     }
 

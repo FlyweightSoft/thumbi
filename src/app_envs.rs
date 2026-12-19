@@ -204,6 +204,7 @@ impl ThumbiApp {
         command: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
+        self.touch_workspace(workspace, cx);
         let Some(w) = self.workspaces.iter().find(|w| w.name == workspace) else {
             return;
         };
@@ -840,6 +841,8 @@ impl ThumbiApp {
     pub(super) fn row_terminal_button(
         &self,
         workspace: &Workspace,
+        // Without its label, where something else needs the room.
+        small: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let first = workspace.environments.first()?;
@@ -848,7 +851,8 @@ impl ThumbiApp {
             workspace.name
         )))
         .toolbar_icon(IconName::SquareTerminal)
-        .label("Terminal");
+        .when(!small, |b| b.label("Terminal"))
+        .when(small, |b| b.px(px(4.)).tooltip("Open a Terminal"));
         let name = workspace.name.clone();
         if workspace.environments.len() == 1 {
             let env_id = first.id.clone();

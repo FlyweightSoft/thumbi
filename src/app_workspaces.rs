@@ -369,6 +369,14 @@ impl ThumbiApp {
             .into_any_element()
     }
 
+    /// Stamp a workspace as just used: the home page lists it first.
+    pub(super) fn touch_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == name) {
+            w.last_used = Some(chrono::Utc::now().timestamp());
+            self.persist_workspaces(cx);
+        }
+    }
+
     pub(super) fn open_collection(&mut self, name: String, cx: &mut Context<Self>) {
         if self
             .ws_draft
@@ -394,6 +402,7 @@ impl ThumbiApp {
                     })
             });
         self.env_filter = has_local.then_some(local);
+        self.touch_workspace(&name, cx);
         self.collection = Some(name);
         self.env_edit = None;
         self.board = None;
@@ -1102,7 +1111,99 @@ impl ThumbiApp {
             .into_any_element()
     }
 
-    /// The workspaces as tiles for the welcome page (see [`tile_grid`]).
+    /// The workspaces as the home page lists them, the one used last first
+    /// (an unused "New Workspace" draft isn't one of them).
+    pub(super) fn workspaces_by_use(&self) -> Vec<&Workspace> {
+        let draft = self.draft_id();
+        let mut all = workspaces::by_use(&self.workspaces, &self.form.saved);
+        all.retain(|w| Some(&w.id) != draft.as_ref());
+        all
+    }
+
+    /// On a workspace's tile: its connection that was open last, which a
+    /// click opens without going through the page.
+    fn row_last_connection(
+        &self,
+        workspace: &Workspace,
+        cx: &mut Context<Self>,
+    ) -> Option<(crate::engine::Engine, AnyElement)> {
+        let conn = workspace.last_connection(&self.form.saved)?;
+        let ix = self.saved_ix(&conn.id)?;
+        let t = cx.theme();
+        let (fg, primary, muted) = (t.foreground, t.primary, t.muted_foreground);
+        let opening = self.form.busy && self.form.selected == Some(ix);
+        let used = conn
+            .last_used
+            .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+            .map(|at| crate::github::ago(&at.to_rfc3339(), chrono::Utc::now()))
+            .unwrap_or_default();
+        let tag = conn.tag.map(|t| format!(" · {}", t.label()));
+        let tip = format!(
+            "Open “{}”{} · {} · last open {used}",
+            conn.name,
+            tag.unwrap_or_default(),
+            connection_detail(conn),
+        );
+        let (id, name) = (conn.id.clone(), workspace.name.clone());
+        let button = div()
+            .id(SharedString::from(format!("ws-row-last-{}", workspace.id)))
+            .min_w_0()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(4.))
+            .pr(px(8.))
+            .rounded(crate::theme::RADIUS_MD)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.popover)
+            .cursor_pointer()
+            .hover(move |d| d.border_color(primary.opacity(0.6)))
+            .child(if opening {
+                gpui_kit::component::spinner::Spinner::new()
+                    .xsmall()
+                    .color(muted)
+                    .into_any_element()
+            } else {
+                crate::icons::engine_badge(conn.engine, 16.)
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(zrem(12.))
+                    .font_family(crate::settings::ui_font())
+                    .text_color(fg)
+                    .child(conn.name.clone()),
+            )
+            // (Production shows before the click, not after it.)
+            .children(conn.tag.map(|tag| {
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(crate::theme::on_surface(tag.color()))
+            }))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                // (One that is being opened is waited for.)
+                if this.form.busy {
+                    return;
+                }
+                if let Some(ix) = this.saved_ix(&id) {
+                    this.touch_workspace(&name, cx);
+                    this.open_saved(ix, window, cx);
+                }
+            }))
+            .into_any_element();
+        Some((conn.engine, button))
+    }
+
+    /// The workspaces as tiles for the home page (see [`tile_grid`]).
     pub(super) fn workspace_rows(
         &self,
         query: &str,
@@ -1113,13 +1214,12 @@ impl ThumbiApp {
         let t = cx.theme();
         let (muted, fg, dark) = (t.muted_foreground, t.foreground, t.is_dark());
         let ui = crate::settings::ui_font();
-        let unused = self.draft_untouched();
-        self.workspaces
-            .iter()
-            .filter(|w| query.is_empty() || w.name.to_lowercase().contains(query))
-            .filter(|w| only.is_none_or(|group| w.group.as_deref() == group))
-            .filter(|w| !(unused && self.ws_draft.as_ref().is_some_and(|(id, _)| *id == w.id)))
-            .map(|w| {
+        self.workspaces_by_use()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, w)| query.is_empty() || w.name.to_lowercase().contains(query))
+            .filter(|(_, w)| only.is_none_or(|group| w.group.as_deref() == group))
+            .map(|(n, w)| {
                 let (name, menu_name) = (w.name.clone(), w.name.clone());
                 let drag = DragWorkspace {
                     name: w.name.clone(),
@@ -1133,8 +1233,22 @@ impl ThumbiApp {
                         engines.push(c.engine);
                     }
                 }
-                let terminal = self.row_terminal_button(w, cx);
+                let last = self.row_last_connection(w, cx);
+                let terminal = self.row_terminal_button(w, last.is_some(), cx);
                 let extras = !engines.is_empty() || terminal.is_some();
+                // The last one open has its name there; the others' engines
+                // follow where there is room for them.
+                let shown = match (&last, &terminal) {
+                    (Some(_), Some(_)) => 1,
+                    (Some(_), None) => 3,
+                    (None, _) => 5,
+                };
+                if let Some((engine, _)) = &last {
+                    engines.retain(|e| e != engine);
+                }
+                // ⌘1–⌘5 open the ones used last.
+                let keys = (query.is_empty() && n < super::home_view::SHORTCUTS)
+                    .then(|| Self::kbd_hint(&format!("cmd-{}", n + 1)));
                 // The tile is a wash of the workspace's own colour.
                 let tint = gpui_kit::rgb(crate::icons::workspace_color(&w.name));
                 div()
@@ -1187,7 +1301,8 @@ impl ThumbiApp {
                                             .text_color(muted)
                                             .child(w.summary()),
                                     ),
-                            ),
+                            )
+                            .children(keys.map(|k| div().flex_none().child(k))),
                     )
                     // Its engines, then the ways in that skip its page. (Linked code
                     // opens from the workspace's own page.)
@@ -1196,7 +1311,7 @@ impl ThumbiApp {
                     .when(!extras, |d| {
                         d.child(
                             div()
-                                .h(px(20.))
+                                .h(px(24.))
                                 .flex()
                                 .items_center()
                                 .truncate()
@@ -1209,18 +1324,18 @@ impl ThumbiApp {
                     .when(extras, |d| {
                         d.child(
                             div()
-                                .min_h(px(20.))
+                                .h(px(24.))
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
                                 .gap_1p5()
+                                .children(last.map(|(_, button)| button))
                                 .children(
                                     engines
                                         .into_iter()
-                                        .take(5)
+                                        .take(shown)
                                         .map(|engine| crate::icons::engine_badge(engine, 20.)),
                                 )
-                                .children(terminal),
+                                .children(terminal.map(|t| div().flex_none().child(t))),
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
