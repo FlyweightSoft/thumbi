@@ -70,13 +70,13 @@ pub(super) fn section_card(_cx: &App) -> Div {
         .overflow_hidden()
 }
 
-/// A workspace tile's width: three sit across the home page at its
-/// usual size, more as the window widens.
-const TILE_W: f32 = 208.;
-
 /// Workspace tiles laid side by side, wrapping onto further lines.
 pub(super) fn tile_grid(tiles: Vec<AnyElement>) -> Div {
-    div().flex().flex_wrap().gap(px(12.)).children(tiles)
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(super::home_view::GAP))
+        .children(tiles)
 }
 
 /// A run of workspace tiles on the page itself, with no box around it:
@@ -692,7 +692,7 @@ impl ThumbiApp {
     }
 
     /// Right-click menu of a workspace row.
-    fn workspace_menu(
+    pub(super) fn workspace_menu(
         name: String,
         menu: PopupMenu,
         window: &mut Window,
@@ -1058,7 +1058,7 @@ impl ThumbiApp {
         let (muted, border, primary) = (t.muted_foreground, t.border, t.primary);
         div()
             .id("ws-new-tile")
-            .w(px(TILE_W))
+            .w(px(self.home.tile))
             .min_h(px(90.))
             .flex_none()
             .flex()
@@ -1132,7 +1132,7 @@ impl ThumbiApp {
                     })
                     // A tile: several sit side by side, so the page's
                     // width holds workspaces rather than empty rows.
-                    .w(px(TILE_W))
+                    .w(px(self.home.tile))
                     .flex_none()
                     .flex()
                     .flex_col()
@@ -1864,7 +1864,7 @@ impl ThumbiApp {
         let body = page;
 
         let mut header = crate::ui::back_bar(
-            crate::ui::back_button("ws-back", "Workspaces")
+            crate::ui::back_button("ws-back", "Home")
                 .on_click(cx.listener(|this, _, _, cx| this.close_collection(cx))),
             cx,
         )
@@ -1903,6 +1903,15 @@ impl ThumbiApp {
                         .on_click(cx.listener(|this, _, _, cx| this.finish_collection_edit(cx))),
                 ),
             None => header
+                // What was started here goes on running: the way back to it.
+                .when(self.local_count(cx) > 0, |d| {
+                    d.child(
+                        Button::new("ws-terminals")
+                            .toolbar_icon(IconName::SquareTerminal)
+                            .label(format!("Terminals ({})", self.local_count(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| this.show_local(cx))),
+                    )
+                })
                 // (Nothing to open until some code is linked.)
                 .when(!w.code.is_empty(), |d| {
                     d.child(

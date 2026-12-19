@@ -67,6 +67,11 @@ impl ThumbiApp {
         }
         self.groups.push(name.clone());
         self.persist_groups(cx);
+        // Its name is typed in the Connections popup: open it when this was
+        // asked for on the home page.
+        if self.screen == AppScreen::Connection {
+            self.conn_manager = true;
+        }
         self.start_group_rename(name, window, cx);
     }
 

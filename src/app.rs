@@ -55,6 +55,8 @@ mod firestore_view;
 #[path = "app_guard.rs"]
 mod guard;
 pub use guard::{quit_guarded, restart_to_update_guarded};
+#[path = "app_home.rs"]
+mod home_view;
 #[path = "app_installed.rs"]
 mod installed_view;
 #[path = "app_migrate.rs"]
@@ -485,6 +487,7 @@ pub struct ThumbiApp {
     board: Option<board_view::BoardPage>,
     /// A pull request of the open workspace, while its page shows.
     review: Option<review_view::ReviewPage>,
+    home: home_view::HomeState,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
     /// The last local terminal closed: return to the workspaces on the
@@ -613,6 +616,7 @@ impl ThumbiApp {
             env_edit: None,
             board: None,
             review: None,
+            home: Default::default(),
             servers: servers_view::ServersState::load(),
             installed: Default::default(),
             scripts: scripts_view::ScriptsState::load(),
@@ -658,8 +662,10 @@ impl ThumbiApp {
             "Connections"
         } else if self.ws_new.is_some() {
             "New Workspace"
+        } else if self.collection.is_some() {
+            "Workspace"
         } else {
-            "Workspaces"
+            "Home"
         }
     }
 
@@ -987,7 +993,7 @@ impl ThumbiApp {
                 .child(
                     BarItem::new("server-disconnect")
                         .child(if self.local_shown() {
-                            "Workspaces"
+                            "Home"
                         } else {
                             "Disconnect"
                         })
@@ -3685,77 +3691,6 @@ impl ThumbiApp {
 
     // ---------- welcome screen ----------
 
-    /// Welcome action (left pane): icon, label, shortcut. The primary one
-    /// (New Workspace) is outlined, its icon in the accent: the page's
-    /// colour belongs to the workspace tiles beside it.
-    #[allow(clippy::too_many_arguments)]
-    fn welcome_action(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        label: &str,
-        hint: &str,
-        primary: bool,
-        cx: &mut Context<Self>,
-        on_click: impl Fn(&mut ThumbiApp, &ClickEvent, &mut Window, &mut Context<ThumbiApp>) + 'static,
-    ) -> Stateful<Div> {
-        let t = cx.theme();
-        let (muted, fg, accent, border, bg) = (
-            t.muted_foreground,
-            t.foreground,
-            t.primary,
-            t.border,
-            t.background,
-        );
-        div()
-            .id(id)
-            .w_full()
-            .h(px(34.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .rounded(crate::theme::RADIUS_MD)
-            // (One less inside, for the outline: its icon stays in
-            // line with those of the rows below.)
-            .when(primary, |d| {
-                d.px(px(11.))
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_xs()
-            })
-            .hover(move |d| {
-                if primary {
-                    d.border_color(accent.opacity(0.6))
-                } else {
-                    d.bg(muted.opacity(0.14))
-                }
-            })
-            .child(
-                Icon::new(icon)
-                    .size(px(15.))
-                    .text_color(if primary { accent } else { muted }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(zrem(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .font_family(crate::settings::ui_font())
-                    .text_color(fg)
-                    .child(label.to_string()),
-            )
-            .when(!hint.is_empty() && !primary, |d| {
-                d.child(Self::kbd_hint(hint))
-            })
-            .on_click(
-                cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    on_click(this, ev, window, cx)
-                }),
-            )
-    }
-
     /// Shortcut hint as key caps (`cmd-shift-o` → ⌘⇧O) in the system font,
     /// which has the modifier glyphs whatever the UI font is.
     fn kbd_hint(hint: &str) -> AnyElement {
@@ -3777,40 +3712,7 @@ impl ThumbiApp {
         };
         let t = cx.theme();
         let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
-        let where_ = if conn.engine == crate::engine::Engine::Kube {
-            conn.host.clone()
-        } else if conn.engine == crate::engine::Engine::S3 {
-            // (Never the access key.)
-            if conn.database.is_empty() {
-                conn.host.clone()
-            } else {
-                format!("{} · {}", conn.host, conn.database)
-            }
-        } else if conn.engine == crate::engine::Engine::Firestore {
-            // The project (and where an emulator runs).
-            match conn.firestore.as_ref().map(|f| f.auth) {
-                Some(crate::db::FirestoreAuth::Emulator) => {
-                    format!("{} · {}:{}", conn.user, conn.host, conn.port)
-                }
-                _ if conn.database.is_empty() => conn.user.clone(),
-                _ => format!("{} · {}", conn.user, conn.database),
-            }
-        } else if !conn.engine.is_database() {
-            format!("{}@{}", conn.user, conn.host)
-        } else if conn.database.is_empty() {
-            conn.host.clone()
-        } else {
-            format!("{} · {}", conn.host, conn.database)
-        };
-        let mut detail = format!("{} · {where_}", conn.engine.label());
-        if let Some(ssh) = &conn.ssh {
-            // (Through a saved server: which one.)
-            match &ssh.server {
-                Some(server) => detail.push_str(&format!(" · via {server}")),
-                None if conn.engine.is_database() => detail.push_str(" · ssh"),
-                None => detail.push_str(" · jump host"),
-            }
-        }
+        let detail = connection_detail(conn);
         let tint: Option<gpui::Hsla> = conn.status_rgb().map(|c| rgb(c).into());
         // One connection in several workspaces (a server many projects
         // run on) says so: how many, and on hover which.
@@ -3986,292 +3888,6 @@ impl ThumbiApp {
             }))
             .context_menu(move |menu, window, cx| Self::connection_menu(ix, menu, window, cx))
             .into_any_element()
-    }
-
-    /// Welcome screen, two panes: the app and its actions on the left, every
-    /// saved connection (searchable, last used first) on the right.
-    fn render_connection(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let (muted, foreground, border) = (t.muted_foreground, t.foreground, t.border);
-        let ui = crate::settings::ui_font();
-
-        let caption = |text: &'static str| crate::ui::caption_in(text, muted).px(px(10.));
-        let left = div()
-            .w(px(280.))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(crate::theme::chrome(cx))
-            .border_r_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .child(DbIcon::App.icon_px(88.))
-                    .child(
-                        div()
-                            .pt(px(16.))
-                            .text_size(zrem(22.))
-                            .line_height(zrem(28.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_family(ui.clone())
-                            .text_color(foreground)
-                            .child("Thumbi"),
-                    )
-                    // Connecting takes a moment: say so here, where the eye is.
-                    .children(match (&self.form.notice, self.form.busy) {
-                        (Some((true, msg)), true) => Some(
-                            div()
-                                .mt_3()
-                                .text_size(zrem(12.))
-                                .font_family(ui.clone())
-                                .text_color(muted)
-                                .child(msg.clone()),
-                        ),
-                        _ => None,
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(14.))
-                    // Two sets, each named: what makes something new, and
-                    // what opens something there already. The main action
-                    // (a workspace gathers a project's connections) is first.
-                    .child(caption("CREATE"))
-                    .child(self.welcome_action(
-                        "welcome-workspace",
-                        IconName::Plus,
-                        "New Workspace",
-                        "",
-                        true,
-                        cx,
-                        |this, _, w, cx| this.new_workspace(w, cx),
-                    ))
-                    .child(self.welcome_action(
-                        "welcome-new-conn",
-                        IconName::Plus,
-                        "New Connection…",
-                        "cmd-n",
-                        false,
-                        cx,
-                        |_, _, _, cx| crate::dialog::ConnDialog::open(cx),
-                    ))
-                    .child(div().h(px(6.)))
-                    .child(caption("OPEN"))
-                    .child(self.welcome_action(
-                        "welcome-open",
-                        IconName::FolderOpen,
-                        "Connections…",
-                        "cmd-shift-o",
-                        false,
-                        cx,
-                        |this, _, _, cx| this.toggle_conn_manager(cx),
-                    ))
-                    .child(self.welcome_action(
-                        "welcome-servers",
-                        IconName::Server,
-                        "Local Services",
-                        "",
-                        false,
-                        cx,
-                        |this, _, _, cx| this.open_servers_page(cx),
-                    ))
-                    .child(self.welcome_action(
-                        "welcome-installed",
-                        IconName::Wrench,
-                        "Installed Tools",
-                        "",
-                        false,
-                        cx,
-                        |this, _, w, cx| this.open_installed(w, cx),
-                    ))
-                    .when(self.local_count(cx) > 0, |d| {
-                        d.child(self.welcome_action(
-                            "welcome-terminals",
-                            IconName::SquareTerminal,
-                            &format!("Terminals ({})", self.local_count(cx)),
-                            "",
-                            false,
-                            cx,
-                            |this, _, _, cx| this.show_local(cx),
-                        ))
-                    }),
-            );
-
-        // Only workspaces are listed here; the connections themselves are
-        // under Manage Connections (and inside each workspace).
-        let query = self.conn_search.read(cx).value().trim().to_lowercase();
-        // (An unused "New Workspace" draft isn't one of them.)
-        let total = self.workspaces.len() - self.draft_untouched() as usize;
-        // With groups, each is a card of its own (`grouped_workspaces`).
-        let grouped = self.grouped_workspaces(&query, cx);
-        let mut rows = match grouped {
-            Some(_) => Vec::new(),
-            None => self.workspace_rows(&query, None, cx),
-        };
-        let found = grouped.as_ref().map_or(rows.len(), |(n, _)| *n);
-        // After the workspaces, a tile that starts another.
-        if grouped.is_none() && query.is_empty() && !rows.is_empty() {
-            rows.push(self.new_workspace_tile(cx));
-        }
-        let mut list = div().flex().flex_col();
-        if found == 0 && total > 0 && !query.is_empty() {
-            list = list.child(
-                div()
-                    .h(px(120.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(zrem(13.))
-                    .font_family(ui.clone())
-                    .text_color(muted)
-                    .child("No workspace matches your search"),
-            );
-        } else if total == 0 {
-            // First run: say what the two things are and offer both.
-            let no_connections = self.form.saved.is_empty();
-            list = list.child(
-                div()
-                    .py(px(48.))
-                    .px(px(32.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .font_family(ui.clone())
-                    .child(
-                        div()
-                            .text_size(zrem(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(if no_connections {
-                                "Start with a connection"
-                            } else {
-                                "No workspaces yet"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(420.))
-                            .text_center()
-                            .text_size(zrem(13.))
-                            .text_color(muted)
-                            .child(
-                                "A connection is one database or server. A workspace \
-                                 groups the connections, code and scripts of one project.",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .pt_1()
-                            .child(
-                                Button::new("empty-new-conn")
-                                    .label("New Connection…")
-                                    .small()
-                                    .when(no_connections, |b| b.primary())
-                                    .on_click(|_, _, cx| crate::dialog::ConnDialog::open(cx)),
-                            )
-                            .child(
-                                Button::new("empty-new-ws")
-                                    .label("New Workspace")
-                                    .small()
-                                    .when(!no_connections, |b| b.primary())
-                                    .on_click(
-                                        cx.listener(|this, _, w, cx| this.new_workspace(w, cx)),
-                                    ),
-                            ),
-                    ),
-            );
-        }
-        // The workspaces sit in one card, like the sections of a
-        // workspace's own page.
-        let shown = found;
-        let list = if let Some((_, cards)) = grouped {
-            div().flex().flex_col().pb(px(20.)).child(list).child(cards)
-        } else if rows.is_empty() && total == 0 {
-            list
-        } else {
-            div().flex().flex_col().pb(px(20.)).child(
-                workspaces_view::tile_section().child(list.child(workspaces_view::tile_grid(rows))),
-            )
-        };
-        let connections = self.form.saved.len();
-        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-        let summary = if !query.is_empty() {
-            format!("{shown} of {} shown", plural(total, "workspace"))
-        } else {
-            format!(
-                "{} · {}",
-                plural(total, "workspace"),
-                plural(connections, "connection")
-            )
-        };
-        let right = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                // The page's head: the app's own glass, as the top bar has.
-                crate::ui::page_header(
-                    crate::ui::icon_tile(IconName::LayoutDashboard, None, cx),
-                    "Workspaces",
-                    summary,
-                    crate::ui::APP_TINT,
-                    cx,
-                )
-                .when(total > 0, |d| {
-                    d.child(
-                        Button::new("ws-new-group")
-                            .header_icon(IconName::FolderPlus)
-                            .label("New Group")
-                            .tooltip("Group workspaces by company, client or anything else")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_ws_group(window, cx);
-                            })),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(240.))
-                        .child(crate::ui::search_input(&self.conn_search, cx)),
-                ),
-            )
-            // Scrolls once the list outgrows the window.
-            .child(
-                div()
-                    .id("welcome-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(list),
-            );
-
-        // An open workspace shows its own page in place of the list.
-        let right = match self.collection_ix() {
-            Some(ix) => self.render_collection(ix, cx),
-            None => right.into_any_element(),
-        };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_row()
-            .child(left)
-            .child(right)
     }
 
     /// One sidebar row as an element.
@@ -5330,8 +4946,12 @@ impl ThumbiApp {
         let px2 = |(w, h): (f32, f32)| size(px(w), px(h));
         let to = if welcome {
             self.workspace_size = Some(window.viewport_size());
-            px2(crate::window_size::WELCOME)
+            // (As it was left, when it was made another size.)
+            self.home.size.unwrap_or(px2(crate::window_size::WELCOME))
         } else {
+            if self.sized_for == AppScreen::Connection && !window.is_maximized() {
+                self.home.size = Some(window.viewport_size());
+            }
             self.workspace_size
                 .unwrap_or(px2(crate::window_size::WORKSPACE))
         };
@@ -5367,10 +4987,11 @@ impl Render for ThumbiApp {
             _ => "Thumbi".to_string(),
         };
         // The one search box says what it searches where it is shown.
-        let search_hint = if self.screen == AppScreen::Workspace || self.conn_manager {
-            "Search connections…"
+        let home = self.screen == AppScreen::Connection && self.collection.is_none();
+        let search_hint = if home && !self.conn_manager {
+            "Find a connection or workspace…"
         } else {
-            "Search workspaces…"
+            "Search connections…"
         };
         if search_hint != self.search_hint {
             self.search_hint = search_hint;
@@ -5386,6 +5007,7 @@ impl Render for ThumbiApp {
         if std::mem::take(&mut self.leave_local) && self.local_shown() {
             Self::run_disconnect(self, window, cx);
         }
+        self.part_searches();
         if std::mem::take(&mut self.clear_conn_search)
             && !self.conn_search.read(cx).value().is_empty()
         {
@@ -5415,6 +5037,7 @@ impl Render for ThumbiApp {
             let focus = self.review_focus().unwrap_or(&self.focus).clone();
             focus.focus(window, cx);
         }
+        self.focus_home_search(window, cx);
         // Welcome-screen failures (connect, import…) go out as toasts.
         if self.screen == AppScreen::Connection
             && let Some((false, msg)) = self.form.notice.take()
@@ -5823,7 +5446,7 @@ impl Render for ThumbiApp {
             .font_family(crate::settings::ui_font())
             .child(self.render_title_bar(cx))
             .child(match self.screen {
-                AppScreen::Connection => self.render_connection(cx).into_any_element(),
+                AppScreen::Connection => self.render_connection(window, cx),
                 AppScreen::Workspace => self.render_workspace(window, cx).into_any_element(),
                 AppScreen::Server => div()
                     .flex_1()
@@ -5885,6 +5508,45 @@ impl Render for ThumbiApp {
                 window, cx,
             ))
     }
+}
+
+/// What a connection is and where: "PostgreSQL · host · database · ssh".
+fn connection_detail(conn: &SavedConnection) -> String {
+    let where_ = if conn.engine == crate::engine::Engine::Kube {
+        conn.host.clone()
+    } else if conn.engine == crate::engine::Engine::S3 {
+        // (Never the access key.)
+        if conn.database.is_empty() {
+            conn.host.clone()
+        } else {
+            format!("{} · {}", conn.host, conn.database)
+        }
+    } else if conn.engine == crate::engine::Engine::Firestore {
+        // The project (and where an emulator runs).
+        match conn.firestore.as_ref().map(|f| f.auth) {
+            Some(crate::db::FirestoreAuth::Emulator) => {
+                format!("{} · {}:{}", conn.user, conn.host, conn.port)
+            }
+            _ if conn.database.is_empty() => conn.user.clone(),
+            _ => format!("{} · {}", conn.user, conn.database),
+        }
+    } else if !conn.engine.is_database() {
+        format!("{}@{}", conn.user, conn.host)
+    } else if conn.database.is_empty() {
+        conn.host.clone()
+    } else {
+        format!("{} · {}", conn.host, conn.database)
+    };
+    let mut detail = format!("{} · {where_}", conn.engine.label());
+    if let Some(ssh) = &conn.ssh {
+        // (Through a saved server: which one.)
+        match &ssh.server {
+            Some(server) => detail.push_str(&format!(" · via {server}")),
+            None if conn.engine.is_database() => detail.push_str(" · ssh"),
+            None => detail.push_str(" · jump host"),
+        }
+    }
+    detail
 }
 
 /// Editor-style type scale for the welcome screen: `px16` is a size on a

@@ -131,7 +131,7 @@ And it's built the way developers like their tools:
 
 <img src="docs/screenshots/welcome.png" alt="Welcome screen with workspaces" width="100%">
 
-The start screen lists your workspaces and groups. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
+The home page opens with what you used last, one click (or <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd>) away, and your workspaces below it. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
 
 <img src="docs/screenshots/connections.png" alt="Saved connections across PostgreSQL, MySQL, Redis and MongoDB" width="100%">
 

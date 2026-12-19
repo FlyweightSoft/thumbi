@@ -546,9 +546,6 @@ pub fn search_input_dense(state: &Entity<InputState>, cx: &App) -> Input {
 
 /// The app's button shapes.
 pub trait ButtonPresets: Sized {
-    /// An action in a page's header, with its icon: 28px, as
-    /// [`header_search_input`] is.
-    fn header_icon(self, icon: IconName) -> Self;
     /// An answer in a window's or a sheet's footer (Cancel, Save,
     /// Connect): the full 28px a text box has, and never narrower than a
     /// short word, so "OK" and "Cancel" are both easy to hit. Put it last
@@ -577,12 +574,6 @@ impl ButtonPresets for Button {
 
     fn beside_field(self) -> Self {
         self.with_size(gpui_kit::component::Size::Medium).px_3()
-    }
-
-    fn header_icon(self, icon: IconName) -> Self {
-        self.with_size(gpui_kit::component::Size::Medium)
-            .px_3()
-            .icon(Icon::new(icon).size(px(16.)))
     }
 
     fn toolbar(self) -> Self {
