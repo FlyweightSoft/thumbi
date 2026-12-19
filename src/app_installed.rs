@@ -3,16 +3,22 @@
 //! computer: the problems first, then every command on the terminal's
 //! PATH, the config the well-known tools keep, and the PATH itself.
 //!
-//! Nothing here runs a command or opens a config file: a fix is copied
-//! for the user to paste into a terminal.
+//! Nothing found here is run and no config file is opened: a fix is
+//! copied for the user to paste into a terminal. The one thing that
+//! changes the computer is Uninstall, which shows its command, asks, and
+//! types it into a terminal here in the popup, where the user sees it
+//! work. (Not one of the app's terminal tabs: those take the place of an
+//! open database or server, and the popup opens over any of them.)
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
-use crate::installed::{Command, ConfigFound, Folder, Scan, Tool};
+use crate::installed::{Command, ConfigFound, Folder, Scan, Tool, Uninstall};
 
 /// How long a tool is marked New after it is installed or updated.
 const NEW: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
@@ -60,6 +66,32 @@ pub(super) struct InstalledState {
     /// My Tools by name, not the newest first.
     by_name: bool,
     search: Option<(Entity<InputState>, Subscription)>,
+    /// The uninstall in front of the list, under way or just ended.
+    removal: Option<Removal>,
+}
+
+/// An uninstall and the terminal it runs in.
+struct Removal {
+    name: String,
+    /// Dropping it closes its shell.
+    terminal: Entity<crate::term::Terminal>,
+    /// The file its exit status is written to.
+    marker: PathBuf,
+    /// The exit status, once it has ended.
+    code: Option<i32>,
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.marker);
+        // (Goes only when empty.)
+        let _ = std::fs::remove_dir(removals_folder());
+    }
+}
+
+/// Where uninstalls report their exit status.
+fn removals_folder() -> PathBuf {
+    crate::db::connections_path().with_file_name("uninstall-runs")
 }
 
 impl InstalledState {
@@ -110,6 +142,45 @@ fn with_app(cx: &mut App, f: impl FnOnce(&mut ThumbiApp, &mut Context<ThumbiApp>
     view.update(cx, f);
 }
 
+/// What the uninstall question says: the command as it will be typed,
+/// what goes, what to know, and what stays.
+fn uninstall_detail(tool: &Tool, uninstall: &Uninstall, configs: &[&ConfigFound]) -> String {
+    let mut out = format!("This runs in a terminal here:\n\n{}\n", uninstall.command);
+    let mut lines = Vec::new();
+    match tool.commands.as_slice() {
+        [] => {}
+        some if some.len() <= 6 => lines.push(format!("Commands that go: {}.", some.join(", "))),
+        some => lines.push(format!(
+            "Commands that go: {} and {} more.",
+            some[..5].join(", "),
+            some.len() - 5
+        )),
+    }
+    lines.extend(uninstall.notes.iter().cloned());
+    let home = dirs::home_dir().unwrap_or_default();
+    let stay: Vec<String> = configs
+        .iter()
+        .flat_map(|c| &c.paths)
+        .map(|p| match p.strip_prefix(&home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => p.display().to_string(),
+        })
+        .collect();
+    if !stay.is_empty() {
+        let logins = configs.iter().any(|c| c.logins);
+        lines.push(format!(
+            "Its settings stay{}: {}.",
+            if logins { " and may hold logins" } else { "" },
+            stay.join(", ")
+        ));
+    }
+    for line in lines {
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
 /// Put `text` on the clipboard and say so.
 fn copy(text: String, what: &str, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -138,6 +209,15 @@ impl ThumbiApp {
             self.installed.search = Some((input, sub));
         }
         self.installed.shown = true;
+        // One that ended while the popup was closed has been told of.
+        if self
+            .installed
+            .removal
+            .as_ref()
+            .is_some_and(|r| r.code.is_some())
+        {
+            self.installed.removal = None;
+        }
         // Looked at again each time it opens: tools come and go.
         self.rescan_installed(cx);
         cx.notify();
@@ -165,6 +245,190 @@ impl ThumbiApp {
             });
         })
         .detach();
+    }
+
+    /// Show what uninstalling the tool at `path` runs, and run it if the
+    /// user agrees.
+    fn ask_uninstall(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scan) = self.installed.scan.clone() else {
+            return;
+        };
+        let Some(tool) = scan.tools.iter().find(|t| t.path == path) else {
+            return;
+        };
+        let Some(uninstall) = tool.uninstall.clone() else {
+            return;
+        };
+        let detail = uninstall_detail(tool, &uninstall, &scan.config_of(tool));
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Warning,
+            &format!("Uninstall “{}”?", tool.name),
+            Some(&detail),
+            "Uninstall",
+            cx,
+        );
+        let name = tool.name.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            if !answer.await {
+                return;
+            }
+            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                if let Err(e) = this.run_uninstall(name, &uninstall.command, &scan, window, cx) {
+                    this.toast(false, e);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn run_uninstall(
+        &mut self,
+        name: String,
+        command: &str,
+        scan: &Scan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.installed.removal.is_some() {
+            return Err("Another uninstall is still open.".to_string());
+        }
+        let runs = removals_folder();
+        std::fs::create_dir_all(&runs).map_err(|e| format!("{}: {e}", runs.display()))?;
+        let marker = runs.join(format!("{}.exit", crate::workspaces::env::new_id()));
+        let mut variables = vec![(
+            crate::workspaces::scripts::DONE_VARIABLE.to_string(),
+            marker.to_string_lossy().to_string(),
+        )];
+        // Only a Mac's terminals are login shells: elsewhere a PATH set at
+        // login, which the command was found on, has to be handed over.
+        if !cfg!(target_os = "macos")
+            && let Some(path) = scan.path()
+        {
+            variables.push(("PATH".to_string(), path));
+        }
+        let shell = crate::term::local::open(variables, dirs::home_dir(), 80, 24)?;
+        let terminal = cx.new(|cx| crate::term::Terminal::new(shell, cx));
+        let line = crate::workspaces::scripts::line(command);
+        terminal.update(cx, |terminal, cx| terminal.run_text(&line, cx));
+        // For the password, if it asks for one.
+        terminal.focus_handle(cx).focus(window, cx);
+        self.installed.removal = Some(Removal {
+            name,
+            terminal,
+            marker,
+            code: None,
+        });
+        self.installed.shown = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let go_on = weak.update(cx, |this: &mut ThumbiApp, cx| this.settle_removal(cx));
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
+    /// Say how the uninstall went once it has ended. True while it runs.
+    fn settle_removal(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(run) = self.installed.removal.as_mut() else {
+            return false;
+        };
+        let code = crate::workspaces::scripts::finished(&run.marker)
+            // (The shell was ended before it could report.)
+            .or_else(|| run.terminal.read(cx).ended().then_some(-1));
+        let Some(code) = code else {
+            return true;
+        };
+        run.code = Some(code);
+        let name = run.name.clone();
+        if code == 0 {
+            self.toast(true, format!("Uninstalled {name}"));
+        } else {
+            self.toast(false, format!("{name} wasn't uninstalled"));
+            // Keep what the terminal says in front.
+            self.installed.shown = true;
+        }
+        cx.notify();
+        false
+    }
+
+    /// Back to the list: closes the terminal, and with it an uninstall
+    /// that is still running.
+    fn leave_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.installed.removal = None;
+        self.focus.focus(window, cx);
+        self.rescan_installed(cx);
+        cx.notify();
+    }
+
+    /// The uninstall's terminal, in place of the lists.
+    fn render_removal(&self, run: &Removal, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let (muted, border, green, red) = (t.muted_foreground, t.border, t.green, t.red);
+        let (text, color) = match run.code {
+            None => (
+                format!(
+                    "Uninstalling {}. Type here if it asks for something.",
+                    run.name
+                ),
+                muted,
+            ),
+            Some(0) => (format!("Uninstalled {}.", run.name), green),
+            Some(_) => (
+                format!("{} wasn't uninstalled: the terminal says why.", run.name),
+                red,
+            ),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(zrem(13.))
+                            .font_family(crate::settings::ui_font())
+                            .text_color(color)
+                            .child(text),
+                    )
+                    .child(
+                        Button::new("installed-removal-back")
+                            .small()
+                            .outline()
+                            .label(if run.code.is_some() {
+                                "Back to List"
+                            } else {
+                                "Stop"
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.leave_removal(window, cx)),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(run.terminal.clone()))
+            .into_any_element()
     }
 
     /// The search box's text, lower case.
@@ -216,8 +480,9 @@ impl ThumbiApp {
                 ),
         );
 
-        let body = match &scan {
-            None => div()
+        let body = match (&self.installed.removal, &scan) {
+            (Some(run), _) => self.render_removal(run, cx),
+            (None, None) => div()
                 .flex_1()
                 .flex()
                 .items_center()
@@ -227,7 +492,7 @@ impl ThumbiApp {
                 .text_color(muted)
                 .child("Looking at every folder on your PATH…")
                 .into_any_element(),
-            Some(scan) => div()
+            (None, Some(scan)) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -255,14 +520,17 @@ impl ThumbiApp {
             .child(body)
             .child(
                 crate::ui::footer(
-                    "Read only: nothing listed here is run, and config files aren't opened",
+                    "Nothing listed here is run, and config files aren't opened. Uninstall asks first.",
                     cx,
                 )
                 .child(
                     div()
                         .text_size(zrem(12.))
                         .text_color(muted)
-                        .child(crate::kbd::rich_colored("[esc] closes", muted)),
+                        // (In the terminal, Escape is the shell's.)
+                        .when(self.installed.removal.is_none(), |d| {
+                            d.child(crate::kbd::rich_colored("[esc] closes", muted))
+                        }),
                 ),
             );
         crate::ui::sheet_backdrop(cx)
@@ -517,6 +785,25 @@ impl ThumbiApp {
                     "Show in Folder",
                 )
                 .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+            )
+            // (The column stays when there is nothing to run.)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(26.))
+                    .when(tool.uninstall.is_some(), |d| {
+                        let path = tool.path.clone();
+                        d.child(
+                            crate::ui::icon_button(
+                                ("installed-tool-uninstall", ix),
+                                IconName::Trash,
+                                "Uninstall…",
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.ask_uninstall(&path, window, cx),
+                            )),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1090,6 +1377,40 @@ fn command_menu(c: &Command, menu: PopupMenu) -> PopupMenu {
 
 #[cfg(test)]
 mod tests {
+    use super::{ConfigFound, Tool, Uninstall, uninstall_detail};
+
+    #[test]
+    fn the_question_shows_the_command_and_what_stays() {
+        let names = |n: usize| (1..=n).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let mut tool = Tool {
+            name: "thing".into(),
+            source: "Homebrew",
+            version: None,
+            since: None,
+            commands: names(2),
+            broken: false,
+            path: "/x".into(),
+            uninstall: None,
+        };
+        let how = Uninstall {
+            command: "brew uninstall --formula thing".into(),
+            notes: vec!["A note.".into()],
+        };
+        let config = ConfigFound {
+            tool: "Thing",
+            logins: true,
+            installed: true,
+            broken: false,
+            paths: vec!["/etc/thing".into()],
+        };
+        let text = uninstall_detail(&tool, &how, &[&config]);
+        assert!(text.contains("\n\nbrew uninstall --formula thing\n"));
+        assert!(text.contains("Commands that go: c1, c2.\nA note.\n"));
+        assert!(text.ends_with("Its settings stay and may hold logins: /etc/thing."));
+        tool.commands = names(9);
+        assert!(uninstall_detail(&tool, &how, &[]).contains("c1, c2, c3, c4, c5 and 4 more."));
+    }
+
     #[test]
     fn counts_read_with_commas() {
         assert_eq!(super::count(7), "7");

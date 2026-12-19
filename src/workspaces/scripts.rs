@@ -122,7 +122,13 @@ pub fn load(root: &Path) -> Option<Result<Vec<Script>, String>> {
 /// The line typed into the shell: the command, then its exit status
 /// written where the app looks for it.
 pub fn line(command: &str) -> String {
-    format!("{}; echo $? > \"${DONE_VARIABLE}\"", command.trim())
+    // (fish has its own name for the status, and refuses `$?`.)
+    #[cfg(unix)]
+    let fish = crate::installed::login_shell().ends_with("fish");
+    #[cfg(not(unix))]
+    let fish = false;
+    let status = if fish { "$status" } else { "$?" };
+    format!("{}; echo {status} > \"${DONE_VARIABLE}\"", command.trim())
 }
 
 /// What happened the last time a script was run on this machine.

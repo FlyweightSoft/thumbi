@@ -488,6 +488,16 @@ pub struct Tool {
     pub broken: bool,
     /// What to show in the file manager.
     pub path: PathBuf,
+    /// How its package manager removes it, when one can.
+    pub uninstall: Option<Uninstall>,
+}
+
+/// The command that removes a tool. Never run without asking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Uninstall {
+    pub command: String,
+    /// What to know first, a sentence each.
+    pub notes: Vec<String>,
 }
 
 /// Everything found.
@@ -506,6 +516,29 @@ pub struct Scan {
 }
 
 impl Scan {
+    /// The PATH that was looked through.
+    pub fn path(&self) -> Option<String> {
+        std::env::join_paths(self.folders.iter().map(|f| &f.path))
+            .ok()?
+            .into_string()
+            .ok()
+    }
+
+    /// The config a tool leaves behind when it is uninstalled.
+    pub fn config_of(&self, tool: &Tool) -> Vec<&ConfigFound> {
+        self.configs
+            .iter()
+            .filter(|found| {
+                KNOWN.iter().any(|k| {
+                    k.name == found.tool
+                        && k.commands
+                            .iter()
+                            .any(|c| tool.commands.iter().any(|own| own == c))
+                })
+            })
+            .collect()
+    }
+
     /// Commands that can't run.
     pub fn broken(&self) -> impl Iterator<Item = &Command> {
         self.commands.iter().filter(|c| c.problem.is_some())
@@ -600,7 +633,7 @@ fn terminal_path() -> (OsString, PathFrom) {
 
 /// The user's login shell: `$SHELL`, else the account's.
 #[cfg(unix)]
-fn login_shell() -> PathBuf {
+pub(crate) fn login_shell() -> PathBuf {
     if let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) {
         return shell.into();
     }
@@ -1156,21 +1189,239 @@ fn written(path: &Path) -> Option<SystemTime> {
     std::fs::symlink_metadata(path).ok()?.modified().ok()
 }
 
-/// Homebrew's note about an installed formula: whether it was asked for,
-/// and when it was installed.
-fn receipt(file: &Path) -> Option<(bool, Option<SystemTime>)> {
+/// Homebrew's note about an installed formula.
+struct Receipt {
+    /// The user asked for it; it isn't only there for another.
+    asked: bool,
+    at: Option<SystemTime>,
+    /// The formulae it needs, and those they need.
+    needs: Vec<String>,
+}
+
+fn receipt(file: &Path) -> Option<Receipt> {
     let text = std::fs::read_to_string(file).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    // (An old receipt may not say: shown rather than lost.)
-    let asked = value
-        .get("installed_on_request")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let at = value
-        .get("time")
-        .and_then(|v| v.as_u64())
-        .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
-    Some((asked, at))
+    Some(Receipt {
+        // (An old receipt may not say: shown rather than lost.)
+        asked: value
+            .get("installed_on_request")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        at: value
+            .get("time")
+            .and_then(|v| v.as_u64())
+            .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))),
+        needs: value
+            .get("runtime_dependencies")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.get("full_name")?.as_str())
+            // (A tap's formula is "owner/tap/name".)
+            .filter_map(|name| name.rsplit('/').next())
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
+/// Servers whose data outlives them.
+const DATABASES: &[&str] = &[
+    "mysql",
+    "mariadb",
+    "percona-server",
+    "postgresql",
+    "redis",
+    "valkey",
+    "mongodb-community",
+];
+
+/// What other tools and projects are run or built with.
+const RUNTIMES: &[&str] = &[
+    "node", "deno", "bun", "python", "ruby", "php", "perl", "go", "rust", "rustup", "openjdk",
+    "git", "nvm", "fnm", "volta", "pyenv", "rbenv", "asdf", "mise", "uv", "pipx", "pnpm", "yarn",
+];
+
+/// A package name that can go into a command as it is: what is read from
+/// the disk is never trusted to be one (nor to be an option).
+fn plain_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '@')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._+-/".contains(c))
+}
+
+/// How to call a program: by name when that is the copy wanted, else by
+/// its full path. None when it isn't there.
+fn call(commands: &[Command], name: &str, wanted: Option<&Path>) -> Option<String> {
+    let first = commands.iter().find(|c| c.name == name && c.found());
+    match (first, wanted) {
+        (Some(_), None) => Some(name.to_string()),
+        (Some(c), Some(wanted)) if c.path == wanted => Some(name.to_string()),
+        (_, Some(wanted)) => {
+            let meta = std::fs::metadata(wanted).ok()?;
+            executable(&meta).then(|| quote(wanted))
+        }
+        (None, None) => None,
+    }
+}
+
+/// "a, b and 3 more".
+fn some_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+    }
+}
+
+/// What to know before removing something by this name.
+fn cautions(name: &str) -> Vec<String> {
+    let base = name.split('@').next().unwrap_or(name);
+    let mut notes = Vec::new();
+    if DATABASES.contains(&base) {
+        notes.push(
+            "This is a database server: anything that uses it stops working. Its data files stay."
+                .to_string(),
+        );
+    }
+    if RUNTIMES.contains(&base) {
+        notes.push("Other tools and projects may be using it.".to_string());
+    }
+    notes
+}
+
+/// Homebrew's command for a formula or a cask.
+fn brew_uninstall(
+    commands: &[Command],
+    prefix: &Path,
+    name: &str,
+    cask: Option<&[String]>,
+    needed_by: &[String],
+    versions: usize,
+) -> Option<Uninstall> {
+    if cfg!(windows) || !plain_name(name) {
+        return None;
+    }
+    let brew = call(commands, "brew", Some(&prefix.join("bin/brew")))?;
+    let mut notes = Vec::new();
+    if !needed_by.is_empty() {
+        notes.push(format!(
+            "{} {} it, so Homebrew will probably refuse.",
+            some_of(needed_by),
+            if needed_by.len() == 1 {
+                "needs"
+            } else {
+                "need"
+            }
+        ));
+    }
+    if versions > 1 {
+        notes.push(format!(
+            "{versions} versions are installed. Only the one in use goes: uninstall again for the rest."
+        ));
+    }
+    notes.extend(cautions(name));
+    let kind = match cask {
+        Some(apps) => {
+            if !apps.is_empty() {
+                let apps: Vec<String> = apps.iter().map(|a| format!("{a}.app")).collect();
+                notes.push(format!("This removes {}.", some_of(&apps)));
+            }
+            "--cask"
+        }
+        None => {
+            notes.push("Homebrew also removes packages nothing needs any more.".to_string());
+            "--formula"
+        }
+    };
+    Some(Uninstall {
+        command: format!("{brew} uninstall {kind} {name}"),
+        notes,
+    })
+}
+
+/// The command of the package manager that isn't Homebrew.
+fn other_uninstall(
+    commands: &[Command],
+    source: &str,
+    name: &str,
+    own: &[&Command],
+) -> Option<Uninstall> {
+    // Only what its package manager knows by name.
+    if cfg!(windows) || !plain_name(name) || own.iter().all(|c| c.package.is_none()) {
+        return None;
+    }
+    let mut notes = cautions(name);
+    let command = match source {
+        "npm" => {
+            // Both come with Node.js and go with it.
+            if matches!(name, "npm" | "corepack") {
+                return None;
+            }
+            // Installed globally: linked from the `bin` beside its `lib`.
+            // (Not a project's own, nor one inside an app.)
+            let mut prefixes: Vec<PathBuf> = Vec::new();
+            for c in own {
+                let Some(prefix) = c
+                    .path
+                    .parent()
+                    .filter(|bin| bin.ends_with("bin"))
+                    .and_then(Path::parent)
+                else {
+                    continue;
+                };
+                if prefix.join("lib/node_modules").join(name).is_dir()
+                    && !prefixes.iter().any(|p| p == prefix)
+                {
+                    prefixes.push(prefix.to_path_buf());
+                }
+            }
+            let prefix = prefixes.first()?.clone();
+            // Linux distributions put their own packages here: they are
+            // the system package manager's to remove.
+            if prefix == Path::new("/usr") || prefix == Path::new("/") {
+                return None;
+            }
+            if let Some(other) = prefixes.get(1) {
+                notes.push(format!("Another copy stays in {}.", other.display()));
+            }
+            let modules = prefix.join("lib/node_modules");
+            let npm = call(commands, "npm", Some(&prefix.join("bin/npm")))
+                .or_else(|| call(commands, "npm", None))?;
+            let package = modules.join(name);
+            let locked = [
+                Some(package.as_path()),
+                package.parent(),
+                Some(prefix.join("bin").as_path()),
+            ]
+            .into_iter()
+            .any(|folder| !sudo_for(folder).is_empty());
+            // (-H: npm's logs don't end up root's in the home folder.)
+            let sudo = if locked { "sudo -H " } else { "" };
+            format!(
+                "{sudo}{npm} uninstall -g --prefix {} {name}",
+                quote(&prefix)
+            )
+        }
+        "uv" => format!("{} tool uninstall {name}", call(commands, "uv", None)?),
+        // (Installed for every user: not what `pipx uninstall` removes.)
+        "pipx"
+            if own
+                .iter()
+                .filter_map(|c| c.target.as_deref())
+                .any(|real| real.starts_with("/opt/pipx")) =>
+        {
+            return None;
+        }
+        "pipx" => format!("{} uninstall {name}", call(commands, "pipx", None)?),
+        "Cargo" => format!("{} uninstall {name}", call(commands, "cargo", None)?),
+        _ => return None,
+    };
+    if command.starts_with("sudo ") {
+        notes.push("The terminal will ask for your password.".to_string());
+    }
+    Some(Uninstall { command, notes })
 }
 
 /// What the user installed, and how many Homebrew formulae are only
@@ -1182,7 +1433,7 @@ fn find_tools(commands: &[Command], prefixes: &[PathBuf]) -> (Vec<Tool>, usize) 
     let mut brewed: HashSet<String> = HashSet::new();
     // The apps casks brought, whose commands lead into /Applications.
     let mut cask_apps: HashSet<String> = HashSet::new();
-    let brew_tool = |name: String, version, since, path, apps: &[String]| {
+    let brew_tool = |name: String, version, since, path, apps: &[String], uninstall| {
         let own: Vec<&Command> = commands
             .iter()
             .filter(|c| match (c.source, &c.package) {
@@ -1199,28 +1450,43 @@ fn find_tools(commands: &[Command], prefixes: &[PathBuf]) -> (Vec<Tool>, usize) 
             version,
             since,
             path,
+            uninstall,
         }
     };
     for prefix in prefixes {
+        let mut asked_for = Vec::new();
+        let mut needs: Vec<(String, Vec<String>)> = Vec::new();
         for (name, folder) in subfolders(&prefix.join("Cellar")) {
             // Several versions may be kept: the newest stands for them.
             let versions: Vec<_> = subfolders(&folder)
                 .into_iter()
                 .filter_map(|(version, path)| {
-                    let (asked, at) = receipt(&path.join("INSTALL_RECEIPT.json"))?;
-                    Some((at, version, path, asked))
+                    let note = receipt(&path.join("INSTALL_RECEIPT.json"))?;
+                    Some((version, path, note))
                 })
                 .collect();
-            let asked = versions.iter().any(|v| v.3);
-            let Some((at, version, path, _)) = versions.into_iter().max_by_key(|v| v.0) else {
+            let kept = versions.len();
+            let asked = versions.iter().any(|v| v.2.asked);
+            let Some((version, path, note)) = versions.into_iter().max_by_key(|v| v.2.at) else {
                 continue;
             };
             brewed.insert(name.clone());
             if asked {
-                tools.push(brew_tool(name, Some(version), at, path, &[]));
+                asked_for.push((name.clone(), version, note.at, path, kept));
             } else {
                 dependencies += 1;
             }
+            needs.push((name, note.needs));
+        }
+        for (name, version, at, path, kept) in asked_for {
+            let mut needed_by: Vec<String> = needs
+                .iter()
+                .filter(|(other, needs)| *other != name && needs.contains(&name))
+                .map(|(other, _)| other.clone())
+                .collect();
+            needed_by.sort();
+            let uninstall = brew_uninstall(commands, prefix, &name, None, &needed_by, kept);
+            tools.push(brew_tool(name, Some(version), at, path, &[], uninstall));
         }
         // Casks are always asked for.
         for (name, folder) in subfolders(&prefix.join("Caskroom")) {
@@ -1236,7 +1502,8 @@ fn find_tools(commands: &[Command], prefixes: &[PathBuf]) -> (Vec<Tool>, usize) 
                 .into_iter()
                 .filter_map(|(n, _)| n.strip_suffix(".app").map(str::to_string))
                 .collect();
-            tools.push(brew_tool(name, Some(version), at, path, &apps));
+            let uninstall = brew_uninstall(commands, prefix, &name, Some(&apps), &[], 1);
+            tools.push(brew_tool(name, Some(version), at, path, &apps, uninstall));
             cask_apps.extend(apps);
         }
     }
@@ -1265,6 +1532,7 @@ fn find_tools(commands: &[Command], prefixes: &[PathBuf]) -> (Vec<Tool>, usize) 
         let mut names: Vec<String> = own.iter().map(|c| c.name.clone()).collect();
         names.dedup();
         tools.push(Tool {
+            uninstall: other_uninstall(commands, source, &name, &own),
             name,
             source,
             version: own.iter().find_map(|c| c.version.clone()),
@@ -1651,6 +1919,143 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn knows_how_each_tool_is_uninstalled() {
+        let dir = base();
+        let brew = dir.join("brew");
+        program(&brew.join("bin/brew"), "x");
+        for (name, needs) in [("webp", ""), ("mysql@8", ""), ("ffmpeg", "webp")] {
+            let at = brew.join("Cellar").join(name).join("1");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(
+                at.join("INSTALL_RECEIPT.json"),
+                format!(
+                    r#"{{"installed_on_request":true,"runtime_dependencies":[{{"full_name":"a/tap/{needs}"}}]}}"#
+                ),
+            )
+            .unwrap();
+        }
+        // An older version that was kept.
+        let old = brew.join("Cellar/mysql@8/0");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("INSTALL_RECEIPT.json"), "{}").unwrap();
+        std::fs::create_dir_all(brew.join("Caskroom/codium/1.9/Codium.app")).unwrap();
+        // A folder that would read as an option.
+        std::fs::create_dir_all(brew.join("Caskroom/--force/1")).unwrap();
+
+        // npm's global folder, uv's tools, and a file of the user's own.
+        let usr = dir.join("my usr");
+        let bin = usr.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (package, command) in [("@x/cli", "x"), ("npm", "npm")] {
+            let file = usr.join("lib/node_modules").join(package).join(command);
+            program(&file, "x");
+            symlink(&file, bin.join(command)).unwrap();
+        }
+        program(&dir.join("uv/tools/audio/bin/play"), "x");
+        symlink(dir.join("uv/tools/audio/bin/play"), bin.join("play")).unwrap();
+        program(&bin.join("uv"), "x");
+        // A project's own command on the PATH isn't a global one.
+        program(&dir.join("site/node_modules/vite/vite"), "x");
+        let project = dir.join("site/node_modules/.bin");
+        std::fs::create_dir_all(&project).unwrap();
+        symlink("../vite/vite", project.join("vite")).unwrap();
+
+        // The same package in a second Node.js, later on the PATH.
+        let second = dir.join("second");
+        program(&second.join("lib/node_modules/@x/cli/x"), "x");
+        std::fs::create_dir_all(second.join("bin")).unwrap();
+        symlink(
+            second.join("lib/node_modules/@x/cli/x"),
+            second.join("bin/x"),
+        )
+        .unwrap();
+
+        let path = std::env::join_paths([bin.clone(), project, second.join("bin")]).unwrap();
+        let scan = scan_path(&path, &dir);
+        assert_eq!(scan.path().map(OsString::from), Some(path));
+        let (tools, _) = find_tools(&scan.commands, std::slice::from_ref(&brew));
+        let how = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .uninstall
+                .clone()
+        };
+        let command = |name: &str| how(name).map(|u| u.command);
+        let brew_path = brew.join("bin/brew").display().to_string();
+        assert_eq!(
+            command("webp"),
+            Some(format!("{brew_path} uninstall --formula webp"))
+        );
+        assert!(how("webp").unwrap().notes[0].starts_with("ffmpeg needs it"));
+        let notes = how("mysql@8").unwrap().notes;
+        assert!(notes[0].starts_with("2 versions are installed"));
+        assert!(notes[1].contains("database"));
+        assert_eq!(
+            command("codium"),
+            Some(format!("{brew_path} uninstall --cask codium"))
+        );
+        assert_eq!(how("codium").unwrap().notes, ["This removes Codium.app."]);
+        assert_eq!(command("--force"), None);
+        assert_eq!(
+            command("@x/cli"),
+            Some(format!(
+                "npm uninstall -g --prefix '{}' @x/cli",
+                usr.display()
+            ))
+        );
+        assert_eq!(
+            how("@x/cli").unwrap().notes,
+            [format!("Another copy stays in {}.", second.display())]
+        );
+        assert_eq!(command("audio"), Some("uv tool uninstall audio".into()));
+        // Node's own, a project's, and a plain file: nothing to run.
+        assert_eq!(command("npm"), None);
+        assert_eq!(command("vite"), None);
+        assert_eq!(command("uv"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn leaves_the_systems_packages_alone() {
+        let command = |name: &str, path: &str, target: &str, package: Option<&str>| Command {
+            name: name.into(),
+            path: path.into(),
+            folder: 0,
+            target: Some(target.into()),
+            source: "",
+            package: package.map(str::to_string),
+            version: None,
+            problem: None,
+            hidden_by: None,
+        };
+        let pipx = command("pipx", "/usr/bin/pipx", "/usr/bin/pipx", None);
+        let own = command("a", "/h/bin/a", "/h/pipx/venvs/a/bin/a", Some("a"));
+        let every = command(
+            "a",
+            "/usr/local/bin/a",
+            "/opt/pipx/venvs/a/bin/a",
+            Some("a"),
+        );
+        let how = |c: &Command| {
+            other_uninstall(std::slice::from_ref(&pipx), "pipx", "a", &[c]).map(|u| u.command)
+        };
+        assert_eq!(how(&own), Some("pipx uninstall a".into()));
+        assert_eq!(how(&every), None);
+    }
+
+    #[test]
+    fn only_plain_names_go_into_a_command() {
+        for good in ["helm", "@x/cli", "openjdk@21", "llama.cpp", "g++"] {
+            assert!(plain_name(good), "{good}");
+        }
+        for bad in ["", "--force", "a b", "a;b", "$(x)", "a\nb", "a'b", "/etc"] {
+            assert!(!plain_name(bad), "{bad}");
+        }
     }
 
     #[test]

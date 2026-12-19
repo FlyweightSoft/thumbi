@@ -222,9 +222,9 @@ Each one runs in a terminal tab with the profile you pick. A script with `undo` 
 
 **Installed Tools** (on the start screen, in the Tools menu and the command palette) shows what your terminal can run: every command on the PATH your login shell sets up, where each one came from (Homebrew, npm, Cargo, rustup, uv, an app, the system) with its version, and the config folders the well-known CLIs keep in your home folder, marked when they can hold logins.
 
-**My Tools** leaves out the system's commands and the packages Homebrew only pulled in for others: one row for each tool you installed, with its version and when it was installed or last updated, the newest first.
+**My Tools** leaves out the system's commands and the packages Homebrew only pulled in for others: one row for each tool you installed, with its version and when it was installed or last updated, the newest first. **Uninstall…** (the bin on a row, on macOS and Linux) is there for what Homebrew, npm, uv, pipx or Cargo installed: it shows the exact command and what stays behind, asks, and then types it into a terminal in the popup, where you see it work and enter your password if it needs one. Settings folders are never deleted.
 
-The **Problems** tab lists what's wrong: links to programs that were uninstalled, files that aren't marked as programs, scripts whose interpreter is missing, PATH folders that are missing or repeated, and copies hidden by another one earlier on the PATH. Each fix is a command you copy and run yourself. Nothing listed is run, and no config file is opened.
+The **Problems** tab lists what's wrong: links to programs that were uninstalled, files that aren't marked as programs, scripts whose interpreter is missing, PATH folders that are missing or repeated, and copies hidden by another one earlier on the PATH. Each fix is a command you copy and run yourself. Nothing listed is run by looking at it, and no config file is opened.
 
 ## Across the app
 
