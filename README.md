@@ -133,6 +133,8 @@ And it's built the way developers like their tools:
 
 The home page opens with what you used last, one click (or <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd>) away, and your workspaces below it. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
 
+Connections, Local Services and Installed Tools open in windows of their own. Keep them beside your work or on a second screen; a connection you pick there opens in the main window, which asks first if unsaved work would go.
+
 <img src="docs/screenshots/connections.png" alt="Saved connections across PostgreSQL, MySQL, Redis and MongoDB" width="100%">
 
 ## Databases
@@ -226,7 +228,7 @@ Each one runs in a terminal tab with the profile you pick. A script with `undo` 
 
 ## Installed Tools
 
-**Installed Tools** (on the start screen, in the Tools menu and the command palette) shows what your terminal can run: every command on the PATH your login shell sets up, where each one came from (Homebrew, npm, Cargo, rustup, uv, an app, the system) with its version, and the config folders the well-known CLIs keep in your home folder, marked when they can hold logins.
+**Installed Tools** (on the home page, in the Tools menu and the command palette) shows what your terminal can run: every command on the PATH your login shell sets up, where each one came from (Homebrew, npm, Cargo, rustup, uv, an app, the system) with its version, and the config folders the well-known CLIs keep in your home folder, marked when they can hold logins.
 
 **My Tools** leaves out the system's commands and the packages Homebrew only pulled in for others: one row for each tool you installed, with its version and when it was installed or last updated, the newest first. **Uninstall…** (the bin on a row, on macOS and Linux) is there for what Homebrew, npm, uv, pipx or Cargo installed: it shows the exact command and what stays behind, asks, and then types it into a terminal in the popup, where you see it work and enter your password if it needs one. Settings folders are never deleted.
 

@@ -330,7 +330,7 @@ impl ThumbiApp {
                 Ok::<_, String>((users, databases))
             }
             .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match loaded {
                     Ok((users, databases)) => {
                         let ix = select
@@ -459,7 +459,7 @@ impl ThumbiApp {
                     }
                 }
             }
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match failed {
                     None => {
                         let verb = if creating { "Created" } else { "Saved" };
@@ -512,7 +512,7 @@ impl ThumbiApp {
                 return;
             }
             let r = db::run_exec(&pool, &mongo_users::drop_command(&m)).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match r {
                     Ok(_) => {
                         this.toast(true, format!("Dropped user {label}"));
@@ -547,7 +547,7 @@ impl ThumbiApp {
                 Ok::<_, String>((mysql_users::accounts_from(&users, &grants), databases))
             }
             .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match loaded {
                     Ok((accounts, databases)) => {
                         let ix = select
@@ -691,7 +691,7 @@ impl ThumbiApp {
                     }
                 }
             }
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match failed {
                     None => {
                         let verb = if creating { "Created" } else { "Saved" };
@@ -746,7 +746,7 @@ impl ThumbiApp {
                 return;
             }
             let r = db::run_exec(&pool, &mysql_users::drop_statement(&a)).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match r {
                     Ok(_) => {
                         this.toast(true, format!("Dropped user {label}"));
@@ -768,7 +768,7 @@ impl ThumbiApp {
         };
         cx.spawn_in(window, async move |this, cx| {
             let rows = db::run_query_rows(&pool, SQL_ROLES, 5_000).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match rows {
                     Ok(rows) => {
                         let roles: Vec<RoleAttrs> = rows.iter().map(RoleAttrs::from_json).collect();
@@ -885,7 +885,7 @@ impl ThumbiApp {
         }
         cx.spawn_in(window, async move |this, cx| {
             let r = db::execute_batch(&pool, stmts).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match r {
                     Ok(_) => {
                         this.toast(true, format!("Saved role {name}"));
@@ -926,7 +926,7 @@ impl ThumbiApp {
                 return;
             }
             let r = db::run_exec(&pool, &format!("DROP ROLE {}", db::quote_ident(&name))).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match r {
                     Ok(_) => {
                         this.toast(true, format!("Dropped role {name}"));

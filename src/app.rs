@@ -25,6 +25,7 @@ use crate::grid::{self, GridDelegate};
 use crate::icons::DbIcon;
 use crate::palette::{PaletteMode, PaletteOverlay};
 use crate::structure::{self, StructureDelegate};
+use crate::tool_window::{InMain as _, SubscribeHere as _};
 
 #[path = "app_agent.rs"]
 mod agent_panel;
@@ -79,6 +80,8 @@ mod scripts_view;
 mod servers_view;
 #[path = "app_tools.rs"]
 mod tools;
+#[path = "app_tools_win.rs"]
+mod tools_win;
 #[path = "app_topbar.rs"]
 mod topbar;
 #[path = "app_tree.rs"]
@@ -325,8 +328,17 @@ pub struct ThumbiApp {
     focus: FocusHandle,
     /// Floating command palette / quick-open.
     pub palette: Option<PaletteOverlay>,
-    /// The saved-connections manager (groups, tags, search) is open.
-    pub conn_manager: bool,
+    /// The main window, which the app belongs to.
+    pub own_window: Option<AnyWindowHandle>,
+    /// The search box of the Connections window, while that is open.
+    conn_find: Option<(Entity<InputState>, Subscription)>,
+    /// The connection (by id) being switched to, until it is up or has
+    /// failed. Another one picked meanwhile takes its place.
+    switching: Option<String>,
+    /// "Switch to …?" is on screen.
+    switch_asked: bool,
+    /// Toasts for the windows beside the main one.
+    tool_toasts: Vec<(crate::tool_window::ToolKind, Option<bool>, String)>,
     /// Which screen the window is currently sized for (small welcome window
     /// or large workspace); `render` resizes when the screen changes.
     sized_for: AppScreen,
@@ -343,13 +355,11 @@ pub struct ThumbiApp {
     /// Leaving full screen for the welcome window; a watcher is running.
     leaving_fullscreen: bool,
     /// Set on connect: the next render empties the connection search, which
-    /// the manager and the connections-tree sidebar share.
+    /// the home page and the connections-tree sidebar share.
     clear_conn_search: bool,
     /// Connections tree: the connected connection's objects are folded away
     /// (clicking its row toggles this; a new connection starts unfolded).
     pub(super) active_conn_folded: bool,
-    /// Set when the connection manager opens: the next render focuses its search.
-    pub(super) focus_conn_search: bool,
     /// Runs parallel to the currently rendered command items.
     pub palette_runs: Vec<crate::palette::RunFn>,
     /// Known tables for quick-open (filled in Phase 5).
@@ -530,7 +540,11 @@ impl ThumbiApp {
             server_label: None,
             focus: cx.focus_handle(),
             palette: None,
-            conn_manager: false,
+            own_window: None,
+            conn_find: None,
+            switching: None,
+            switch_asked: false,
+            tool_toasts: Vec::new(),
             sized_for: AppScreen::Connection,
             server: None,
             cluster: None,
@@ -540,7 +554,6 @@ impl ThumbiApp {
             leaving_fullscreen: false,
             clear_conn_search: false,
             active_conn_folded: false,
-            focus_conn_search: false,
             palette_runs: Vec::new(),
             tables: Vec::new(),
             pending_table: None,
@@ -654,12 +667,6 @@ impl ThumbiApp {
     fn home_place(&self) -> &'static str {
         if self.form.busy {
             "Connecting…"
-        } else if self.installed.shown() {
-            "Installed Tools"
-        } else if self.servers.shown() {
-            "Local Services"
-        } else if self.conn_manager {
-            "Connections"
         } else if self.ws_new.is_some() {
             "New Workspace"
         } else if self.collection.is_some() {
@@ -1207,7 +1214,6 @@ impl ThumbiApp {
             self.form.load(&conn, window, cx);
             cx.notify();
             if double {
-                self.conn_manager = false;
                 self.connect_now(window, cx);
             }
         }
@@ -1519,7 +1525,7 @@ impl ThumbiApp {
         ));
         let state = grid::new_state(delegate, window, cx);
         // Double-click a cell → in-place editor (row turns orange).
-        let sub = cx.subscribe_in(
+        let sub = cx.subscribe_here(
             &state,
             window,
             |this, state, ev: &TableEvent, window, cx| match ev {
@@ -1530,7 +1536,7 @@ impl ThumbiApp {
                     if let Some(to) = this.drill_target(state, r, c, cx) {
                         let id = state.entity_id();
                         cx.spawn_in(window, async move |weak, cx| {
-                            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                                 this.drill_open_from(id, to, window, cx)
                             });
                         })
@@ -1708,7 +1714,7 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                 // (Only if the tabs are still the ones that were asked about.)
                 if this.tabs.len() == before {
                     this.close_tabs_now(ix, which, cx);
@@ -1765,7 +1771,7 @@ impl ThumbiApp {
                 if !answer.await {
                     return;
                 }
-                let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                     if ix < this.tabs.len() {
                         this.close_tab_at(ix, cx);
                         this.focus.focus(window, cx);
@@ -1804,7 +1810,7 @@ impl ThumbiApp {
         let before = self.tabs.len();
         cx.spawn_in(window, async move |weak, cx| {
             let answer = answer.await;
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                 // (Only if the tab is still the one that was asked about.)
                 if this.tabs.len() != before {
                     return;
@@ -1905,7 +1911,7 @@ impl ThumbiApp {
             result.clone(),
         );
         // Double-click an editable result cell → in-place editor.
-        tab.subs.push(cx.subscribe_in(
+        tab.subs.push(cx.subscribe_here(
             &result,
             window,
             |_this, st, ev: &TableEvent, window, cx| {
@@ -2856,11 +2862,7 @@ impl ThumbiApp {
     }
 
     pub fn palette_switch_connection(&mut self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.screen == AppScreen::Workspace {
-            self.switch_connection_guarded(ix, w, cx);
-        } else {
-            self.on_pick_saved(ix, true, w, cx);
-        }
+        self.open_saved(ix, w, cx);
     }
 
     /// Confirm handler for the overlay (called via the ThumbiHandle global).
@@ -2953,20 +2955,23 @@ impl ThumbiApp {
     /// close. The app stays in the Dock; clicking it brings the window back.
     /// Returns whether the window may close now.
     pub fn on_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.installed.shown() {
-            self.close_installed(cx);
-            return false;
-        }
-        if self.servers.shown() {
-            self.close_servers_page(cx);
-            return false;
-        }
         if self.screen != AppScreen::Connection {
             self.disconnect_guarded(window, cx);
             return false;
         }
         if self.collection.is_some() {
             self.close_collection(cx);
+            return false;
+        }
+        // The other windows close with this one: not in the middle of that.
+        if self.uninstalling() {
+            crate::tool_window::open(crate::tool_window::ToolKind::Installed, cx);
+            self.toast_in(
+                crate::tool_window::ToolKind::Installed,
+                false,
+                "Wait for the uninstall to end, or stop it",
+                cx,
+            );
             return false;
         }
         true
@@ -3031,6 +3036,7 @@ impl ThumbiApp {
     }
 
     pub fn run_disconnect(this: &mut ThumbiApp, _w: &mut Window, cx: &mut Context<ThumbiApp>) {
+        this.switching = None;
         this.pool = None;
         this.tunnel = None;
         this.lsp = None;
@@ -3054,7 +3060,6 @@ impl ThumbiApp {
         // back on the welcome screen it would read as still in progress.
         this.form.notice = None;
         this.form.busy = false;
-        this.conn_manager = false;
         cx.notify();
     }
 
@@ -3066,6 +3071,7 @@ impl ThumbiApp {
         password: &str,
         cx: &mut Context<Self>,
     ) {
+        self.switching = None;
         match opened {
             db::Opened::Database(connected) => self.connected_with(connected, conn, password, cx),
             db::Opened::Server(session) => self.server_opened(session, conn, cx),
@@ -3111,7 +3117,6 @@ impl ThumbiApp {
         self.databases.clear();
         self.reset_workspace();
         self.clear_conn_search = true;
-        self.conn_manager = false;
         db::remember_last_connection(conn);
         self.touch_last_used(&conn.id);
         // (No password kept: the one session is shared.)
@@ -3160,7 +3165,6 @@ impl ThumbiApp {
         if !same {
             self.reset_workspace();
         }
-        self.conn_manager = false;
         let db::Connected {
             pool,
             tunnel,
@@ -3638,13 +3642,6 @@ impl ThumbiApp {
         } else if self.ws_new.is_some() {
             self.ws_new = None;
             cx.notify();
-        } else if self.installed.shown() {
-            self.close_installed(cx);
-        } else if self.servers.shown() {
-            self.close_servers_page(cx);
-        } else if self.conn_manager {
-            self.conn_manager = false;
-            cx.notify();
         } else if self.migrate.as_ref().is_some_and(|m| !m.importing()) {
             self.migrate = None;
             cx.notify();
@@ -3713,6 +3710,7 @@ impl ThumbiApp {
         let t = cx.theme();
         let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
         let detail = connection_detail(conn);
+        let id = conn.id.clone();
         let tint: Option<gpui::Hsla> = conn.status_rgb().map(|c| rgb(c).into());
         // One connection in several workspaces (a server many projects
         // run on) says so: how many, and on hover which.
@@ -3883,9 +3881,7 @@ impl ThumbiApp {
                     ),
             )
             .child(div().flex_none().flex().items_center().child(trailing))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.on_pick_saved(ix, true, window, cx);
-            }))
+            .on_click(move |_, _, cx| Self::open_in_main(id.clone(), cx))
             .context_menu(move |menu, window, cx| Self::connection_menu(ix, menu, window, cx))
             .into_any_element()
     }
@@ -4344,15 +4340,24 @@ impl ThumbiApp {
         // Connect first: the current workspace stays (tabs and all) until
         // the new connection is up. A missing / wrong password opens the
         // connection's form to enter it instead of leaving you disconnected.
-        self.conn_manager = false;
+        self.switching = Some(conn.id.clone());
         self.status_line = format!("Connecting to {}…", conn.name);
+        // (A server's page has no status bar to say it in.)
+        if self.screen != AppScreen::Workspace {
+            self.toast_info(format!("Connecting to {}…", conn.name));
+        }
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
             let password =
                 crate::conn::ConnectionForm::password_in_background(cx, &conn.id, String::new())
                     .await;
             let result = db::open(conn.clone(), password.clone(), None).await;
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
+                // Another was picked meanwhile, or the user disconnected.
+                if this.switching.as_ref() != Some(&conn.id) {
+                    return;
+                }
+                this.switching = None;
                 this.status_line.clear();
                 match result {
                     Ok(c) => {
@@ -4923,7 +4928,7 @@ impl ThumbiApp {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(100))
                             .await;
-                        let out = this.update_in(cx, |_, window, _| !window.is_fullscreen());
+                        let out = this.update_main(cx, |_, window, _| !window.is_fullscreen());
                         if !matches!(out, Ok(false)) {
                             break;
                         }
@@ -4931,7 +4936,7 @@ impl ThumbiApp {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(150))
                         .await;
-                    let _ = this.update_in(cx, |this, _, cx| {
+                    let _ = this.update_main(cx, |this, _, cx| {
                         this.leaving_fullscreen = false;
                         cx.notify();
                     });
@@ -4963,7 +4968,7 @@ impl ThumbiApp {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(350))
                     .await;
-                let _ = this.update_in(cx, |this, window, _| {
+                let _ = this.update_main(cx, |this, window, _| {
                     if !matches!(this.screen, AppScreen::Connection) && !window.is_fullscreen() {
                         window.toggle_fullscreen();
                     }
@@ -4988,7 +4993,7 @@ impl Render for ThumbiApp {
         };
         // The one search box says what it searches where it is shown.
         let home = self.screen == AppScreen::Connection && self.collection.is_none();
-        let search_hint = if home && !self.conn_manager {
+        let search_hint = if home {
             "Find a connection or workspace…"
         } else {
             "Search connections…"
@@ -5002,21 +5007,16 @@ impl Render for ThumbiApp {
             window.set_window_title(&title);
             self.window_title = title;
         }
-        // A search typed in the connection manager must not keep filtering
-        // the connections tree after it connected.
         if std::mem::take(&mut self.leave_local) && self.local_shown() {
             Self::run_disconnect(self, window, cx);
         }
-        self.part_searches();
+        // What found a connection on the home page must not go on filtering
+        // the connections tree.
         if std::mem::take(&mut self.clear_conn_search)
             && !self.conn_search.read(cx).value().is_empty()
         {
             self.conn_search
                 .update(cx, |s, cx| s.set_value("", window, cx));
-        }
-        if std::mem::take(&mut self.focus_conn_search) && self.conn_manager {
-            let handle = self.conn_search.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
         }
         // The sidebar highlight follows the active tab (none when no table
         // tab is active); a click or right-click in between still moves it.
@@ -5133,7 +5133,6 @@ impl Render for ThumbiApp {
             .on_action(cx.listener(|this, _: &RunCurrent, w, cx| {
                 this.run_action(crate::sql::RunScope::Current, w, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenConnections, _, cx| this.toggle_conn_manager(cx)))
             .on_action(cx.listener(|this, _: &GridEdit, w, cx| {
                 // Enter edits the framed cell in the Structure / Index views too.
                 if let Some(WorkspaceTab::Grid(g)) =
@@ -5344,7 +5343,6 @@ impl Render for ThumbiApp {
                 }),
             )
             .on_action(cx.listener(|this, _: &ImportSshConfig, _, cx| this.import_ssh_config(cx)))
-            .on_action(cx.listener(|this, _: &InstalledTools, w, cx| this.open_installed(w, cx)))
             .on_action(
                 cx.listener(|this, _: &NewWorkspace, window, cx| this.new_workspace(window, cx)),
             )
@@ -5461,20 +5459,8 @@ impl Render for ThumbiApp {
                 d.child(self.render_status_bar(cx))
             })
             // Overlays paint after the grid's late-painted cell handles.
-            .when_some(
-                self.conn_manager.then(|| self.render_conn_manager(cx)),
-                |this, m| this.child(gpui::deferred(m).with_priority(4)),
-            )
-            // Local Services and New Workspace are popups too: the page
-            // beside the sidebar is for workspaces alone.
-            .when_some(
-                self.servers.shown().then(|| self.render_servers_page(cx)),
-                |this, m| this.child(gpui::deferred(m).with_priority(4)),
-            )
-            .when_some(
-                self.installed.shown().then(|| self.render_installed(cx)),
-                |this, m| this.child(gpui::deferred(m).with_priority(4)),
-            )
+            // New Workspace is a popup: the page beside the sidebar is for
+            // workspaces alone.
             .when_some(
                 self.ws_new.is_some().then(|| self.render_new_workspace(cx)),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),

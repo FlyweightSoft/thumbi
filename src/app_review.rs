@@ -501,7 +501,7 @@ impl ThumbiApp {
             InputState::new(window, cx).placeholder("https://github.com/owner/repo/pull/12")
         });
         let link_sub =
-            cx.subscribe_in(
+            cx.subscribe_here(
                 &link,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
@@ -516,16 +516,17 @@ impl ThumbiApp {
             );
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in files and changes…"));
-        let search_sub = cx.subscribe_in(
-            &search,
-            window,
-            |this, _, ev: &InputEvent, _, cx| match ev {
-                InputEvent::Change => this.relist(cx),
-                // On to the files found.
-                InputEvent::PressEnter { .. } => this.next_match(cx),
-                _ => {}
-            },
-        );
+        let search_sub =
+            cx.subscribe_here(
+                &search,
+                window,
+                |this, _, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::Change => this.relist(cx),
+                    // On to the files found.
+                    InputEvent::PressEnter { .. } => this.next_match(cx),
+                    _ => {}
+                },
+            );
         let id = crate::workspaces::env::new_id();
         let focus = cx.focus_handle();
         focus.focus(window, cx);

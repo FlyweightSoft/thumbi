@@ -1,14 +1,14 @@
-//! Installed Tools (child module of `app`): a popup over the window, as
-//! Local Services is, showing what [`crate::installed`] found on this
+//! Installed Tools (child module of `app`; its window is
+//! [`crate::tool_window`]), showing what [`crate::installed`] found on this
 //! computer: the problems first, then every command on the terminal's
 //! PATH, the config the well-known tools keep, and the PATH itself.
 //!
 //! Nothing found here is run and no config file is opened: a fix is
 //! copied for the user to paste into a terminal. The one thing that
 //! changes the computer is Uninstall, which shows its command, asks, and
-//! types it into a terminal here in the popup, where the user sees it
+//! types it into a terminal here in the window, where the user sees it
 //! work. (Not one of the app's terminal tabs: those take the place of an
-//! open database or server, and the popup opens over any of them.)
+//! open database or server, and this opens beside any of them.)
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,11 +19,12 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::installed::{Command, ConfigFound, Folder, Scan, Tool, Uninstall};
+use crate::tool_window::{self, ToolKind};
 
 /// How long a tool is marked New after it is installed or updated.
 const NEW: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The page of the popup in front.
+/// The page in front.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
@@ -55,10 +56,9 @@ impl Narrow {
     }
 }
 
-/// What the popup keeps between frames.
+/// What the window keeps between frames.
 #[derive(Default)]
 pub(super) struct InstalledState {
-    shown: bool,
     scan: Option<Arc<Scan>>,
     scanning: bool,
     tab: Tab,
@@ -94,11 +94,7 @@ fn removals_folder() -> PathBuf {
     crate::db::connections_path().with_file_name("uninstall-runs")
 }
 
-impl InstalledState {
-    pub(super) fn shown(&self) -> bool {
-        self.shown
-    }
-}
+impl InstalledState {}
 
 /// 2057 as "2,057".
 fn count(n: usize) -> String {
@@ -186,46 +182,47 @@ fn copy(text: String, what: &str, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     let what = what.to_string();
     with_app(cx, move |app, cx| {
-        app.toast(true, what);
-        cx.notify();
+        app.toast_in(ToolKind::Installed, true, what, cx)
     });
 }
 
 impl ThumbiApp {
-    pub(super) fn open_installed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // One popup at a time.
-        self.close_servers_page(cx);
-        self.conn_manager = false;
-        self.ws_new = None;
-        if self.installed.search.is_none() {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Search names, packages and folders…")
-            });
-            let sub = cx.subscribe(&input, |_, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            });
-            self.installed.search = Some((input, sub));
-        }
-        self.installed.shown = true;
-        // One that ended while the popup was closed has been told of.
-        if self
-            .installed
-            .removal
-            .as_ref()
-            .is_some_and(|r| r.code.is_some())
-        {
-            self.installed.removal = None;
-        }
+    pub(super) fn installed_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search names, packages and folders…")
+        });
+        let sub = cx.subscribe(&input, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.installed.search = Some((input, sub));
         // Looked at again each time it opens: tools come and go.
         self.rescan_installed(cx);
-        cx.notify();
     }
 
-    pub(super) fn close_installed(&mut self, cx: &mut Context<Self>) {
-        self.installed.shown = false;
-        cx.notify();
+    /// (An uninstall under way goes on without the window.)
+    pub(super) fn installed_closed(&mut self) {
+        self.installed.search = None;
+        // One that has ended has been told of.
+        if !self.uninstalling() {
+            self.installed.removal = None;
+        }
+    }
+
+    /// An uninstall is running.
+    pub(super) fn uninstalling(&self) -> bool {
+        let run = self.installed.removal.as_ref();
+        run.is_some_and(|r| r.code.is_none())
+    }
+
+    /// The search box, on the pages that have it.
+    pub(super) fn installed_search(&self) -> Option<Entity<InputState>> {
+        let searchable = matches!(self.installed.tab, Tab::Mine | Tab::Commands | Tab::Config)
+            && self.installed.removal.is_none()
+            && self.installed.scan.is_some();
+        let (input, _) = self.installed.search.as_ref()?;
+        searchable.then(|| input.clone())
     }
 
     /// The copy of a command the terminal runs, as the last look found it:
@@ -284,15 +281,17 @@ impl ThumbiApp {
             cx,
         );
         let name = tool.name.clone();
-        cx.spawn_in(window, async move |weak, cx| {
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
             if !answer.await {
                 return;
             }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
-                if let Err(e) = this.run_uninstall(name, &uninstall.command, &scan, window, cx) {
-                    this.toast(false, e);
-                    cx.notify();
-                }
+            cx.update(|cx| {
+                tool_window::open_with(ToolKind::Installed, cx, move |this, window, cx| {
+                    let done = this.run_uninstall(name, &uninstall.command, &scan, window, cx);
+                    if let Err(e) = done {
+                        this.toast_in(ToolKind::Installed, false, e, cx);
+                    }
+                });
             });
         })
         .detach();
@@ -335,7 +334,6 @@ impl ThumbiApp {
             marker,
             code: None,
         });
-        self.installed.shown = true;
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             loop {
@@ -366,13 +364,20 @@ impl ThumbiApp {
         run.code = Some(code);
         let name = run.name.clone();
         if code == 0 {
-            self.toast(true, format!("Uninstalled {name}"));
+            self.toast_in(ToolKind::Installed, true, format!("Uninstalled {name}"), cx);
+            // Told of in the main window: opened again, this one shows the
+            // list, not a terminal that has ended.
+            if !tool_window::is_open(ToolKind::Installed, cx) {
+                self.installed.removal = None;
+            }
         } else {
-            self.toast(false, format!("{name} wasn't uninstalled"));
-            // Keep what the terminal says in front.
-            self.installed.shown = true;
+            let msg = format!("{name} wasn't uninstalled");
+            self.toast_in(ToolKind::Installed, false, msg, cx);
+            // Show what the terminal says.
+            if !tool_window::is_open(ToolKind::Installed, cx) {
+                tool_window::open(ToolKind::Installed, cx);
+            }
         }
-        cx.notify();
         false
     }
 
@@ -380,7 +385,8 @@ impl ThumbiApp {
     /// that is still running.
     fn leave_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.installed.removal = None;
-        self.focus.focus(window, cx);
+        // (The window takes the focus the terminal had.)
+        window.blur(cx);
         self.rescan_installed(cx);
         cx.notify();
     }
@@ -456,9 +462,7 @@ impl ThumbiApp {
     }
 
     pub(super) fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::ui::SheetIn as _;
-        let t = cx.theme();
-        let muted = t.muted_foreground;
+        let muted = cx.theme().muted_foreground;
         let scan = self.installed.scan.clone();
         let sub = match (&scan, self.installed.scanning) {
             (None, _) => "Looking at your terminal's PATH…".to_string(),
@@ -472,27 +476,10 @@ impl ThumbiApp {
                 if scanning { " · looking again…" } else { "" }
             ),
         };
-        let header = crate::ui::sheet_header(
-            crate::ui::icon_tile(IconName::Wrench, None, cx),
-            "Installed Tools",
-            sub,
-            crate::ui::APP_TINT,
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    crate::ui::icon_button("installed-rescan", IconName::RefreshCw, "Look Again")
-                        .disabled(self.installed.scanning)
-                        .on_click(cx.listener(|this, _, _, cx| this.rescan_installed(cx))),
-                )
-                .child(
-                    crate::ui::close_button("installed-close")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_installed(cx))),
-                ),
+        let toolbar = crate::ui::window_toolbar(sub, cx).child(
+            crate::ui::icon_button("installed-rescan", IconName::RefreshCw, "Look Again")
+                .disabled(self.installed.scanning)
+                .on_click(cx.listener(|this, _, _, cx| this.rescan_installed(cx))),
         );
 
         let body = match (&self.installed.removal, &scan) {
@@ -523,39 +510,16 @@ impl ThumbiApp {
                 .into_any_element(),
         };
 
-        let card = crate::ui::sheet_card(cx)
-            .id("installed-card")
-            .w_full()
-            .max_w(px(920.))
-            .h_full()
-            .max_h(px(640.))
-            // Clicks inside the card don't close it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
             .child(body)
-            .child(
-                crate::ui::footer(
-                    "Nothing listed here is run, and config files aren't opened. Uninstall asks first.",
-                    cx,
-                )
-                .child(
-                    div()
-                        .text_size(zrem(12.))
-                        .text_color(muted)
-                        // (In the terminal, Escape is the shell's.)
-                        .when(self.installed.removal.is_none(), |d| {
-                            d.child(crate::kbd::rich_colored("[esc] closes", muted))
-                        }),
-                ),
-            );
-        crate::ui::sheet_backdrop(cx)
-            .id("installed-sheet")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_installed(cx)),
-            )
-            .child(card)
-            .sheet_in("installed-sheet-in")
+            .child(crate::ui::footer(
+                "Nothing listed here is run, and config files aren't opened. Uninstall asks first.",
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -576,14 +540,16 @@ impl ThumbiApp {
         for (ix, (which, label)) in tabs.into_iter().enumerate() {
             segments = segments.child(
                 crate::ui::segment(("installed-tab", ix), label, tab == which, cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.installed.tab = which;
+                        // (Not every page has the search box: out of sight
+                        // it mustn't keep the focus.)
+                        window.blur(cx);
                         cx.notify();
                     }),
                 ),
             );
         }
-        let searchable = matches!(tab, Tab::Mine | Tab::Commands | Tab::Config);
         let mut bar = div()
             .flex_none()
             .flex()
@@ -599,12 +565,9 @@ impl ThumbiApp {
                     .gap_3()
                     .child(segments)
                     .child(div().flex_1())
-                    .when_some(
-                        self.installed.search.as_ref().filter(|_| searchable),
-                        |d, (input, _)| {
-                            d.child(div().w(px(280.)).child(crate::ui::search_input(input, cx)))
-                        },
-                    ),
+                    .when_some(self.installed_search(), |d, input| {
+                        d.child(div().w(px(280.)).child(crate::ui::search_input(&input, cx)))
+                    }),
             );
         if tab == Tab::Mine {
             let by_name = self.installed.by_name;

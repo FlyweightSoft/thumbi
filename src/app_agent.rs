@@ -251,7 +251,7 @@ impl ThumbiApp {
             let ddl =
                 crate::objects::script(&pool, obj, &schema, &name, crate::objects::Script::Create)
                     .await;
-            let _ = this.update_in(cx, |this, window, cx| match ddl {
+            let _ = this.update_main(cx, |this, window, cx| match ddl {
                 Ok(ddl) => this.send_to_chat(format!("{schema}.{name}"), ddl, "sql", window, cx),
                 Err(e) => {
                     this.toast(false, e);
@@ -303,7 +303,9 @@ impl ThumbiApp {
                     let t = cx.spawn_in(window, async move |this, cx| {
                         while let Some(req) = rx.recv().await {
                             if this
-                                .update_in(cx, |this, window, cx| this.answer_tool(req, window, cx))
+                                .update_main(cx, |this, window, cx| {
+                                    this.answer_tool(req, window, cx)
+                                })
                                 .is_err()
                             {
                                 return;
@@ -323,7 +325,7 @@ impl ThumbiApp {
                     .placeholder("Ask about your data, or for a query…  (/ commands · @ tables)")
             });
             let sub =
-                cx.subscribe_in(
+                cx.subscribe_here(
                     &input,
                     window,
                     |this, _, ev: &InputEvent, window, cx| match ev {
@@ -2086,7 +2088,7 @@ impl OptionPicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
-        let _sub = cx.subscribe_in(
+        let _sub = cx.subscribe_here(
             &query,
             window,
             |this, _, ev: &InputEvent, window, cx| match ev {

@@ -1,5 +1,5 @@
-//! Connection manager on the welcome screen (child module of `app`), laid
-//! Out' connection window:
+//! The Connections window (child module of `app`; the window itself is
+//! [`crate::tool_window`]):
 //!
 //! - toolbar: `+` (New Connection / New Group) and "Search for connection…"
 //! - "Recent" (last used first, ⌘1–⌘5)
@@ -10,12 +10,12 @@
 //!   Move to Group ▸ · Delete…; right-click a group: New Connection · Rename ·
 //!   Delete Group (members become ungrouped).
 
-use crate::ui::SheetIn as _;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::menu::PopupMenu;
 
 use super::*;
 use crate::dialog::ConnDialog;
+use crate::tool_window::{self, ToolKind};
 
 impl ThumbiApp {
     /// Indexes of the profiles actually connected to, most recent first
@@ -39,7 +39,7 @@ impl ThumbiApp {
 
     fn persist_saved(&mut self, cx: &mut Context<Self>) {
         if let Err(e) = db::save_connections(&self.form.saved) {
-            self.form.notice = Some((false, format!("Save failed: {e:#}")));
+            self.toast_about_connections(format!("Save failed: {e:#}"), cx);
         }
         cx.notify();
     }
@@ -57,7 +57,7 @@ impl ThumbiApp {
     }
 
     /// "New Group": add `New Group`, `New Group 2`… and edit its name inline.
-    pub(super) fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_group(&mut self, cx: &mut Context<Self>) {
         let existing = self.folders();
         let mut name = "New Group".to_string();
         let mut n = 2;
@@ -67,12 +67,11 @@ impl ThumbiApp {
         }
         self.groups.push(name.clone());
         self.persist_groups(cx);
-        // Its name is typed in the Connections popup: open it when this was
-        // asked for on the home page.
-        if self.screen == AppScreen::Connection {
-            self.conn_manager = true;
-        }
-        self.start_group_rename(name, window, cx);
+        // Its name is typed in the Connections window, wherever this was
+        // asked for.
+        tool_window::open_with(ToolKind::Connections, cx, move |this, window, cx| {
+            this.start_group_rename(name, window, cx)
+        });
     }
 
     fn start_group_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,7 +80,7 @@ impl ThumbiApp {
             st.set_value(name.clone(), window, cx);
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_group_rename(cx),
             _ => {}
         });
@@ -227,16 +226,16 @@ impl ThumbiApp {
             m
         });
         let new_menu = PopupMenu::build(window, cx, |m, _, _| {
-            m.item(PopupMenuItem::new("Connection…").on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(NewConnection), cx);
-            }))
-            .item(PopupMenuItem::new("Group").on_click(|_, window, cx| {
-                let view = cx.global::<ThumbiHandle>().0.clone();
-                view.update(cx, |this, cx| this.new_group(window, cx));
-            }))
-            .item(PopupMenuItem::new("Workspace").on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(NewWorkspace), cx);
-            }))
+            m.item(PopupMenuItem::new("Connection…").on_click(|_, _, cx| ConnDialog::open(cx)))
+                .item(PopupMenuItem::new("Group").on_click(|_, _, cx| {
+                    let view = cx.global::<ThumbiHandle>().0.clone();
+                    view.update(cx, |this, cx| this.new_group(cx));
+                }))
+                .item(PopupMenuItem::new("Workspace").on_click(|_, _, cx| {
+                    tool_window::in_main(cx, true, |this, window, cx| {
+                        this.new_workspace(window, cx)
+                    });
+                }))
         });
         let workspace_menu = Self::add_to_workspace_menu(ix, window, cx);
         // A tunnel whose typed details are a saved server's: offer to go
@@ -249,8 +248,11 @@ impl ThumbiApp {
                 .and_then(|c| db::matching_server(c, &app.form.saved))
         };
         menu.item(
-            PopupMenuItem::new("Connect")
-                .on_click(call(|this, ix, w, cx| this.open_saved(ix, w, cx))),
+            PopupMenuItem::new("Connect").on_click(call(|this, ix, _, cx| {
+                if let Some(c) = this.form.saved.get(ix) {
+                    Self::open_in_main(c.id.clone(), cx);
+                }
+            })),
         )
         .separator()
         .item(PopupMenuItem::submenu("New", new_menu))
@@ -303,11 +305,29 @@ impl ThumbiApp {
         ))
     }
 
-    pub(super) fn toggle_conn_manager(&mut self, cx: &mut Context<Self>) {
-        self.conn_manager = !self.conn_manager;
+    pub(super) fn connections_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.regroup_local_connections();
-        self.focus_conn_search = self.conn_manager;
-        cx.notify();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections…"));
+        let sub = cx.subscribe(&input, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.conn_find = Some((input, sub));
+    }
+
+    pub(super) fn connections_closed(&mut self, cx: &mut Context<Self>) {
+        self.conn_find = None;
+        // (What was typed is kept, as when the box is clicked away from.)
+        self.commit_group_rename(cx);
+    }
+
+    /// What is searched for in the window, lower case.
+    fn conn_query(&self, cx: &App) -> String {
+        self.conn_find
+            .as_ref()
+            .map(|(input, _)| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default()
     }
 
     fn pick_matches(&self, ix: usize, q: &str) -> bool {
@@ -411,7 +431,7 @@ impl ThumbiApp {
     ) -> AnyElement {
         // A search looks through every folder (`pick_matches`), so the rail
         // shows "All Connections" as the active scope while it's on.
-        let searching = !self.conn_search.read(cx).value().trim().is_empty();
+        let searching = !self.conn_query(cx).is_empty();
         let t = cx.theme();
         let (muted, fg, accent) = (t.muted_foreground, t.foreground, t.accent);
         let sel_bg = crate::theme::selection(t);
@@ -482,9 +502,7 @@ impl ThumbiApp {
         row.context_menu(move |menu, _, _| {
             let (r, d) = (g.clone(), g.clone());
             menu.item(
-                PopupMenuItem::new("New Connection…").on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(NewConnection), cx);
-                }),
+                PopupMenuItem::new("New Connection…").on_click(|_, _, cx| ConnDialog::open(cx)),
             )
             .separator()
             .item(
@@ -506,66 +524,30 @@ impl ThumbiApp {
         .into_any_element()
     }
 
-    /// Saved connections as a sheet over the app (⌘⇧O), command-palette
-    /// palette style: title bar with "+ New", full-width search, folders on
-    /// the left, the picked folder's connections on the right.
-    pub(super) fn render_conn_manager(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The saved connections: a search, folders on the left, the picked
+    /// folder's connections on the right.
+    pub(super) fn render_connections(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (border, muted) = (t.border, t.muted_foreground);
-        let tint = self.tint();
-        let q = self.conn_search.read(cx).value().trim().to_lowercase();
-
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
+        let q = self.conn_query(cx);
+        let search = self
+            .conn_find
+            .as_ref()
+            .map(|(input, _)| crate::ui::search_input(input, cx));
+        let toolbar = crate::ui::window_toolbar(div().children(search), cx)
             .child(
                 Button::new("conn-new-group")
                     .toolbar_icon(IconName::FolderPlus)
                     .label("New Group")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.new_group(cx))),
             )
             .child(
                 Button::new("conn-new")
                     .primary()
                     .toolbar_icon(IconName::Plus)
                     .label("New Connection")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(NewConnection), cx);
-                    }),
-            )
-            .child(crate::ui::close_button("conn-close").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.conn_manager = false;
-                    cx.notify();
-                },
-            )));
-        let header = crate::ui::sheet_header(
-            crate::ui::icon_tile(IconName::Database, None, cx),
-            "Connections",
-            {
-                let (n, g) = (self.form.saved.len(), self.folders().len());
-                let mut text = match n {
-                    0 => "Nothing saved yet".to_string(),
-                    1 => "1 saved connection".to_string(),
-                    n => format!("{n} saved connections"),
-                };
-                if g > 0 {
-                    text.push_str(&format!(" · {g} group{}", if g == 1 { "" } else { "s" }));
-                }
-                text
-            },
-            tint,
-            cx,
-        )
-        .child(actions);
-        let search = div()
-            .flex_none()
-            .px_4()
-            .py(px(8.))
-            .border_b_1()
-            .border_color(border)
-            .child(crate::ui::search_input(&self.conn_search, cx));
+                    .on_click(|_, _, cx| ConnDialog::open(cx)),
+            );
 
         // ---- left: folders ----
         let saved = &self.form.saved;
@@ -712,9 +694,7 @@ impl ThumbiApp {
                         Button::new("conn-new-empty")
                             .toolbar_icon(IconName::Plus)
                             .label("New Connection")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(NewConnection), cx);
-                            }),
+                            .on_click(|_, _, cx| ConnDialog::open(cx)),
                     )
                 })
                 .into_any_element()
@@ -730,40 +710,16 @@ impl ThumbiApp {
                 .child(list),
         );
         let footer = crate::ui::footer(
-            "Click a connection to connect · its ⋯ button edits, moves or deletes it",
+            "Click a connection to open it in the main window · its ⋯ button edits, moves or deletes it",
             cx,
-        )
-        .child(
-            div()
-                .text_size(zrem(12.))
-                .text_color(muted)
-                .child(crate::kbd::rich_colored("[esc] closes", muted)),
         );
-
-        crate::ui::sheet_backdrop(cx)
-            .id("conn-manager")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.conn_manager = false;
-                    cx.notify();
-                }),
-            )
-            .child(
-                crate::ui::sheet_card(cx)
-                    .id("conn-manager-card")
-                    .w_full()
-                    .max_w(px(760.))
-                    .h_full()
-                    .max_h(px(560.))
-                    // Clicks inside the card don't close it.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .child(search)
-                    .child(body)
-                    .child(footer),
-            )
-            .sheet_in("conn-manager-in")
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(body)
+            .child(footer)
             .into_any_element()
     }
 }

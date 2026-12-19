@@ -67,7 +67,7 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                 this.switch_database(name, window, cx);
             });
         })
@@ -95,7 +95,7 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                 this.discard_changes(window, cx);
             });
         })
@@ -172,12 +172,21 @@ pub fn restart_to_update_guarded(cx: &mut App) {
 }
 
 /// Run `then`, which ends this run of the app, once the user agrees to lose
-/// any unsaved changes or queries (asked in the main window).
+/// any unsaved changes, queries or a running uninstall (asked in the main window).
 fn leave_guarded(cx: &mut App, title: &'static str, button: &'static str, then: fn(&mut App)) {
     let lost = cx
         .try_global::<ThumbiHandle>()
         .map(|h| h.0.clone())
-        .and_then(|view| view.read(cx).lost_work(cx));
+        .and_then(|view| {
+            let app = view.read(cx);
+            let lost = app.lost_work(cx).map(|l| format!("{l} will be discarded."));
+            // (Its terminal goes with the app, halfway through.)
+            let cut = app
+                .uninstalling()
+                .then(|| "The uninstall that is running will be stopped.".to_string());
+            let all: Vec<String> = lost.into_iter().chain(cut).collect();
+            (!all.is_empty()).then(|| all.join(" "))
+        });
     let (Some(lost), Some(main)) = (lost, cx.try_global::<crate::MainWindow>().map(|w| w.0)) else {
         then(cx);
         return;
@@ -191,7 +200,7 @@ fn leave_guarded(cx: &mut App, title: &'static str, button: &'static str, then: 
                 window,
                 PromptLevel::Warning,
                 title,
-                Some(&format!("{lost} will be discarded.")),
+                Some(&lost),
                 button,
                 cx,
             );

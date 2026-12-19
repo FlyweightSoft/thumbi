@@ -122,6 +122,15 @@ pub struct ClusterView {
     _subscriptions: Vec<Subscription>,
 }
 
+impl ClusterView {
+    /// A manifest is open with changes not saved.
+    pub fn unsaved(&self, cx: &App) -> bool {
+        self.manifests
+            .as_ref()
+            .is_some_and(|m| m.read(cx).dirty(cx))
+    }
+}
+
 impl Focusable for ClusterView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()

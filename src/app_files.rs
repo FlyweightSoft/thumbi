@@ -42,7 +42,7 @@ impl ThumbiApp {
                 return;
             };
             let text = std::fs::read_to_string(&path);
-            let _ = this.update_in(cx, |this, window, cx| match text {
+            let _ = this.update_main(cx, |this, window, cx| match text {
                 Ok(text) => {
                     this.open_sql_tab_with(Some(text.clone()), window, cx);
                     if let Some(WorkspaceTab::Sql(t)) =
@@ -112,7 +112,7 @@ impl ThumbiApp {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
             let result = std::fs::write(&path, &text);
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 if this.tabs.len() == before {
                     this.query_saved(ix, path, text, result, close, window, cx);
                 }
@@ -219,7 +219,7 @@ impl ThumbiApp {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let Ok(answer) = this.update_in(cx, |_, window, cx| {
+            let Ok(answer) = this.update_main(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Warning,
                     &format!("Run {} on {db}?", file_title(&path)),
@@ -238,7 +238,7 @@ impl ThumbiApp {
                 .background_executor()
                 .spawn(async move { crate::backup::run_sql_file(engine, &ep, &db, &file) })
                 .await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_main(cx, |this, _, cx| {
                 match result {
                     Ok(_) => {
                         this.toast(true, format!("Ran {}", file_title(&path)));

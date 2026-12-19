@@ -104,7 +104,7 @@ impl ManifestPanel {
         self.editor.read(cx).value().to_string()
     }
 
-    fn dirty(&self, cx: &App) -> bool {
+    pub fn dirty(&self, cx: &App) -> bool {
         self.selected.is_some() && self.text(cx) != self.on_disk
     }
 

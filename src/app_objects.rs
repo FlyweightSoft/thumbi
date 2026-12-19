@@ -654,7 +654,7 @@ impl ThumbiApp {
             st.set_value(name.clone(), window, cx);
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_obj_group_rename(cx),
             _ => {}
         });
@@ -1133,7 +1133,7 @@ impl ThumbiApp {
             window,
             cx,
         );
-        let sub = cx.subscribe_in(&st, window, |_this, st, ev: &TableEvent, window, cx| {
+        let sub = cx.subscribe_here(&st, window, |_this, st, ev: &TableEvent, window, cx| {
             if let TableEvent::DoubleClickedCell(r, c) = ev {
                 let (r, c) = (*r, *c);
                 st.update(cx, |st, cx| st.delegate_mut().begin_edit(r, c, window, cx));

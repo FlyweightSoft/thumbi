@@ -205,11 +205,9 @@ impl ThumbiApp {
             return;
         }
         self.discard_draft();
-        self.conn_manager = false;
-        self.close_servers_page(cx);
         let hint = workspaces::free_name(&self.workspaces);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let enter = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+        let enter = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.create_workspace(cx);
             }
@@ -429,7 +427,7 @@ impl ThumbiApp {
             }
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             // (A draft's name is taken by Create or Return, not by clicking
             // away: Cancel must be able to leave nothing.)
             InputEvent::Blur if this.draft_untouched() => {}
@@ -519,7 +517,8 @@ impl ThumbiApp {
             .iter()
             .find(|w| w.name == workspace)
             .is_some_and(|w| !w.connections.iter().any(|c| c == connection));
-        if adding && self.name_clash_in(workspace, connection, cx) {
+        if adding && let Some(why) = self.name_clash_in(workspace, connection) {
+            self.toast_about_connections(why, cx);
             return;
         }
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == workspace) {
@@ -529,29 +528,21 @@ impl ThumbiApp {
     }
 
     /// Whether `workspace` already has a connection called what `connection`
-    /// (an id) is; says so when it does. A workspace's names are its own:
+    /// (an id) is: what to say then. A workspace's names are its own:
     /// two "Database"s in one can't be told apart.
-    fn name_clash_in(&mut self, workspace: &str, connection: &str, cx: &mut Context<Self>) -> bool {
-        let Some(name) = crate::db::by_id(&self.form.saved, connection).map(|c| c.name.clone())
-        else {
-            return false;
-        };
+    fn name_clash_in(&self, workspace: &str, connection: &str) -> Option<String> {
+        let name = crate::db::by_id(&self.form.saved, connection)?.name.clone();
         let within = [workspace.to_string()];
-        if !workspaces::name_clash(
+        workspaces::name_clash(
             &self.form.saved,
             &self.workspaces,
             &name,
             Some(connection),
             &within,
-        ) {
-            return false;
-        }
-        self.toast(
-            false,
-            format!("“{workspace}” has a connection named “{name}” already. Rename one first."),
-        );
-        cx.notify();
-        true
+        )
+        .then(|| {
+            format!("“{workspace}” has a connection named “{name}” already. Rename one first.")
+        })
     }
 
     /// The workspaces' names, and whether each holds `connection` (an id).
@@ -580,7 +571,9 @@ impl ThumbiApp {
             .iter()
             .find(|w| w.name == workspace)
             .is_some_and(|w| w.connections.iter().any(|c| c == connection));
-        if !there && self.name_clash_in(workspace, connection, cx) {
+        if !there && let Some(why) = self.name_clash_in(workspace, connection) {
+            self.toast(false, why);
+            cx.notify();
             return;
         }
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.name == workspace)
@@ -625,7 +618,7 @@ impl ThumbiApp {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_main(cx, |this, _, cx| {
                 let editor = Editor::preferred();
                 let mut refused = 0;
                 let Some(w) = this.open_workspace_mut() else {
@@ -833,7 +826,7 @@ impl ThumbiApp {
             st.set_value(name.clone(), window, cx);
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_ws_group_rename(cx),
             _ => {}
         });

@@ -65,6 +65,7 @@ mod term;
 mod theme;
 mod themes;
 mod toast;
+mod tool_window;
 mod ui;
 mod undo;
 mod update_feed;
@@ -104,6 +105,7 @@ fn main() {
         actions::bind_keys(cx);
         dialog_keys::bind_keys(cx);
         term::bind_keys(cx);
+        tool_window::bind_keys(cx);
         updater::init(cx);
         menus::install(cx);
 
@@ -114,6 +116,16 @@ fn main() {
         omarchy::watch(cx);
         themes::watch(cx);
         dock::set_icon();
+        // The windows beside it show the main window's app: they go with it.
+        cx.on_window_closed(|cx, id| {
+            if cx
+                .try_global::<MainWindow>()
+                .is_some_and(|main| main.0.window_id() == id)
+            {
+                tool_window::close_all(cx);
+            }
+        })
+        .detach();
         open_main_window(cx, true);
         // Automated UI checks run the app without taking focus.
         if !background() {
@@ -177,6 +189,8 @@ fn open_main_window(cx: &mut App, auto_connect: bool) {
             let view =
                 cx.new(|cx| app::ThumbiApp::new(form, filter, conn_search, history_search, cx));
             cx.set_global(app::ThumbiHandle(view.clone()));
+            let own = window.window_handle();
+            view.update(cx, |app, _| app.own_window = Some(own));
             if reopening {
                 view.update(cx, |app, _| app.opened_at_workspace_size());
             }

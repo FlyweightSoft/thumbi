@@ -124,7 +124,7 @@ impl ThumbiApp {
                 tab.table.kind == TableKind::Table && ddl,
             );
             let st = crate::indexes::new_state(d, window, cx);
-            let sub = cx.subscribe_in(&st, window, |_this, st, ev: &TableEvent, window, cx| {
+            let sub = cx.subscribe_here(&st, window, |_this, st, ev: &TableEvent, window, cx| {
                 if let TableEvent::DoubleClickedCell(r, c) = ev {
                     let (r, c) = (*r, *c);
                     st.update(cx, |st, cx| st.delegate_mut().begin_edit(r, c, window, cx));
@@ -159,7 +159,7 @@ impl ThumbiApp {
                 &metas,
             );
             let st = structure::new_state(d, window, cx);
-            let sub = cx.subscribe_in(&st, window, |_this, st, ev: &TableEvent, window, cx| {
+            let sub = cx.subscribe_here(&st, window, |_this, st, ev: &TableEvent, window, cx| {
                 if let TableEvent::DoubleClickedCell(r, c) = ev {
                     let (r, c) = (*r, *c);
                     st.update(cx, |st, cx| st.delegate_mut().begin_edit(r, c, window, cx));
@@ -373,7 +373,7 @@ impl ThumbiApp {
         let row = FilterRow::new(default_col, &columns, window, cx);
         let value_id = row.value.entity_id();
         // Enter in a value field applies every filter (Apply All).
-        let sub = cx.subscribe_in(
+        let sub = cx.subscribe_here(
             &row.value,
             window,
             move |this, _, ev: &InputEvent, _window, cx| {
@@ -383,7 +383,7 @@ impl ThumbiApp {
             },
         );
         let cols = columns.clone();
-        let col_sub = cx.subscribe_in(
+        let col_sub = cx.subscribe_here(
             &row.column_select,
             window,
             move |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
@@ -404,7 +404,7 @@ impl ThumbiApp {
                 cx.notify();
             },
         );
-        let op_sub = cx.subscribe_in(
+        let op_sub = cx.subscribe_here(
             &row.op_select,
             window,
             move |this, _, ev: &SelectEvent<Vec<SharedString>>, window, cx| {
@@ -711,7 +711,7 @@ impl ThumbiApp {
         // A table opened just now has no columns yet: filter once it does.
         cx.spawn_in(window, async move |weak, cx| {
             for _ in 0..200 {
-                let done = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+                let done = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                     let Some(ix) = this.tabs.iter().position(|t| {
                         matches!(t, WorkspaceTab::Grid(g)
                             if g.table.schema == schema && g.table.name == table)
@@ -914,7 +914,7 @@ impl ThumbiApp {
             st.set_value(current, window, cx);
             st
         });
-        let sub = cx.subscribe_in(
+        let sub = cx.subscribe_here(
             &input,
             window,
             |this, _, ev: &InputEvent, window, cx| match ev {
@@ -1286,7 +1286,7 @@ impl ThumbiApp {
                 };
             cx.spawn_in(window, async move |this, cx| {
                 if answer.await {
-                    let _ = this.update_in(cx, |this, window, cx| {
+                    let _ = this.update_main(cx, |this, window, cx| {
                         this.save_confirmed = true;
                         this.close_after_save = close_after;
                         this.save_changes(window, cx);
@@ -1317,7 +1317,7 @@ impl ThumbiApp {
                 (Ok(_), true, Some(t)) => db::fetch_columns(&pool, &t.schema, &t.name).await.ok(),
                 _ => None,
             };
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(affected) => {

@@ -241,7 +241,7 @@ impl ThumbiApp {
                 };
                 let st =
                     cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx));
-                subs.push(cx.subscribe_in(
+                subs.push(cx.subscribe_here(
                     &st,
                     window,
                     move |this, _, ev: &SelectEvent<Vec<SharedString>>, _, cx| {
@@ -277,7 +277,7 @@ impl ThumbiApp {
                     st.set_value(shown, window, cx);
                     st
                 });
-                subs.push(cx.subscribe_in(
+                subs.push(cx.subscribe_here(
                     &input,
                     window,
                     move |this, i, ev: &InputEvent, _, cx| {
@@ -300,7 +300,7 @@ impl ThumbiApp {
                 });
                 // A picked day rewrites the date part (and saves it).
                 let target = input.clone();
-                subs.push(cx.subscribe_in(
+                subs.push(cx.subscribe_here(
                     &calendar,
                     window,
                     move |this, _, ev: &CalendarEvent, window, cx| {
@@ -320,7 +320,7 @@ impl ThumbiApp {
                         st
                     });
                     let target = input.clone();
-                    subs.push(cx.subscribe_in(
+                    subs.push(cx.subscribe_here(
                         &t,
                         window,
                         move |this, time, ev: &InputEvent, window, cx| match ev {
@@ -364,7 +364,7 @@ impl ThumbiApp {
                     st
                 });
                 subs.push(
-                    cx.subscribe_in(
+                    cx.subscribe_here(
                         &e,
                         window,
                         move |this, e, ev: &InputEvent, _, cx| match ev {
@@ -387,7 +387,7 @@ impl ThumbiApp {
                     st
                 });
                 subs.push(
-                    cx.subscribe_in(&t, window, move |this, t, ev: &InputEvent, _, cx| {
+                    cx.subscribe_here(&t, window, move |this, t, ev: &InputEvent, _, cx| {
                         if let InputEvent::Blur = ev {
                             let text = t.read(cx).value().to_string();
                             this.commit_detail_field(col, text, cx);
@@ -402,7 +402,7 @@ impl ThumbiApp {
                     st
                 });
                 subs.push(
-                    cx.subscribe_in(&i, window, move |this, i, ev: &InputEvent, _, cx| {
+                    cx.subscribe_here(&i, window, move |this, i, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                             let text = i.read(cx).value().to_string();
                             this.commit_detail_field(col, text, cx);

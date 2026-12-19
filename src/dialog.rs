@@ -738,6 +738,9 @@ impl ConnDialog {
                         let _ = cx.update_window(dialog_window, |_, window, _| {
                             window.remove_window();
                         });
+                        // What it opened is there, whichever window the
+                        // dialog was opened from.
+                        crate::tool_window::in_main(cx, true, |_, _, _| {});
                     }
                     Err(e) => {
                         this.form.notice = Some((false, e));

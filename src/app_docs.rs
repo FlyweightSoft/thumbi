@@ -146,7 +146,7 @@ impl ThumbiApp {
             let driver = pool.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let docs = driver.driver().documents(req).await;
-                let _ = this.update_in(cx, |this, window, cx| {
+                let _ = this.update_main(cx, |this, window, cx| {
                     // The tab may have moved on to another page meanwhile.
                     let current = this.tabs.iter().any(|t| {
                         matches!(t, WorkspaceTab::Grid(g)
@@ -242,7 +242,7 @@ impl ThumbiApp {
             );
             cx.spawn_in(window, async move |this, cx| {
                 if answer.await == Ok(0) {
-                    let _ = this.update_in(cx, |this, window, cx| {
+                    let _ = this.update_main(cx, |this, window, cx| {
                         this.save_docs(ix, true, window, cx);
                     });
                 }
@@ -270,7 +270,7 @@ impl ThumbiApp {
                 .save_documents(schema, table, before, edit.docs.clone())
                 .await;
             let ms = t0.elapsed().as_millis();
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_main(cx, |this, _, cx| {
                 this.saving = false;
                 this.status_line.clear();
                 match result {

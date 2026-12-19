@@ -35,7 +35,7 @@ impl ThumbiApp {
         };
         cx.spawn_in(window, async move |this, cx| {
             let text = crate::objects::script(&pool, kind, &schema, &name, Script::Create).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 match text {
                     Ok(sql) => editor.update(cx, |st, cx| {
                         st.set_readonly(false, cx);

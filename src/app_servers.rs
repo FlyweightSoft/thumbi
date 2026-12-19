@@ -1,5 +1,5 @@
-//! Local database servers on the welcome screen (child module of `app`):
-//! the page that lists them, Add Server with its progress, Start / Stop /
+//! Local Services (child module of `app`; its window is
+//! [`crate::tool_window`]): the list, Add Server with its progress, Start / Stop /
 //! Connect, and the saved connection each server gets.
 
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ use gpui_kit::component::menu::PopupMenu;
 use super::*;
 use crate::servers::install::{self, Progress};
 use crate::servers::{self, Kind, Server, catalog, run};
+use crate::tool_window;
 
 /// Work going on for one server.
 pub(super) struct Job {
@@ -25,7 +26,7 @@ pub(super) struct Job {
 #[derive(Default)]
 pub(super) struct ServersState {
     list: Vec<Server>,
-    /// The page stands in for the workspace list.
+    /// Its window is open.
     shown: bool,
     /// Which servers answered when last looked (by id).
     up: HashMap<String, bool>,
@@ -44,10 +45,6 @@ impl ServersState {
             ..Default::default()
         }
     }
-
-    pub(super) fn shown(&self) -> bool {
-        self.shown
-    }
 }
 
 /// Save the connection that opens a server (none for Mailpit), with its
@@ -65,17 +62,22 @@ fn save_server_connection(server: &Server) -> Result<(), String> {
 }
 
 impl ThumbiApp {
-    pub(super) fn open_servers_page(&mut self, cx: &mut Context<Self>) {
-        if self.screen != AppScreen::Connection {
-            return;
-        }
+    pub(super) fn services_opened(&mut self, cx: &mut Context<Self>) {
         self.regroup_local_connections();
-        self.ws_new = None;
         self.servers.shown = true;
         self.servers.notice = None;
-        self.conn_manager = false;
         self.watch_servers(cx);
-        cx.notify();
+    }
+
+    pub(super) fn services_closed(&mut self, cx: &mut Context<Self>) {
+        self.servers.shown = false;
+        // (What was typed is kept, as when the box is clicked away from.)
+        self.commit_server_port(cx);
+    }
+
+    /// Leave a port as it was. True when one was being retyped.
+    pub(super) fn stop_port_edit(&mut self) -> bool {
+        self.servers.port_edit.take().is_some()
     }
 
     /// The group for these connections had another name at first: move
@@ -102,19 +104,13 @@ impl ThumbiApp {
         }
     }
 
-    pub(super) fn close_servers_page(&mut self, cx: &mut Context<Self>) {
-        self.servers.shown = false;
-        self.servers.port_edit = None;
-        cx.notify();
-    }
-
     fn persist_servers(&mut self) {
         if let Err(e) = servers::save(&self.servers.list) {
             self.servers.notice = Some(format!("Save failed: {e:#}"));
         }
     }
 
-    /// Look at the servers every second while the page shows or work is
+    /// Look at the servers every second while the window is open or work is
     /// going on, so the rows follow what is really running.
     fn watch_servers(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.servers.watching, true) {
@@ -131,8 +127,11 @@ impl ThumbiApp {
                     .spawn(async move { list.iter().map(|s| (s.id(), run::running(s))).collect() })
                     .await;
                 let go_on = weak.update(cx, |this: &mut ThumbiApp, cx| {
-                    this.servers.up = up;
-                    cx.notify();
+                    // (Every window draws again: only for something new.)
+                    if this.servers.up != up || !this.servers.jobs.is_empty() {
+                        this.servers.up = up;
+                        cx.notify();
+                    }
                     let go_on = this.servers.shown || !this.servers.jobs.is_empty();
                     this.servers.watching = go_on;
                     go_on
@@ -253,13 +252,62 @@ impl ThumbiApp {
         );
     }
 
-    fn stop_server(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// The main window has this server's connection open.
+    fn server_in_use(&self, server: &Server) -> bool {
+        !self.active_id.is_empty() && self.active_id == server.connection_id()
+    }
+
+    /// What stopping or deleting a server in use does to the main window.
+    fn in_use_detail(&self, cx: &App) -> String {
+        match self.lost_work(cx) {
+            Some(lost) => format!(
+                "It is open in the main window, which disconnects. {lost} will be discarded."
+            ),
+            None => "It is open in the main window, which disconnects.".to_string(),
+        }
+    }
+
+    /// Before its server goes: leave the connection to it.
+    fn leave_server(&mut self, server: &Server, cx: &mut Context<Self>) {
+        let id = server.connection_id();
+        tool_window::in_main(cx, false, move |this, window, cx| {
+            if this.active_id == id {
+                Self::run_disconnect(this, window, cx);
+            }
+        });
+    }
+
+    fn stop_server(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.server_by_id(id) else {
             return;
         };
+        if !self.server_in_use(&server) {
+            self.stop_server_now(&server, cx);
+            return;
+        }
+        let answer = crate::dialog_keys::confirm(
+            window,
+            PromptLevel::Warning,
+            &format!("Stop {}?", server.title()),
+            Some(&self.in_use_detail(cx)),
+            "Stop and Disconnect",
+            cx,
+        );
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            if answer.await {
+                let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                    this.leave_server(&server, cx);
+                    this.stop_server_now(&server, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn stop_server_now(&mut self, server: &Server, cx: &mut Context<Self>) {
         let work = server.clone();
         self.server_job(
-            &server,
+            server,
             "Stopping",
             move |_| run::stop(&work),
             |this, done, _| this.servers.notice = done.err(),
@@ -269,7 +317,7 @@ impl ThumbiApp {
 
     /// Open the server's saved connection (Mailpit: its inbox, in the
     /// browser), starting the server first when it is stopped.
-    fn connect_server(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn connect_server(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(server) = self.server_by_id(id) else {
             return;
         };
@@ -292,22 +340,19 @@ impl ThumbiApp {
             },
         );
         cx.notify();
-        cx.spawn_in(window, async move |weak, cx| {
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let started = cx
                 .background_executor()
                 .spawn(async move { run::start(&server) })
                 .await;
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 this.servers.jobs.remove(&id);
                 match started {
                     Ok(()) => {
                         if let Some(web) = &web {
                             cx.open_url(web);
-                        } else if let Some(ix) =
-                            this.form.saved.iter().position(|c| c.id == conn_id)
-                        {
-                            this.servers.shown = false;
-                            this.on_pick_saved(ix, true, window, cx);
+                        } else {
+                            Self::open_in_main(conn_id, cx);
                         }
                     }
                     Err(e) => this.servers.notice = Some(e),
@@ -322,14 +367,17 @@ impl ThumbiApp {
         let Some(server) = self.server_by_id(&id) else {
             return;
         };
+        let mut detail = "The server is stopped and removed with all the data in it. \
+                          This can't be undone."
+            .to_string();
+        if self.server_in_use(&server) {
+            detail = format!("{} {detail}", self.in_use_detail(cx));
+        }
         let answer = crate::dialog_keys::confirm(
             window,
             PromptLevel::Critical,
             &format!("Delete {}?", server.title()),
-            Some(
-                "The server is stopped and removed with all the data in it. \
-                 This can't be undone.",
-            ),
+            Some(&detail),
             "Delete Server and Data",
             cx,
         );
@@ -338,6 +386,7 @@ impl ThumbiApp {
                 return;
             }
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                this.leave_server(&server, cx);
                 let work = server.clone();
                 this.server_job(
                     &server.clone(),
@@ -390,7 +439,7 @@ impl ThumbiApp {
             st.set_value(server.port.to_string(), window, cx);
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_server_port(cx),
             _ => {}
         });
@@ -706,9 +755,9 @@ impl ThumbiApp {
                         .small()
                         .label(if up { "Stop" } else { "Start" })
                         .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if up {
-                                this.stop_server(&toggle_id, cx);
+                                this.stop_server(&toggle_id, window, cx);
                             } else {
                                 this.start_server(&toggle_id, cx);
                             }
@@ -725,8 +774,8 @@ impl ThumbiApp {
                             (false, true) => "Open This Server",
                             (false, false) => "Start This Server and Open It",
                         })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.connect_server(&connect_id, window, cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_server(&connect_id, cx);
                         })),
                 )
                 .child(
@@ -744,29 +793,11 @@ impl ThumbiApp {
             .into_any_element()
     }
 
-    /// Local Services: a popup over the window, as Connections is.
-    pub(super) fn render_servers_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::ui::SheetIn as _;
+    pub(super) fn render_services(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (muted, red) = (t.muted_foreground, t.red);
         let ui = crate::settings::ui_font();
         let this = cx.entity();
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(
-                Button::new("servers-add")
-                    .primary()
-                    .toolbar_icon(IconName::Plus)
-                    .label("Add Service")
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, cx| this.read(cx).add_server_menu(menu)),
-            )
-            .child(
-                crate::ui::close_button("servers-close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_servers_page(cx))),
-            );
         let total = self.servers.list.len();
         let running = self
             .servers
@@ -774,18 +805,22 @@ impl ThumbiApp {
             .iter()
             .filter(|s| self.servers.up.get(&s.id()).copied().unwrap_or(false))
             .count();
-        let header = crate::ui::sheet_header(
-            crate::ui::icon_tile(IconName::Server, None, cx),
-            "Local Services",
+        let toolbar = crate::ui::window_toolbar(
             if total == 0 {
-                "Databases and tools that run on this Mac".to_string()
+                "Databases and tools that run on this computer".to_string()
             } else {
                 format!("{total} installed · {running} running")
             },
-            crate::ui::APP_TINT,
             cx,
         )
-        .child(actions);
+        .child(
+            Button::new("servers-add")
+                .primary()
+                .toolbar_icon(IconName::Plus)
+                .label("Add Service")
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, cx| this.read(cx).add_server_menu(menu)),
+        );
         let mut body = super::workspaces_view::section_card(cx).mx_0().mt(px(6.));
         if self.servers.list.is_empty() {
             body = body.child(
@@ -809,15 +844,11 @@ impl ThumbiApp {
         for (ix, server) in self.servers.list.iter().enumerate() {
             body = body.child(self.server_row(ix, server, cx));
         }
-        let card = crate::ui::sheet_card(cx)
-            .id("servers-card")
-            .w_full()
-            .max_w(px(760.))
-            .h_full()
-            .max_h(px(560.))
-            // Clicks inside the card don't close it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(toolbar)
             .children(self.servers.notice.clone().map(|notice| {
                 div()
                     .id("servers-notice")
@@ -841,26 +872,10 @@ impl ThumbiApp {
                     .overflow_y_scroll()
                     .child(div().flex().flex_col().pb(px(12.)).child(body)),
             )
-            .child(
-                crate::ui::footer(
-                    "Each service runs on this Mac, in this app's own folder",
-                    cx,
-                )
-                .child(
-                    div()
-                        .text_size(zrem(12.))
-                        .text_color(muted)
-                        .child(crate::kbd::rich_colored("[esc] closes", muted)),
-                ),
-            );
-        crate::ui::sheet_backdrop(cx)
-            .id("servers-sheet")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_servers_page(cx)),
-            )
-            .child(card)
-            .sheet_in("servers-sheet-in")
+            .child(crate::ui::footer(
+                "Each service runs on this computer, in this app's own folder",
+                cx,
+            ))
             .into_any_element()
     }
 }

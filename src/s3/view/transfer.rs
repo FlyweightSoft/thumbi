@@ -512,7 +512,7 @@ impl StoreView {
     }
 
     /// Editing, with changes not saved.
-    pub(super) fn unsaved(&self, cx: &App) -> bool {
+    pub(crate) fn unsaved(&self, cx: &App) -> bool {
         self.preview.as_ref().is_some_and(|p| {
             p.editing
                 && match (&p.state, &p.text) {

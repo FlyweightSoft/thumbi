@@ -560,7 +560,7 @@ impl ThumbiApp {
                         .footer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.migrate = None;
-                            this.conn_manager = true;
+                            crate::tool_window::open(crate::tool_window::ToolKind::Connections, cx);
                             cx.notify();
                         })),
                 )

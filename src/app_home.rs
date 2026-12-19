@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
 use gpui_kit::component::spinner::Spinner;
 
 use super::*;
+use crate::tool_window::ToolKind;
 
 /// The page's margin on both sides.
 const MARGIN: f32 = 20.;
@@ -66,10 +67,7 @@ pub(super) struct HomeState {
     pub(super) tile: f32,
     /// The window's size when the page was last left, to return to.
     pub(super) size: Option<Size<Pixels>>,
-    /// Connections was open in the last frame.
-    over: bool,
-    /// The page's search (or the one in Connections) could be typed in, in
-    /// the last frame.
+    /// The page's search could be typed in, in the last frame.
     searchable: bool,
 }
 
@@ -78,9 +76,6 @@ impl ThumbiApp {
     fn home_in_front(&self) -> bool {
         self.screen == AppScreen::Connection
             && self.collection.is_none()
-            && !self.conn_manager
-            && !self.servers.shown()
-            && !self.installed.shown()
             && self.ws_new.is_none()
             && self.migrate.is_none()
             && self.palette.is_none()
@@ -102,29 +97,16 @@ impl ThumbiApp {
     pub(super) fn focus_home_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = self.conn_search.read(cx).focus_handle(cx);
         let home = self.home_in_front();
-        let searchable = home || self.conn_manager;
-        let was = std::mem::replace(&mut self.home.searchable, searchable);
-        if was && !searchable && search.is_focused(window) {
+        let was = std::mem::replace(&mut self.home.searchable, home);
+        if was && !home && search.is_focused(window) {
             self.focus.focus(window, cx);
         } else if home && !self.nothing_yet(cx) && self.focus.is_focused(window) {
             search.focus(window, cx);
         }
     }
 
-    /// Connections has the same search box as the page under it: what was
-    /// typed in one isn't meant for the other.
-    pub(super) fn part_searches(&mut self) {
-        if std::mem::replace(&mut self.home.over, self.conn_manager) != self.conn_manager {
-            self.clear_conn_search = true;
-        }
-    }
-
-    /// What is searched for on the home page. (Connections, when it is
-    /// open over the page, has the same box.)
+    /// What is searched for on the home page.
     fn home_query(&self, cx: &App) -> String {
-        if self.conn_manager {
-            return String::new();
-        }
         self.conn_search.read(cx).value().trim().to_lowercase()
     }
 
@@ -374,7 +356,9 @@ impl ThumbiApp {
                     .ghost()
                     .small()
                     .label(format!("All {all} Connections"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_conn_manager(cx)))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::tool_window::open(ToolKind::Connections, cx)
+                    }))
                     .into_any_element()
             });
             page = page.child(
@@ -803,7 +787,7 @@ impl ThumbiApp {
                 "All Connections…",
                 "cmd-shift-o",
                 cx,
-                |this, _, cx| this.toggle_conn_manager(cx),
+                |_, _, cx| crate::tool_window::open(ToolKind::Connections, cx),
             ))
             .child(self.home_action(
                 "welcome-servers",
@@ -811,7 +795,7 @@ impl ThumbiApp {
                 "Local Services",
                 "",
                 cx,
-                |this, _, cx| this.open_servers_page(cx),
+                |_, _, cx| crate::tool_window::open(ToolKind::Services, cx),
             ))
             .child(self.home_action(
                 "welcome-installed",
@@ -819,7 +803,7 @@ impl ThumbiApp {
                 "Installed Tools",
                 "",
                 cx,
-                |this, w, cx| this.open_installed(w, cx),
+                |_, _, cx| crate::tool_window::open(ToolKind::Installed, cx),
             ))
     }
 

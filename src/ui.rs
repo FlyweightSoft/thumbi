@@ -161,6 +161,31 @@ pub fn page_header(
         .bg(glass(t.background, tint, SOFT, cx))
 }
 
+/// The bar under a window's title: what it shows, in a few words, then its
+/// actions as children.
+pub fn window_toolbar(lead: impl IntoElement, cx: &App) -> Div {
+    let t = cx.theme();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py(px(8.))
+        .border_b_1()
+        .border_color(t.border)
+        .bg(glass(t.background, APP_TINT, SOFT, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(zrem(12.))
+                .text_color(t.muted_foreground)
+                .child(lead),
+        )
+}
+
 /// The bar across the top of a sheet: [`hero`] on glass. Add the close
 /// button (and any action) as children.
 pub fn sheet_header(

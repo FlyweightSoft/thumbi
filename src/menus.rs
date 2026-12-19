@@ -5,6 +5,7 @@ use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 
 use crate::actions::*;
+use crate::tool_window::{self, ToolKind};
 
 /// The project's repository: Help, Report Issue and the release-notes link open it.
 pub const REPO: &str = "https://github.com/flyweightsoft/thumbi";
@@ -65,6 +66,10 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &ShowAllApps, cx| window_command(cx, "unhideAllApplications:", |_| {}));
     cx.on_action(|_: &CloseWindow, cx| window_command(cx, "performClose:", |_| {}));
     cx.on_action(|_: &ShowMainWindow, cx| crate::show_main_window(cx));
+    // (Whichever window is in front.)
+    cx.on_action(|_: &OpenConnections, cx| tool_window::open(ToolKind::Connections, cx));
+    cx.on_action(|_: &LocalServices, cx| tool_window::open(ToolKind::Services, cx));
+    cx.on_action(|_: &InstalledTools, cx| tool_window::open(ToolKind::Installed, cx));
     cx.on_action(|_: &OpenHelp, cx| cx.open_url(REPO));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&format!("{REPO}/issues/new")));
     // The standard macOS Window-menu shortcuts.
@@ -211,7 +216,8 @@ pub fn refresh(cx: &mut App) {
             MenuItem::action("Disconnect", Disconnect),
         ]),
         Menu::new("Tools").items([
-            MenuItem::action("Installed Tools…", InstalledTools),
+            MenuItem::action("Local Services", LocalServices),
+            MenuItem::action("Installed Tools", InstalledTools),
             MenuItem::separator(),
             MenuItem::action("Process List", ProcessList),
             MenuItem::action("User Management", UserManagement),
@@ -243,6 +249,9 @@ pub fn refresh(cx: &mut App) {
             MenuItem::action("Bring All to Front", BringAllToFront),
             MenuItem::separator(),
             MenuItem::action("Thumbi", ShowMainWindow),
+            MenuItem::action("Connections", OpenConnections),
+            MenuItem::action("Local Services", LocalServices),
+            MenuItem::action("Installed Tools", InstalledTools),
         ]),
         Menu::new("Help").items(help),
     ]);

@@ -127,6 +127,15 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         &["ssh", "sftp", "hosts", "server"],
     );
     action(
+        "tools: local services…",
+        IconName::Server,
+        Box::new(LocalServices),
+        &[
+            "server", "database", "postgres", "mysql", "redis", "mongodb", "mailpit", "start",
+            "stop",
+        ],
+    );
+    action(
         "tools: installed tools…",
         IconName::Wrench,
         Box::new(InstalledTools),

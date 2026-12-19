@@ -213,7 +213,7 @@ impl ThumbiApp {
         self.processes = None;
         self.users = None;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search every table for…"));
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.run_db_search(cx);
             }
@@ -304,7 +304,7 @@ impl ThumbiApp {
                 "SELECT *\nFROM {} t\nWHERE {pred};",
                 pool.qualified(&schema, &table)
             );
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_main(cx, |this, window, cx| {
                 this.open_sql_tab_with(Some(sql), window, cx);
                 if let Some(ix) = this.active_tab {
                     this.run_sql_in_tab(ix, crate::sql::RunScope::All, cx);

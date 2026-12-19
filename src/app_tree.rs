@@ -44,6 +44,18 @@ impl ThumbiApp {
                 if q == 1 { "y" } else { "ies" }
             ));
         }
+        // (An S3 object or a manifest being edited.)
+        let object = self
+            .storage
+            .as_ref()
+            .is_some_and(|s| s.read(cx).unsaved(cx));
+        let manifest = self
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.read(cx).unsaved(cx));
+        if object || manifest {
+            lost.push("1 unsaved file".to_string());
+        }
         (!lost.is_empty()).then(|| lost.join(" and "))
     }
 
@@ -66,7 +78,7 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
                 Self::run_disconnect(this, window, cx);
             });
         })
@@ -84,7 +96,9 @@ impl ThumbiApp {
         let Some(id) = self.form.saved.get(ix).map(|c| c.id.clone()) else {
             return;
         };
-        if id == self.active_id {
+        // (A second click, while the first one's question or connect is
+        // still under way, is not a second switch.)
+        if id == self.active_id || self.switch_asked || self.switching.as_ref() == Some(&id) {
             return;
         }
         let name = self.connection_labels().swap_remove(ix);
@@ -100,11 +114,14 @@ impl ThumbiApp {
             "Switch",
             cx,
         );
+        self.switch_asked = true;
         cx.spawn_in(window, async move |weak, cx| {
-            if !answer.await {
-                return;
-            }
-            let _ = weak.update_in(cx, |this: &mut ThumbiApp, window, cx| {
+            let yes = answer.await;
+            let _ = weak.update_main(cx, |this: &mut ThumbiApp, window, cx| {
+                this.switch_asked = false;
+                if !yes {
+                    return;
+                }
                 // The list may have changed while the prompt was up.
                 if let Some(ix) = this.form.saved.iter().position(|c| c.id == id) {
                     this.switch_connection(ix, window, cx);
@@ -115,9 +132,9 @@ impl ThumbiApp {
     }
 
     /// "Connect" on a saved connection: from the welcome screen connect
-    /// right away, from a workspace switch this window over.
+    /// right away, from a database, server, cluster or store switch this window over.
     pub(super) fn open_saved(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen == AppScreen::Workspace {
+        if self.screen != AppScreen::Connection {
             self.switch_connection_guarded(ix, window, cx);
         } else {
             self.on_pick_saved(ix, true, window, cx);
@@ -280,8 +297,7 @@ impl ThumbiApp {
                     }),
                 )
                 .item(PopupMenuItem::new("Connections…").on_click(|_, _, cx| {
-                    let view = cx.global::<ThumbiHandle>().0.clone();
-                    view.update(cx, |this, cx| this.toggle_conn_manager(cx));
+                    crate::tool_window::open(crate::tool_window::ToolKind::Connections, cx);
                 }))
                 .separator()
                 .item(crate::theme::danger_item(

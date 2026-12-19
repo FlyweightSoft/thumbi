@@ -130,7 +130,6 @@ impl ThumbiApp {
     pub(super) fn show_local(&mut self, cx: &mut Context<Self>) {
         let local = self.local_view(cx);
         local.update(cx, |view, cx| view.refocus(cx));
-        self.conn_manager = false;
         self.server_label = Some("Terminals".to_string());
         self.screen = AppScreen::Server;
         cx.notify();
@@ -503,7 +502,7 @@ impl ThumbiApp {
         });
         let first = if was.is_some() { &value } else { &name };
         first.read(cx).focus_handle(cx).focus(window, cx);
-        let enter = cx.subscribe_in(&value, window, |this, _, ev: &InputEvent, window, cx| {
+        let enter = cx.subscribe_here(&value, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.keep_secret_line(window, cx);
             }

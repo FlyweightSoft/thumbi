@@ -137,7 +137,7 @@ impl ThumbiApp {
             st.set_value(list, window, cx);
             st
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+        let sub = cx.subscribe_here(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
                 this.save_audit_list(false, cx);
             }
