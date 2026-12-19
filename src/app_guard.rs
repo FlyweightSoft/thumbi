@@ -182,14 +182,20 @@ fn leave_guarded(cx: &mut App, title: &'static str, button: &'static str, then: 
         let several = mains.len() > 1;
         let mut lost = Vec::new();
         let mut ask_in = Vec::new();
-        for (window, app) in &mains {
-            let app = app.read(cx);
+        for (window, entity) in &mains {
+            let app = entity.read(cx);
             let work = app.lost_work(cx).map(|l| format!("{l} will be discarded."));
             // (Its terminal goes with the app, halfway through.)
             let cut = app
                 .uninstalling()
                 .then(|| "The uninstall that is running will be stopped.".to_string());
-            let here: Vec<String> = work.into_iter().chain(cut).collect();
+            let profile = (app.profile_unsaved(cx))
+                .then(|| "What you changed on the profile's page will be discarded.".to_string());
+            let forms = windows::losses(entity.entity_id(), cx);
+            let here: Vec<String> = (work.into_iter().chain(profile))
+                .chain(forms)
+                .chain(cut)
+                .collect();
             if here.is_empty() {
                 continue;
             }

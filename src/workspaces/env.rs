@@ -468,6 +468,31 @@ pub struct Look {
     pub home: PathBuf,
 }
 
+/// Until 0.5.0 a separate firebase took gh's config with it: whether gh was
+/// signed in there, and isn't separate in its own right since.
+fn gh_beside_firebase(private: &[Cli], folder: &Path) -> bool {
+    is_separate(private, Cli::Firebase)
+        && !is_separate(private, Cli::Gh)
+        && folder.join("firebase/gh/hosts.yml").exists()
+}
+
+/// Whether this profile in an oci config signs in with a session token. The
+/// others in the file may use API keys.
+fn oci_session(config: &str, profile: &str) -> bool {
+    let mut here = false;
+    for line in config.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            here = name.trim() == profile;
+        } else if here
+            && let Some((key, _)) = line.split_once(['=', ':'])
+            && key.trim() == "security_token_file"
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Every variable worth asking the user's shell about.
 pub fn deciding_names() -> Vec<&'static str> {
     let mut out: Vec<&str> = Cli::ALL.into_iter().flat_map(|c| c.deciding()).collect();
@@ -492,6 +517,9 @@ pub fn login(cli: Cli, look: &Look) -> Login {
     }
     if let Some(name) = secret {
         return Login::Variable(name.to_string());
+    }
+    if cli == Cli::Gh && gh_beside_firebase(&look.private, &look.folder) {
+        return Login::SignedIn;
     }
     if !separate {
         return Login::ThisMac {
@@ -837,9 +865,16 @@ impl Environment {
                 adc.to_string_lossy().to_string(),
             );
         }
+        let oci_profile = parse(text)
+            .into_iter()
+            .rfind(|(name, _)| name == "OCI_CLI_PROFILE")
+            .map(|(_, value)| value)
+            .or_else(|| std::env::var("OCI_CLI_PROFILE").ok())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "DEFAULT".to_string());
         if is_separate(&self.private, Cli::Oci)
             && std::fs::read_to_string(folder.join("oci/config"))
-                .is_ok_and(|text| text.contains("security_token_file"))
+                .is_ok_and(|text| oci_session(&text, &oci_profile))
         {
             set("OCI_CLI_AUTH", "security_token".to_string());
         }
@@ -851,10 +886,12 @@ impl Environment {
                 .map(PathBuf::from)
                 .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
         {
-            set(
-                "GH_CONFIG_DIR",
-                config.join("gh").to_string_lossy().to_string(),
-            );
+            // (Signed in there before gh could be separate: it stays so.)
+            let gh = match gh_beside_firebase(&self.private, folder) {
+                true => folder.join("firebase/gh"),
+                false => config.join("gh"),
+            };
+            set("GH_CONFIG_DIR", gh.to_string_lossy().to_string());
         }
         let names = |pairs: &[(String, String)]| -> Vec<String> {
             pairs.iter().map(|(name, _)| name.clone()).collect()
@@ -1221,6 +1258,36 @@ mod tests {
         }
         set_separate(&mut private, Cli::Firebase, false);
         assert_eq!(private, [Cli::Aws]);
+    }
+
+    #[test]
+    fn gh_signed_in_beside_firebase_stays_signed_in() {
+        let folder = std::env::temp_dir().join(format!("workspace-gh-test-{}", new_id()));
+        std::fs::create_dir_all(folder.join("firebase/gh")).unwrap();
+        std::fs::write(folder.join("firebase/gh/hosts.yml"), "github.com:\n").unwrap();
+        let mut env = Environment::new("dev".into());
+        env.private = vec![Cli::Firebase];
+        let gh = |env: &Environment| {
+            let vars = env.assemble("Shop", &folder, "", "");
+            let dir = vars.into_iter().find(|(n, _)| n == "GH_CONFIG_DIR");
+            dir.map(|(_, dir)| std::path::PathBuf::from(dir))
+        };
+        if std::env::var_os("GH_CONFIG_DIR").is_none() {
+            assert_eq!(gh(&env), Some(folder.join("firebase/gh")));
+        }
+        // Made separate since: its own folder.
+        env.private.push(Cli::Gh);
+        assert_eq!(gh(&env), Some(folder.join("gh")));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn only_the_oci_profile_in_use_decides_how_it_signs_in() {
+        let config = "[DEFAULT]\nkey_file=/k\n# security_token_file=/no\n\n\
+                      [SSO]\nkey_file=/k\nsecurity_token_file = /t\n";
+        assert!(!super::oci_session(config, "DEFAULT"));
+        assert!(super::oci_session(config, "SSO"));
+        assert!(!super::oci_session(config, "Other"));
     }
 
     #[test]

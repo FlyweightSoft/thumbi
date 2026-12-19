@@ -919,7 +919,9 @@ impl Lookup {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if (id.is_some() && id == self.rustup) || RUSTUP_PROXIES.contains(&name.as_str()) {
+            // (On Windows they are rustc.exe…)
+            let proxy = RUSTUP_PROXIES.contains(&name.strip_suffix(".exe").unwrap_or(&name));
+            if (id.is_some() && id == self.rustup) || proxy {
                 return ("rustup", None, None);
             }
             return match self.crates.get(&name) {
@@ -1103,6 +1105,11 @@ pub fn scan_path(path: &std::ffi::OsStr, home: &Path) -> Scan {
     // Per command, the file's id, and the program its `#!` line looks up.
     let mut found: Vec<(Command, Option<FileId>, Option<String>)> = Vec::new();
     for raw in std::env::split_paths(path) {
+        // An empty entry is the current folder, but not on Windows, where
+        // PATH often ends in a `;`.
+        if cfg!(windows) && raw.as_os_str().is_empty() {
+            continue;
+        }
         let at = folders.len();
         let state = if raw.as_os_str().is_empty() || raw.is_relative() {
             FolderState::Relative
