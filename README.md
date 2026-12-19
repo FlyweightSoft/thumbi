@@ -218,6 +218,14 @@ Each one runs in a terminal tab with the profile you pick. A script with `undo` 
 
 **Local Services** installs and runs database servers and Mailpit on your Mac, without Homebrew or Docker: PostgreSQL 16–18, MySQL 8.4 and 9.7, MongoDB 7.0 and 8.0, Redis 7.4 and 8.2, and Mailpit to catch the mail your project sends. Each download is checked against its SHA-256, and servers listen on `127.0.0.1` only.
 
+## Installed Tools
+
+**Installed Tools** (on the start screen, in the Tools menu and the command palette) shows what your terminal can run: every command on the PATH your login shell sets up, where each one came from (Homebrew, npm, Cargo, rustup, uv, an app, the system) with its version, and the config folders the well-known CLIs keep in your home folder, marked when they can hold logins.
+
+**My Tools** leaves out the system's commands and the packages Homebrew only pulled in for others: one row for each tool you installed, with its version and when it was installed or last updated, the newest first.
+
+The **Problems** tab lists what's wrong: links to programs that were uninstalled, files that aren't marked as programs, scripts whose interpreter is missing, PATH folders that are missing or repeated, and copies hidden by another one earlier on the PATH. Each fix is a command you copy and run yourself. Nothing listed is run, and no config file is opened.
+
 ## Across the app
 
 ### Everything is one keystroke away

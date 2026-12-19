@@ -126,6 +126,14 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         Box::new(ImportSshConfig),
         &["ssh", "sftp", "hosts", "server"],
     );
+    action(
+        "tools: installed tools…",
+        IconName::Wrench,
+        Box::new(InstalledTools),
+        &[
+            "cli", "path", "terminal", "commands", "homebrew", "npm", "config", "which",
+        ],
+    );
     if ctx.connected {
         action(
             "connection: disconnect",

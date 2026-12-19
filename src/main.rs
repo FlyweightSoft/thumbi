@@ -38,6 +38,7 @@ mod grid;
 mod hints;
 mod icons;
 mod indexes;
+mod installed;
 mod kbd;
 mod kube;
 mod local;

@@ -211,6 +211,8 @@ pub fn refresh(cx: &mut App) {
             MenuItem::action("Disconnect", Disconnect),
         ]),
         Menu::new("Tools").items([
+            MenuItem::action("Installed Tools…", InstalledTools),
+            MenuItem::separator(),
             MenuItem::action("Process List", ProcessList),
             MenuItem::action("User Management", UserManagement),
             MenuItem::action("Search in Database…", SearchInDatabase),

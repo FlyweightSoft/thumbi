@@ -56,6 +56,7 @@ gpui_kit::actions!(
         ImportSqlDump,
         ImportDockerCompose,
         ImportSshConfig,
+        InstalledTools,
         NewWorkspace,
         ExportTables,
         ExportActiveTable,

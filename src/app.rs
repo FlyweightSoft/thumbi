@@ -53,6 +53,8 @@ mod firestore_view;
 #[path = "app_guard.rs"]
 mod guard;
 pub use guard::{quit_guarded, restart_to_update_guarded};
+#[path = "app_installed.rs"]
+mod installed_view;
 #[path = "app_migrate.rs"]
 pub mod migrate_sheet;
 #[path = "app_nav.rs"]
@@ -470,6 +472,7 @@ pub struct ThumbiApp {
     env_filter: Option<db::ConnTag>,
     /// Database servers run on this computer, and their page.
     servers: servers_view::ServersState,
+    installed: installed_view::InstalledState,
     /// The open workspace's scripts and what their runs ended with.
     scripts: scripts_view::ScriptsState,
     /// The environment being edited on that page.
@@ -601,6 +604,7 @@ impl ThumbiApp {
             env_filter: None,
             env_edit: None,
             servers: servers_view::ServersState::load(),
+            installed: Default::default(),
             scripts: scripts_view::ScriptsState::load(),
             local: None,
             leave_local: false,
@@ -636,6 +640,8 @@ impl ThumbiApp {
     fn home_place(&self) -> &'static str {
         if self.form.busy {
             "Connecting…"
+        } else if self.installed.shown() {
+            "Installed Tools"
         } else if self.servers.shown() {
             "Local Services"
         } else if self.conn_manager {
@@ -2931,6 +2937,10 @@ impl ThumbiApp {
     /// close. The app stays in the Dock; clicking it brings the window back.
     /// Returns whether the window may close now.
     pub fn on_close_request(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.installed.shown() {
+            self.close_installed(cx);
+            return false;
+        }
         if self.servers.shown() {
             self.close_servers_page(cx);
             return false;
@@ -3612,6 +3622,8 @@ impl ThumbiApp {
         } else if self.ws_new.is_some() {
             self.ws_new = None;
             cx.notify();
+        } else if self.installed.shown() {
+            self.close_installed(cx);
         } else if self.servers.shown() {
             self.close_servers_page(cx);
         } else if self.conn_manager {
@@ -4062,6 +4074,15 @@ impl ThumbiApp {
                         false,
                         cx,
                         |this, _, _, cx| this.open_servers_page(cx),
+                    ))
+                    .child(self.welcome_action(
+                        "welcome-installed",
+                        IconName::Wrench,
+                        "Installed Tools",
+                        "",
+                        false,
+                        cx,
+                        |this, _, w, cx| this.open_installed(w, cx),
                     ))
                     .when(self.local_count(cx) > 0, |d| {
                         d.child(self.welcome_action(
@@ -5688,6 +5709,7 @@ impl Render for ThumbiApp {
                 }),
             )
             .on_action(cx.listener(|this, _: &ImportSshConfig, _, cx| this.import_ssh_config(cx)))
+            .on_action(cx.listener(|this, _: &InstalledTools, w, cx| this.open_installed(w, cx)))
             .on_action(
                 cx.listener(|this, _: &NewWorkspace, window, cx| this.new_workspace(window, cx)),
             )
@@ -5812,6 +5834,10 @@ impl Render for ThumbiApp {
             // beside the sidebar is for workspaces alone.
             .when_some(
                 self.servers.shown().then(|| self.render_servers_page(cx)),
+                |this, m| this.child(gpui::deferred(m).with_priority(4)),
+            )
+            .when_some(
+                self.installed.shown().then(|| self.render_installed(cx)),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),
             )
             .when_some(
