@@ -150,7 +150,7 @@ impl ThumbiApp {
 
     /// The same, with a command typed into it: what to call it, and the
     /// command.
-    fn run_in_env(
+    pub(super) fn run_in_env(
         &mut self,
         workspace: &str,
         env_id: &str,
@@ -192,6 +192,27 @@ impl ThumbiApp {
             variables,
             folder,
             command,
+        };
+        let local = self.local_view(cx);
+        local.update(cx, |view, cx| view.open(start, cx));
+        self.show_local(cx);
+    }
+
+    /// A command in a terminal with no profile: this computer's own
+    /// logins, as any terminal has them.
+    pub(super) fn run_on_this_mac(
+        &mut self,
+        workspace: &str,
+        title: String,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
+        let start = crate::local::Start {
+            title: format!("{workspace} · {title}"),
+            production: false,
+            variables: Vec::new(),
+            folder: dirs::home_dir(),
+            command: Some(command),
         };
         let local = self.local_view(cx);
         local.update(cx, |view, cx| view.open(start, cx));

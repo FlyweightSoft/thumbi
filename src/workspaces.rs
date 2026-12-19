@@ -172,6 +172,9 @@ pub struct Workspace {
     /// client, anything); `None`: no group.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The GitHub project it shows as a board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<crate::github::Board>,
 }
 
 impl Workspace {

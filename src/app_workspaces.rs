@@ -395,6 +395,7 @@ impl ThumbiApp {
         self.env_filter = has_local.then_some(local);
         self.collection = Some(name);
         self.env_edit = None;
+        self.board = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.reload_scripts(cx);
@@ -405,6 +406,7 @@ impl ThumbiApp {
         self.discard_draft();
         self.collection = None;
         self.env_edit = None;
+        self.board = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.clear_conn_search = true;
@@ -1510,6 +1512,9 @@ impl ThumbiApp {
         if self.env_edit.is_some() {
             return self.render_env_editor(wix, cx);
         }
+        if self.board.is_some() {
+            return self.render_board(wix, cx);
+        }
         let w = &self.workspaces[wix];
         let editing = self.collection_edit.is_some();
         let query = self.conn_search.read(cx).value().trim().to_lowercase();
@@ -1817,6 +1822,9 @@ impl ThumbiApp {
             }
         }
         page = page.child(body);
+        if !editing {
+            page = page.child(self.board_section(wix, cx));
+        }
         let mut body = section_card(cx);
         body = body.child(section_heading(
             IconName::Code,

@@ -203,6 +203,8 @@ A workspace is a project: the connections that belong to it, its code folders (o
 
 Secrets work the same way. **This Mac's Secrets** go to every profile, and a profile adds its own or overrides one. A shared secret that would sign in a separate CLI (`GH_TOKEN` when `gh` is separate) is held back. A variable your shell's startup files set beats both, and the page says so. Values are in the keychain. **Open Terminal** starts your shell in the project with all of it set, and `WORKSPACE_NAME` / `WORKSPACE_ENV` are there for your prompt. Profiles apply in Thumbi's terminals and scripts, not in other terminal apps.
 
+**GitHub Board** shows a workspace's GitHub project: its issues and pull requests in columns by status (or another field, assignee, milestone or repository) or as a table you can sort and group, with search, filters and a card's description, comments and linked pull requests. It is read with the [GitHub CLI](https://cli.github.com) (`gh`), signed in as a profile or as this Mac, so each client's board uses that client's account. The login needs the `read:project` permission, and the board has a button that asks GitHub for it. Thumbi only reads: nothing on GitHub is changed.
+
 **Scripts** come from a `workspace.scripts.json` file at the root of a linked code folder:
 
 ```json

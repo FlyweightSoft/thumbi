@@ -34,6 +34,7 @@ mod engine;
 mod env;
 mod export;
 mod filter;
+mod github;
 mod grid;
 mod hints;
 mod icons;

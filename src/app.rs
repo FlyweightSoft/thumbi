@@ -30,6 +30,8 @@ use crate::structure::{self, StructureDelegate};
 mod agent_panel;
 #[path = "app_audit.rs"]
 mod audit_view;
+#[path = "app_board.rs"]
+mod board_view;
 #[path = "app_conns.rs"]
 mod conns;
 #[path = "app_ddl.rs"]
@@ -477,6 +479,8 @@ pub struct ThumbiApp {
     scripts: scripts_view::ScriptsState,
     /// The environment being edited on that page.
     env_edit: Option<envs_view::EnvEdit>,
+    /// The open workspace's GitHub project, while its page shows.
+    board: Option<board_view::BoardPage>,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
     /// The last local terminal closed: return to the workspaces on the
@@ -603,6 +607,7 @@ impl ThumbiApp {
             collection_notice: None,
             env_filter: None,
             env_edit: None,
+            board: None,
             servers: servers_view::ServersState::load(),
             installed: Default::default(),
             scripts: scripts_view::ScriptsState::load(),
@@ -3634,6 +3639,7 @@ impl ThumbiApp {
             cx.notify();
         } else if self.filter.read(cx).focus_handle(cx).is_focused(w) {
             self.close_sidebar_filter(w, cx);
+        } else if self.close_card(cx) {
         } else if self.cancel_editors(cx) {
             // The editor held focus; without this ⌘S etc. go nowhere.
             self.focus_active_table(w, cx);
