@@ -1,10 +1,11 @@
 //! A workspace's GitHub project (child module of `app`): the section on
 //! its page, and the page that opens from there: choosing the project
 //! and the login to read it with, its cards as columns or as a table,
-//! and a card's details. Everything here only reads; see
+//! and a card's details. A card's status can be changed, from its details
+//! or by dragging it to another column; all else only reads. See
 //! [`crate::github`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -105,6 +106,13 @@ pub(super) struct BoardPage {
     details: Option<(String, Result<Details, Problem>)>,
     /// Counts the details asked for: only the last one's answer is taken.
     detail_reads: u64,
+    /// The cards whose new status GitHub hasn't taken yet, by their ids.
+    saving: HashSet<String>,
+    /// Counts the changes sent and answered: cards asked for before one
+    /// may not have it.
+    changes: u64,
+    /// Why the last change wasn't made.
+    unsaved: Option<Problem>,
 }
 
 impl BoardPage {
@@ -317,9 +325,11 @@ pub(super) fn cure(
     separate: bool,
     scope: Option<&str>,
 ) -> Option<(&'static str, String)> {
-    let (label, command) = match problem {
-        Problem::SignedOut | Problem::NoLogin => ("Sign In", "login"),
-        Problem::NoPermission(None) => ("Give Permission", "refresh"),
+    let (label, command, scope) = match problem {
+        Problem::SignedOut | Problem::NoLogin => ("Sign In", "login", scope),
+        Problem::NoPermission(None) => ("Give Permission", "refresh", scope),
+        // (Only asked for once something is changed.)
+        Problem::ReadOnly(None) => ("Give Permission", "refresh", Some("project")),
         _ => return None,
     };
     let mut command = format!("gh auth {command} --hostname {}", github::HOST);
@@ -406,6 +416,9 @@ impl ThumbiApp {
             card: None,
             details: None,
             detail_reads: 0,
+            saving: HashSet::new(),
+            changes: 0,
+            unsaved: None,
         });
         if chosen {
             self.load_board(cx);
@@ -476,7 +489,7 @@ impl ThumbiApp {
         };
         page.loading = true;
         page.asked = Instant::now();
-        let (id, turn) = (page.id.clone(), page.turn);
+        let (id, turn, changes) = (page.id.clone(), page.turn, page.changes);
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let read = cx
@@ -489,6 +502,15 @@ impl ThumbiApp {
                     return;
                 };
                 page.loading = false;
+                // A status was changed meanwhile, and these may be from
+                // before it. The last change to be answered reads again.
+                if page.changes != changes || !page.saving.is_empty() {
+                    if page.saving.is_empty() {
+                        this.load_board(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 let fine = read.is_ok();
                 let title = match read {
                     Ok(project) => {
@@ -662,6 +684,8 @@ impl ThumbiApp {
         page.project = None;
         page.problem = None;
         page.read_at = None;
+        page.saving.clear();
+        page.unsaved = None;
         page.labels.clear();
         page.card = None;
         page.details = None;
@@ -724,6 +748,118 @@ impl ThumbiApp {
                 self.toast(false, notice);
             }
         }
+    }
+
+    // ---- a card's status ----
+
+    /// Give a card another status (None: no status). It shows at once, and
+    /// goes back if GitHub doesn't take it.
+    fn set_card_status(&mut self, id: String, to: Option<String>, cx: &mut Context<Self>) {
+        let Some(workspace) = self.board_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = &mut self.board else {
+            return;
+        };
+        // (One change of a card at a time: two could arrive in either order.)
+        if page.saving.contains(&id) {
+            return;
+        }
+        let Some(project) = &mut page.project else {
+            return;
+        };
+        let Some(change) = project.change(&id, to.as_deref()) else {
+            return;
+        };
+        let had = Arc::make_mut(project).put(&id, to);
+        page.saving.insert(id.clone());
+        page.changes += 1;
+        page.unsaved = None;
+        let (opening, turn) = (page.id.clone(), page.turn);
+        let source = Source {
+            profile: workspace.board.clone().unwrap_or_default().profile,
+            workspace,
+        };
+        self.regroup_board(cx);
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let set = cx
+                .background_executor()
+                .spawn(async move { github::set_status(&source, &change) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let page = this
+                    .board
+                    .as_mut()
+                    .filter(|p| p.id == opening && p.turn == turn);
+                let Some(page) = page else {
+                    // The board was left: said where the user is now.
+                    if let Err(problem) = set {
+                        this.toast(
+                            false,
+                            format!("A card's status wasn't changed. {}", problem.explain()),
+                        );
+                        cx.notify();
+                    }
+                    return;
+                };
+                page.saving.remove(&id);
+                page.changes += 1;
+                if let Err(problem) = set {
+                    if let Some(project) = &mut page.project {
+                        Arc::make_mut(project).put(&id, had);
+                    }
+                    page.unsaved = Some(problem);
+                }
+                let done = page.saving.is_empty();
+                this.regroup_board(cx);
+                // What GitHub has now: a project can close an issue that is
+                // done, and a change that wasn't answered may have been made.
+                if done {
+                    this.load_board(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The menu that changes a card's status.
+    fn status_menu(&self, page: &BoardPage, card: &Card) -> Option<AnyElement> {
+        let project = page.project.as_ref()?;
+        let field = project.changeable().filter(|_| card.kind != Kind::Hidden)?;
+        let current = card.value(&field.name).map(String::from);
+        let none = By::Field(field.name.clone()).none();
+        let mut choices: Vec<(String, Option<String>)> = field
+            .ids
+            .iter()
+            .map(|(name, _)| (name.clone(), Some(name.clone())))
+            .collect();
+        choices.push((none.clone(), None));
+        let id = card.id.clone();
+        Some(
+            Button::new("board-card-status")
+                .small()
+                .outline()
+                .label(current.clone().unwrap_or(none))
+                .loading(page.saving.contains(&card.id))
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (label, to) in &choices {
+                        let (id, to) = (id.clone(), to.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(to == current)
+                                .on_click(move |_, window, cx| {
+                                    let (id, to) = (id.clone(), to.clone());
+                                    with_app(app_of(window, cx), cx, |this, cx| {
+                                        this.set_card_status(id, to, cx)
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
     }
 
     // ---- a card's details ----
@@ -851,8 +987,7 @@ impl ThumbiApp {
             .text_color(muted);
         let line = match &w.board {
             None => line.child(
-                "Show this project's GitHub board here: its issues and pull requests by status. \
-                 Nothing on GitHub is changed.",
+                "Show this project's GitHub board here: its issues and pull requests by status.",
             ),
             Some(board) => {
                 let login = match w.environments.iter().find(|e| e.id == board.profile) {
@@ -1278,7 +1413,10 @@ impl ThumbiApp {
             .child(crate::ui::page_header(
                 crate::ui::icon_tile(IconName::SquareKanban, None, cx),
                 "Choose a GitHub Project",
-                format!("{} shows its board. Nothing on GitHub is changed.", w.name),
+                format!(
+                    "{} shows its board. Only a status you change here changes on GitHub.",
+                    w.name
+                ),
                 crate::icons::workspace_color(&w.name),
                 cx,
             ))
@@ -1333,7 +1471,6 @@ impl ThumbiApp {
             }
             .into_any_element();
         };
-        let red = cx.theme().red;
         let cards = if board.table {
             self.render_table(&project, page, cx)
         } else {
@@ -1347,33 +1484,33 @@ impl ThumbiApp {
             .child(self.board_filters(&board, &project, page, cx))
             // The cards stay, and it says that they are old.
             .children(page.problem.as_ref().map(|problem| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px(px(16.))
-                    .py(px(6.))
-                    .text_size(zrem(12.))
-                    .text_color(red)
-                    .child(div().flex_1().min_w_0().child(format!(
-                        "These cards couldn't be read again. {}",
-                        problem.explain()
-                    )))
-                    .children(
-                        cure(problem, own_gh(w, &board.profile), Some("read:project")).map(
-                            |(label, command)| {
-                                Button::new("board-old-cure")
-                                    .small()
-                                    .primary()
-                                    .label(label)
-                                    .tooltip(format!("Runs {command} in a terminal here"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cure_board(command.clone(), cx)
-                                    }))
-                            },
-                        ),
-                    )
+                self.board_trouble(
+                    w,
+                    &board,
+                    "board-old-cure",
+                    "These cards couldn't be read again.",
+                    problem,
+                    cx,
+                )
+            }))
+            .children(page.unsaved.as_ref().map(|problem| {
+                self.board_trouble(
+                    w,
+                    &board,
+                    "board-unsaved-cure",
+                    "The status wasn't changed.",
+                    problem,
+                    cx,
+                )
+                .child(
+                    crate::ui::icon_button("board-unsaved-close", IconName::Close, "Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(page) = &mut this.board {
+                                page.unsaved = None;
+                            }
+                            cx.notify();
+                        })),
+                )
             }))
             .child(
                 div()
@@ -1384,6 +1521,47 @@ impl ThumbiApp {
                     .children(page.card().map(|card| self.render_card(page, card, cx))),
             )
             .into_any_element()
+    }
+
+    /// A line over the cards: what went wrong, and what puts it right.
+    fn board_trouble(
+        &self,
+        w: &Workspace,
+        board: &Board,
+        id: &'static str,
+        what: &str,
+        problem: &Problem,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px(px(16.))
+            .py(px(6.))
+            .text_size(zrem(12.))
+            .text_color(cx.theme().red)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(format!("{what} {}", problem.explain())),
+            )
+            .children(
+                cure(problem, own_gh(w, &board.profile), Some("read:project")).map(
+                    |(label, command)| {
+                        Button::new(id)
+                            .small()
+                            .primary()
+                            .label(label)
+                            .tooltip(format!("Runs {command} in a terminal here"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cure_board(command.clone(), cx)
+                            }))
+                    },
+                ),
+            )
     }
 
     /// Board or table, by what, and which cards.
@@ -1547,9 +1725,14 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.theme();
-        let (muted, border) = (t.muted_foreground, t.border);
+        let (muted, border, primary) = (t.muted_foreground, t.border, t.primary);
         let w = self.board_workspace();
         let by = project.by(w.and_then(|w| w.board.as_ref()).map_or("", |b| &b.columns));
+        // Columns that stand for the status take cards from one another.
+        let status = project
+            .changeable()
+            .filter(|f| by == By::Field(f.name.clone()));
+        let moves = status.is_some();
         let mut columns = div()
             .id("board-columns")
             .flex_1()
@@ -1566,7 +1749,7 @@ impl ThumbiApp {
             let color = color_of(group, muted);
             let list = {
                 let (project, groups) = (project.clone(), page.groups.clone());
-                let open = page.card.clone();
+                let (open, saving) = (page.card.clone(), page.saving.clone());
                 let app = cx.entity();
                 let mut list = uniform_list(
                     SharedString::from(format!("board-column-{}", group.name)),
@@ -1576,7 +1759,10 @@ impl ThumbiApp {
                             .map(|row| {
                                 let card = &project.cards[groups[gix].cards[row]];
                                 let selected = open.as_ref() == Some(&card.id);
-                                card_tile(&project, card, row, selected, &app, cx)
+                                let moves = moves
+                                    && card.kind != Kind::Hidden
+                                    && !saving.contains(&card.id);
+                                card_tile(&project, card, row, selected, moves, &app, cx)
                             })
                             .collect::<Vec<_>>()
                     },
@@ -1585,8 +1771,23 @@ impl ThumbiApp {
                 list.style().restrict_scroll_to_axis = Some(true);
                 list
             };
+            // (One whose status was deleted since takes none.)
+            let takes = status.is_some_and(|f| {
+                group.name.is_empty() || f.ids.iter().any(|(name, _)| *name == group.name)
+            });
+            let to = (!group.name.is_empty()).then(|| group.name.clone());
             columns = columns.child(
                 div()
+                    .when(takes, |d| {
+                        d.drag_over::<DragCard>(move |style, _, _, _| {
+                            style.border_color(primary).bg(primary.opacity(0.08))
+                        })
+                        .on_drop(cx.listener(
+                            move |this, drag: &DragCard, _, cx| {
+                                this.set_card_status(drag.id.clone(), to.clone(), cx)
+                            },
+                        ))
+                    })
                     .flex_none()
                     .w(px(280.))
                     .h_full()
@@ -1833,7 +2034,21 @@ impl ThumbiApp {
         if let Some(milestone) = &card.milestone {
             facts = facts.child(row("Milestone", said(milestone.clone())));
         }
-        for (name, value) in &card.values {
+        let menu = self.status_menu(page, card);
+        let status = page
+            .project
+            .as_ref()
+            .and_then(|p| p.changeable())
+            .filter(|_| menu.is_some())
+            .map(|f| f.name.clone());
+        if let (Some(name), Some(menu)) = (&status, menu) {
+            facts = facts.child(row(name, div().flex().child(menu).into_any_element()));
+        }
+        for (name, value) in card
+            .values
+            .iter()
+            .filter(|(n, _)| Some(n) != status.as_ref())
+        {
             facts = facts.child(row(name, said(value.clone())));
         }
         let read = page
@@ -2107,6 +2322,34 @@ fn open_on_click(
     move |_, _, cx| app.update(cx, |this, cx| this.open_card(id.clone(), cx))
 }
 
+/// A card on its way to another column.
+#[derive(Clone)]
+struct DragCard {
+    id: String,
+    title: String,
+}
+
+impl Render for DragCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .max_w(px(260.))
+            .truncate()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(crate::theme::RADIUS_MD)
+            .bg(t.background)
+            .border_1()
+            .border_color(t.border)
+            .shadow_md()
+            .text_size(zrem(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .font_family(crate::settings::ui_font())
+            .text_color(t.foreground)
+            .child(self.title.clone())
+    }
+}
+
 /// A card in its column. All are one height, so a long column only draws
 /// the ones on screen.
 fn card_tile(
@@ -2114,6 +2357,7 @@ fn card_tile(
     card: &Card,
     row: usize,
     selected: bool,
+    moves: bool,
     app: &Entity<ThumbiApp>,
     cx: &App,
 ) -> AnyElement {
@@ -2187,6 +2431,16 @@ fn card_tile(
                         .child(card.title.clone()),
                 )
                 .child(tags)
+                .when(moves, |d| {
+                    let drag = DragCard {
+                        id: card.id.clone(),
+                        title: card.title.clone(),
+                    };
+                    d.on_drag(drag, |drag, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| drag.clone())
+                    })
+                })
                 .on_click(open_on_click(app, card)),
         )
         .into_any_element()
@@ -2303,6 +2557,11 @@ mod tests {
         assert_eq!(
             command(&Problem::NoPermission(None), false).as_deref(),
             Some("gh auth refresh --hostname github.com -s read:project")
+        );
+        // To change a status the login needs more than to read it.
+        assert_eq!(
+            command(&Problem::ReadOnly(None), true).as_deref(),
+            Some("gh auth refresh --hostname github.com -s project --insecure-storage")
         );
         // Pull requests need nothing beyond what any login has.
         assert_eq!(

@@ -1,7 +1,8 @@
 //! GitHub Projects, read through the GitHub CLI (`gh`) with the login of
 //! a workspace's profile or of this computer: which projects there are, a
-//! project's cards, and what a card's details show. Nothing here changes
-//! anything on GitHub: every call is a GraphQL query, or a GET.
+//! project's cards, and what a card's details show. One thing here changes
+//! something on GitHub: [`set_status`], which moves a card to another
+//! status. Every other call is a GraphQL query, or a GET.
 
 use std::collections::HashSet;
 use std::io::Write as _;
@@ -80,6 +81,8 @@ pub enum Problem {
     /// The login may not read projects. With the name of the variable that
     /// holds its token, when it comes from one.
     NoPermission(Option<String>),
+    /// The same for a login that may read projects, but not change them.
+    ReadOnly(Option<String>),
     Other(String),
 }
 
@@ -106,6 +109,16 @@ impl Problem {
                 return format!(
                     "The token in {name} isn't allowed to read projects. Give the token the \
                      read:project scope on GitHub, or replace it with one that has it."
+                );
+            }
+            Problem::ReadOnly(None) => {
+                "This GitHub login may read projects, but not change them. Give it the \
+                 permission in a terminal here: it opens GitHub in your browser to confirm."
+            }
+            Problem::ReadOnly(Some(name)) => {
+                return format!(
+                    "The token in {name} may read projects, but not change them. Give the token \
+                     the project scope on GitHub, or replace it with one that has it."
                 );
             }
             Problem::Other(e) => e,
@@ -201,9 +214,13 @@ pub struct Listing {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Field {
+    /// GitHub's own name for it.
+    pub id: String,
     pub name: String,
     /// A list to choose from (or the iterations), with its colours.
     pub options: Option<Vec<(String, u32)>>,
+    /// A list's choices and GitHub's ids of them (none for iterations).
+    pub ids: Vec<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +308,17 @@ impl Card {
             .find(|name| is_priority(name))
     }
 
+    /// Gather what a search looks in.
+    fn gather(&mut self) {
+        let mut hay = vec![self.title.clone(), self.body.clone(), self.repo.clone()];
+        hay.extend(self.number.map(|n| format!("#{n}")));
+        hay.extend(self.labels.iter().map(|l| l.name.clone()));
+        hay.extend(self.people.iter().map(|p| format!("@{p}")));
+        hay.extend(self.milestone.clone());
+        hay.extend(self.values.iter().map(|(_, value)| value.clone()));
+        self.hay = hay.join("\n").to_lowercase();
+    }
+
     /// Every word is found in it ("#12" finds its number).
     pub fn matches(&self, words: &str) -> bool {
         words.split_whitespace().all(|word| self.hay.contains(word))
@@ -306,6 +334,8 @@ fn is_priority(label: &str) -> bool {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Project {
+    /// GitHub's own name for it.
+    pub id: String,
     /// Who is signed in.
     pub login: String,
     pub owner: String,
@@ -325,6 +355,53 @@ impl Project {
             .iter()
             .find(|f| f.name == "Status" && f.options.is_some())
             .or_else(|| self.fields.iter().find(|f| f.options.is_some()))
+    }
+
+    /// The status field, when a card's can be changed here: a list, and
+    /// not iterations.
+    pub fn changeable(&self) -> Option<&Field> {
+        self.status().filter(|f| !f.ids.is_empty())
+    }
+
+    /// What to ask GitHub to give this card that status (None: no status).
+    /// Nothing when it can't be, or has it already.
+    pub fn change(&self, card: &str, to: Option<&str>) -> Option<Change> {
+        let field = self.changeable()?;
+        let card = self
+            .cards
+            .iter()
+            .find(|c| c.id == card && c.kind != Kind::Hidden)?;
+        if card.value(&field.name) == to {
+            return None;
+        }
+        let option = match to {
+            Some(to) => Some(field.ids.iter().find(|(name, _)| name == to)?.1.clone()),
+            None => None,
+        };
+        Some(Change {
+            project: self.id.clone(),
+            card: card.id.clone(),
+            field: field.id.clone(),
+            option,
+        })
+    }
+
+    /// Show a card with that status. The one it had, to put it back.
+    pub fn put(&mut self, card: &str, to: Option<String>) -> Option<String> {
+        let field = self.status()?.name.clone();
+        let card = self.cards.iter_mut().find(|c| c.id == card)?;
+        let at = card.values.iter().position(|(name, _)| *name == field);
+        let had = at.map(|at| card.values[at].1.clone());
+        match (at, to) {
+            (Some(at), Some(to)) => card.values[at].1 = to,
+            (Some(at), None) => {
+                card.values.remove(at);
+            }
+            (None, Some(to)) => card.values.push((field, to)),
+            (None, None) => {}
+        }
+        card.gather();
+        had
     }
 
     /// A card's priority: the project's field of that name, else a label.
@@ -416,6 +493,16 @@ impl Project {
         }
         out
     }
+}
+
+/// A card's new status, in GitHub's ids.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    project: String,
+    card: String,
+    field: String,
+    /// None: the card is left without one.
+    option: Option<String>,
 }
 
 /// What cards are put together by.
@@ -530,9 +617,9 @@ const PROJECTS: &str = "projectsV2(first:100,query:\"is:open\"){pageInfo{hasNext
 const CARDS: &str = "query($owner:String!,$number:Int!,$after:String){
 viewer{login}
 repositoryOwner(login:$owner){login ... on ProjectV2Owner{projectV2(number:$number){
- title url
- fields(first:50){nodes{__typename ... on ProjectV2FieldCommon{name}
-  ... on ProjectV2SingleSelectField{options{name color}}
+ id title url
+ fields(first:50){nodes{__typename ... on ProjectV2FieldCommon{id name}
+  ... on ProjectV2SingleSelectField{options{id name color}}
   ... on ProjectV2IterationField{configuration{iterations{title startDate} completedIterations{title startDate}}}}}
  items(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{id isArchived
   fieldValues(first:50){nodes{__typename
@@ -557,6 +644,14 @@ const DETAILS: &str = "query($id:ID!){node(id:$id){__typename
   baseRefName headRefName additions deletions changedFiles reviewDecision
   commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   closingIssuesReferences(first:10){nodes{number title url state stateReason}}}}}";
+
+const SET: &str = "mutation($project:ID!,$card:ID!,$field:ID!,$option:String!){
+changed:updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$card,fieldId:$field,
+ value:{singleSelectOptionId:$option}}){projectV2Item{id}}}";
+
+const CLEAR: &str = "mutation($project:ID!,$card:ID!,$field:ID!){
+changed:clearProjectV2ItemFieldValue(input:{projectId:$project,itemId:$card,fieldId:$field}){
+ projectV2Item{id}}}";
 
 /// What the user typed to find a project: its link, or whose it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -691,6 +786,7 @@ pub fn project(source: &Source, owner: &str, number: u32) -> Result<Project, Pro
         }
         if page == 0 {
             out = Project {
+                id: text(&found["id"]),
                 login: text(&data["viewer"]["login"]),
                 owner: text(&data["repositoryOwner"]["login"]),
                 number,
@@ -725,6 +821,36 @@ pub fn details(source: &Source, content: &str) -> Result<Details, Problem> {
         return Err(missing(refused, "It is no longer on GitHub.".into()));
     }
     Ok(read_details(&data["node"], refused))
+}
+
+/// Give a card another status, on GitHub.
+pub fn set_status(source: &Source, change: &Change) -> Result<(), Problem> {
+    let mut given = vec![
+        ("project", change.project.as_str()),
+        ("card", &change.card),
+        ("field", &change.field),
+    ];
+    let query = match &change.option {
+        Some(option) => {
+            given.push(("option", option));
+            SET
+        }
+        None => CLEAR,
+    };
+    let (data, refused) = Gh::new(source)?.ask(query, &given, &[])?;
+    changed(&data, refused)
+}
+
+/// GitHub made the change, or said why not. (A refusal can come as an
+/// answer with nothing in it.)
+fn changed(data: &Value, refused: Option<String>) -> Result<(), Problem> {
+    match data["changed"]["projectV2Item"]["id"].is_string() {
+        true => Ok(()),
+        false => Err(missing(
+            refused,
+            "The card, or that status, is no longer in the project.".into(),
+        )),
+    }
 }
 
 // ---- reading the answers ----
@@ -785,12 +911,16 @@ fn named_color(name: &str) -> u32 {
 
 fn field(v: &Value) -> Option<Field> {
     let name = v["name"].as_str()?.to_string();
+    let mut ids = Vec::new();
     let options = match v["__typename"].as_str()? {
         "ProjectV2SingleSelectField" => Some(
             v["options"]
                 .as_array()?
                 .iter()
                 .map(|o| {
+                    if let Some(id) = o["id"].as_str() {
+                        ids.push((text(&o["name"]), id.to_string()));
+                    }
                     (
                         text(&o["name"]),
                         named_color(o["color"].as_str().unwrap_or_default()),
@@ -816,7 +946,12 @@ fn field(v: &Value) -> Option<Field> {
         }
         _ => None,
     };
-    Some(Field { name, options })
+    Some(Field {
+        id: text(&v["id"]),
+        name,
+        options,
+        ids,
+    })
 }
 
 /// 3.0 as "3", 2.5 as "2.5".
@@ -880,13 +1015,7 @@ fn card(v: &Value) -> Option<Card> {
         values,
         hay: String::new(),
     };
-    let mut hay = vec![out.title.clone(), out.body.clone(), out.repo.clone()];
-    hay.extend(out.number.map(|n| format!("#{n}")));
-    hay.extend(out.labels.iter().map(|l| l.name.clone()));
-    hay.extend(out.people.iter().map(|p| format!("@{p}")));
-    hay.extend(out.milestone.clone());
-    hay.extend(out.values.iter().map(|(_, value)| value.clone()));
-    out.hay = hay.join("\n").to_lowercase();
+    out.gather();
     Some(out)
 }
 
@@ -1298,6 +1427,15 @@ fn read_answer(
         .iter()
         .find_map(|e| e["message"].as_str())
         .map(String::from);
+    // First, as a refused change can want both, and this one has the other
+    // in it. (With its quotes: "read:project" ends the same.)
+    if errors
+        .iter()
+        .filter_map(|e| e["message"].as_str())
+        .any(|m| lacks(m, "'project'"))
+    {
+        return Err(Problem::ReadOnly(token.map(String::from)));
+    }
     if errors
         .iter()
         .filter_map(|e| e["message"].as_str())
@@ -1412,14 +1550,16 @@ mod tests {
             item("d", Value::Null, json!([status("Todo")])),
         ];
         Project {
+            id: "P_1".into(),
             title: "Roadmap".into(),
             fields: [
                 json!({"__typename": "ProjectV2Field", "name": "Title"}),
                 json!({"__typename": "ProjectV2SingleSelectField", "name": "Size",
                     "options": [{"name": "S", "color": "GRAY"}]}),
-                json!({"__typename": "ProjectV2SingleSelectField", "name": "Status",
-                    "options": [{"name": "Todo", "color": "GREEN"}, {"name": "Doing", "color": "YELLOW"},
-                                {"name": "Done", "color": "PURPLE"}]}),
+                json!({"__typename": "ProjectV2SingleSelectField", "name": "Status", "id": "F_1",
+                    "options": [{"id": "o1", "name": "Todo", "color": "GREEN"},
+                                {"id": "o2", "name": "Doing", "color": "YELLOW"},
+                                {"id": "o3", "name": "Done", "color": "PURPLE"}]}),
             ]
             .iter()
             .filter_map(field)
@@ -1508,6 +1648,65 @@ mod tests {
     }
 
     #[test]
+    fn a_card_gets_another_status() {
+        let mut p = sample();
+        let change = |card: &str, option: Option<&str>| {
+            Some(Change {
+                project: "P_1".into(),
+                card: card.into(),
+                field: "F_1".into(),
+                option: option.map(String::from),
+            })
+        };
+        assert_eq!(p.change("a", Some("Done")), change("a", Some("o3")));
+        assert_eq!(p.change("a", None), change("a", None));
+        // Nothing to ask: it has that status, or there is no such one, or
+        // it is a card that this login can't see.
+        assert_eq!(p.change("a", Some("Doing")), None);
+        assert_eq!(p.change("c", None), None);
+        assert_eq!(p.change("a", Some("Renamed since")), None);
+        assert_eq!(p.change("d", Some("Done")), None);
+        assert_eq!(p.change("gone", Some("Done")), None);
+
+        // Shown at once, found by a search, and put back if GitHub refuses.
+        assert_eq!(p.put("a", Some("Done".into())).as_deref(), Some("Doing"));
+        assert_eq!(p.cards[0].value("Status"), Some("Done"));
+        assert!(p.cards[0].matches("done") && !p.cards[0].matches("doing"));
+        assert_eq!(p.put("a", Some("Doing".into())).as_deref(), Some("Done"));
+        assert_eq!(p, sample());
+        // A card that had none.
+        assert_eq!(p.put("c", Some("Todo".into())), None);
+        assert_eq!(p.put("c", None).as_deref(), Some("Todo"));
+        assert_eq!(p, sample());
+    }
+
+    #[test]
+    fn iterations_are_not_a_status_to_change() {
+        let sprint = field(
+            &json!({"__typename": "ProjectV2IterationField", "name": "Sprint",
+            "id": "F_2", "configuration": {"iterations": [{"title": "A", "startDate": "x"}]}}),
+        );
+        let p = Project {
+            fields: sprint.into_iter().collect(),
+            cards: sample().cards,
+            ..Default::default()
+        };
+        assert!(p.status().is_some() && p.changeable().is_none());
+        assert_eq!(p.change("a", Some("A")), None);
+    }
+
+    #[test]
+    fn a_change_github_did_not_make_is_not_taken_for_made() {
+        let done = json!({"changed": {"projectV2Item": {"id": "a"}}});
+        assert_eq!(changed(&done, None), Ok(()));
+        assert_eq!(
+            changed(&json!({"changed": null}), Some("SAML".into())),
+            Err(Problem::Other("GitHub says: SAML".into()))
+        );
+        assert!(changed(&json!({"changed": null}), None).is_err());
+    }
+
+    #[test]
     fn a_project_is_found_by_its_link_or_its_owner() {
         let project = |o: &str, n| Some(Place::Project(o.into(), n));
         assert_eq!(
@@ -1554,6 +1753,18 @@ mod tests {
             read(&refused("read:project", "repo"), "", Some("GH_TOKEN")),
             Problem::NoPermission(Some("GH_TOKEN".into()))
         );
+        // It may read, but not change.
+        assert_eq!(
+            read(&refused("project", "read:project"), "", None),
+            Problem::ReadOnly(None)
+        );
+        // A change is refused for both, where the login has neither.
+        let both = json!({"errors": [
+            {"message": "The 'id' field requires one of the following scopes: ['read:project'], \
+                but your token has only been granted the: ['repo'] scopes."},
+            {"message": "The 'x' field requires one of the following scopes: ['project'], \
+                but your token has only been granted the: ['repo'] scopes."}]});
+        assert_eq!(read(&both.to_string(), "", None), Problem::ReadOnly(None));
         // It has read:project; what it wants is something else.
         assert!(matches!(
             read(&refused("read:org", "read:project"), "", None),
