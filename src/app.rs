@@ -514,6 +514,9 @@ pub struct ThumbiApp {
     counting_pulls: bool,
     /// The branches of the open workspace's linked folders, by path.
     branches: std::collections::HashMap<String, Option<crate::github::checkout::Branch>>,
+    /// The folders each linked workspace file lists, by its path: as last
+    /// read with the branches.
+    listed_folders: std::collections::HashMap<String, Vec<String>>,
     /// A pull request being made of a linked folder's branch.
     pr_form: Option<pulls_view::PrForm>,
     /// Comments on lines kept for a review not sent yet, by pull request
@@ -662,6 +665,7 @@ impl ThumbiApp {
             pull_counts: Default::default(),
             counting_pulls: false,
             branches: Default::default(),
+            listed_folders: Default::default(),
             pr_form: None,
             review_drafts: Default::default(),
             open_branches: Default::default(),

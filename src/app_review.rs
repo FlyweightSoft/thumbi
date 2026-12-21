@@ -1177,7 +1177,9 @@ impl ThumbiApp {
             self.toast(
                 false,
                 format!(
-                    "No linked folder of {w} is a clone of {repo}. Link one with Link Code on                      the workspace's page, and the pull request opens beside it.",
+                    "No linked folder of {w} is a clone of {repo}, nor a folder of a linked \
+                     workspace file. Link one with Link Code on the workspace's page, and the \
+                     pull request opens beside it.",
                     w = w.name
                 ),
             );
@@ -1187,7 +1189,7 @@ impl ThumbiApp {
         let editor = w
             .code
             .iter()
-            .find(|l| std::path::Path::new(&l.path) == folder)
+            .find(|l| l.folders().contains(&folder))
             .map_or_else(crate::workspaces::Editor::preferred, |l| l.editor);
         let ask = checkout::Ask {
             folder,

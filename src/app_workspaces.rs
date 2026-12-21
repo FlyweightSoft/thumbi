@@ -2021,7 +2021,10 @@ impl ThumbiApp {
         for ix in 0..w.code.len() {
             body = body.child(self.code_row(ix, editing, cx));
             if !editing {
-                body = body.children(self.pr_form_view(ix, cx));
+                let path = w.code[ix].path.clone();
+                body = body
+                    .children(self.pr_form_view(&path, cx))
+                    .children(self.listed_folder_rows(ix, cx));
             }
         }
         page = page.child(body);

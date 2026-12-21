@@ -97,6 +97,111 @@ impl Editor {
     }
 }
 
+/// The folders a `.code-workspace` file lists, as written (relative to
+/// the file, or whole). It is JSON with comments and trailing commas
+/// allowed; folders given by `uri` (on other machines) are left out.
+fn listed_folders(text: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&plain_json(text)) else {
+        return Vec::new();
+    };
+    v["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["path"].as_str())
+        .map(String::from)
+        .collect()
+}
+
+/// JSON with comments as plain JSON: the comments and the commas before a
+/// closing bracket left out (inside strings, nothing is touched).
+fn plain_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            match c {
+                '\\' => out.extend(chars.next()),
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            (',', _) => {
+                // A comma with only space (or comments) before ] or }: dropped.
+                let rest: String = chars.clone().collect();
+                let next = plain_json_start(&rest);
+                if !matches!(next, Some(']' | '}')) {
+                    out.push(c);
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The first character of `rest` that isn't space or a comment.
+fn plain_json_start(rest: &str) -> Option<char> {
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            (c, _) if c.is_whitespace() => {}
+            ('/', Some('/')) => {
+                chars.by_ref().find(|&c| c == '\n');
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            (c, _) => return Some(c),
+        }
+    }
+    None
+}
+
+/// All the folders `links` stand for, each once.
+pub fn code_folders(links: &[CodeLink]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for folder in links.iter().flat_map(CodeLink::folders) {
+        if !out.contains(&folder) {
+            out.push(folder);
+        }
+    }
+    out
+}
+
 /// A folder or a `.code-workspace` file, and the editor it opens in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CodeLink {
@@ -107,6 +212,32 @@ pub struct CodeLink {
 impl CodeLink {
     pub fn is_workspace_file(&self) -> bool {
         self.path.to_lowercase().ends_with(".code-workspace")
+    }
+
+    /// The folders it stands for: the folder itself, or those a
+    /// workspace file lists (as far as they are there).
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let path = Path::new(&self.path);
+        if !self.is_workspace_file() {
+            return vec![path.to_path_buf()];
+        }
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let at = path.parent().unwrap_or(Path::new("/"));
+        let mut out: Vec<PathBuf> = Vec::new();
+        for folder in listed_folders(&text) {
+            let folder = match folder.strip_prefix("~/").zip(dirs::home_dir()) {
+                Some((rest, home)) => home.join(rest),
+                None => at.join(&folder),
+            };
+            // ("a/../b" and "./a" as the same folder as "b" and "a".)
+            let folder = folder.canonicalize().unwrap_or(folder);
+            if folder.is_dir() && !out.contains(&folder) {
+                out.push(folder);
+            }
+        }
+        out
     }
 
     /// The folder's name, or the workspace file's without its extension.
@@ -489,8 +620,8 @@ pub fn save(all: &[Workspace]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CodeLink, Editor, Workspace, by_use, forget_connection, free_name, link_by_id, name_clash,
-        qualified_name, using,
+        CodeLink, Editor, Workspace, by_use, code_folders, forget_connection, free_name,
+        link_by_id, listed_folders, name_clash, qualified_name, using,
     };
 
     /// A saved connection with this id and name.
@@ -654,6 +785,41 @@ mod tests {
         assert_eq!(link("/a/Site.code-workspace").title(), "Site");
         assert!(!link("/a/site").is_workspace_file());
         assert_eq!(link("/a/site").title(), "site");
+    }
+
+    #[test]
+    fn a_workspace_file_stands_for_the_folders_it_lists() {
+        let text = r#"{
+            // The app and its site.
+            "folders": [
+                { "path": "app" },
+                { "path": "../shared", "name": "Shared // not a comment" },
+                /* on another machine */
+                { "uri": "vscode-remote://ssh/x" },
+            ],
+            "settings": { "a": "b", },
+        }"#;
+        assert_eq!(listed_folders(text), ["app", "../shared"]);
+        let dir = std::env::temp_dir().join(format!("thumbi-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["work/app", "shared"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let file = dir.join("work/site.code-workspace");
+        std::fs::write(&file, text).unwrap();
+        let ws = CodeLink {
+            path: file.to_string_lossy().to_string(),
+            editor: Editor::Code,
+        };
+        let root = dir.canonicalize().unwrap();
+        assert_eq!(ws.folders(), [root.join("work/app"), root.join("shared")]);
+        // A folder stands for itself; each folder once.
+        let app = CodeLink {
+            path: root.join("work/app").to_string_lossy().to_string(),
+            editor: Editor::Code,
+        };
+        assert_eq!(code_folders(&[app, ws]).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "macos")]

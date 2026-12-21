@@ -38,10 +38,8 @@ pub struct Done {
 /// A linked folder whose git remote is this repository ("owner/name"),
 /// and that remote's name.
 pub fn folder_for(links: &[CodeLink], repo: &str) -> Option<(PathBuf, String)> {
-    links
-        .iter()
-        .filter(|l| !l.is_workspace_file())
-        .map(|l| PathBuf::from(&l.path))
+    crate::workspaces::code_folders(links)
+        .into_iter()
         .filter(|p| p.is_dir())
         .find_map(|folder| {
             let remote = named_remotes(&folder)

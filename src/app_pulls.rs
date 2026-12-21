@@ -206,8 +206,8 @@ fn done_with((folder, state): &(Folder, String)) -> bool {
 /// folders' GitHub remotes, then the ones added by hand.
 fn repos_of(w: &Workspace) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
-    for link in w.code.iter().filter(|l| !l.is_workspace_file()) {
-        for repo in open::remotes(std::path::Path::new(&link.path)) {
+    for folder in crate::workspaces::code_folders(&w.code) {
+        for repo in open::remotes(&folder) {
             if !out.iter().any(|(r, _)| r.eq_ignore_ascii_case(&repo)) {
                 out.push((repo, true));
             }
@@ -315,27 +315,45 @@ impl ThumbiApp {
         let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
             return;
         };
-        let paths: Vec<String> = w
-            .code
-            .iter()
-            .filter(|l| !l.is_workspace_file())
-            .map(|l| l.path.clone())
-            .collect();
+        let links = w.code.clone();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
-            let read = cx
+            let (read, listed) = cx
                 .background_executor()
                 .spawn(async move {
-                    paths
+                    // A workspace file's folders each have their branch.
+                    let mut listed: Vec<(String, Vec<String>)> = Vec::new();
+                    let mut paths: Vec<String> = Vec::new();
+                    for link in &links {
+                        if link.is_workspace_file() {
+                            let folders: Vec<String> = link
+                                .folders()
+                                .iter()
+                                .map(|f| f.to_string_lossy().to_string())
+                                .collect();
+                            paths.extend(folders.iter().cloned());
+                            listed.push((link.path.clone(), folders));
+                        } else {
+                            paths.push(link.path.clone());
+                        }
+                    }
+                    let read = paths
                         .into_iter()
                         .map(|p| {
                             let branch = checkout::branch(std::path::Path::new(&p));
                             (p, branch)
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    (read, listed)
                 })
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 let mut changed = false;
+                for (path, folders) in listed {
+                    if this.listed_folders.get(&path) != Some(&folders) {
+                        this.listed_folders.insert(path, folders);
+                        changed = true;
+                    }
+                }
                 for (path, branch) in read {
                     if this.branches.get(&path) != Some(&branch) {
                         this.branches.insert(path, branch);
@@ -548,11 +566,53 @@ impl ThumbiApp {
     }
 
     /// The form under a linked folder, while a pull request is made of it.
-    pub(super) fn pr_form_view(&self, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
-        let link = self
+    /// Under a linked workspace file: each folder it lists that is on a
+    /// branch, with what can be done with it (and the form, when asked).
+    pub(super) fn listed_folder_rows(&self, ix: usize, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(link) = self
             .collection_ix()
-            .and_then(|w| self.workspaces[w].code.get(ix))?;
-        let form = self.pr_form.as_ref().filter(|f| f.path == link.path)?;
+            .and_then(|w| self.workspaces[w].code.get(ix))
+        else {
+            return Vec::new();
+        };
+        let Some(folders) = self.listed_folders.get(&link.path).cloned() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (j, folder) in folders.iter().enumerate() {
+            // (Ids apart from the linked rows' own.)
+            let id = 10_000 + ix * 100 + j;
+            let Some(branch) = self.branch_of(folder, id, cx) else {
+                continue;
+            };
+            let name = std::path::Path::new(folder)
+                .file_name()
+                .map_or(folder.clone(), |n| n.to_string_lossy().to_string());
+            let t = cx.theme();
+            out.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(52.))
+                    .pr(px(16.))
+                    .py(px(4.))
+                    .child(
+                        Icon::new(IconName::Folder)
+                            .size(px(13.))
+                            .text_color(t.muted_foreground),
+                    )
+                    .child(div().min_w_0().truncate().text_size(zrem(12.)).child(name))
+                    .child(div().flex_1())
+                    .child(branch),
+            );
+            out.extend(self.pr_form_view(folder, cx));
+        }
+        out
+    }
+
+    pub(super) fn pr_form_view(&self, path: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let form = self.pr_form.as_ref().filter(|f| f.path == path)?;
         let t = cx.theme();
         let b = &form.branch;
         let mut said = vec![format!(
@@ -1038,12 +1098,7 @@ impl ThumbiApp {
             profile: page.profile.clone(),
             workspace: w.clone(),
         };
-        let mains: Vec<std::path::PathBuf> = w
-            .code
-            .iter()
-            .filter(|l| !l.is_workspace_file())
-            .map(|l| std::path::PathBuf::from(&l.path))
-            .collect();
+        let mains = crate::workspaces::code_folders(&w.code);
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let found = cx
                 .background_executor()
