@@ -120,7 +120,7 @@ const fn wrapped(
 }
 
 use Checksum::{Beside, Published, Recorded};
-use Kind::{Mailpit, Mongo, MySql, Postgres, Redis, S3};
+use Kind::{Mailpit, MariaDb, Mongo, MySql, Postgres, Redis, S3};
 
 /// Newest first within an engine.
 pub const ENTRIES: &[Entry] = &[
@@ -190,6 +190,24 @@ pub const ENTRIES: &[Entry] = &[
         "aarch64",
         "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.11-macos15-arm64.tar.gz",
         Recorded("b96e00493bc3499b9ffd7f08d65c5d64933af0383a8287d9873b64f94c2d6009"),
+    ),
+    // MariaDB publishes no macOS builds; these are Thumbi's own, made from
+    // its source by scripts/build-mariadb.sh.
+    programs(
+        MariaDb,
+        "12.3.4",
+        "macos",
+        "aarch64",
+        "https://github.com/flyweightsoft/thumbi/releases/download/mariadb-12.3.4/mariadb-12.3.4-macos-arm64.tar.gz",
+        Published("92bd254e05b09275224452899a655ddaab51f5fb8005f6185b95da3246fbc0b8"),
+    ),
+    programs(
+        MariaDb,
+        "11.8.10",
+        "macos",
+        "aarch64",
+        "https://github.com/flyweightsoft/thumbi/releases/download/mariadb-11.8.10/mariadb-11.8.10-macos-arm64.tar.gz",
+        Published("fc686cfcf6b7dbe66360b98d43393147efd18946ebe5d2876f7e6e98d53548a0"),
     ),
     // MongoDB's own archives and checksums (downloads.mongodb.org).
     programs(
@@ -336,6 +354,8 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == Kind::S3 && e.url.contains("x86_64"))
         );
+        // Thumbi's own MariaDB is built for Apple Silicon only.
+        assert!(!intel.iter().any(|e| e.kind == Kind::MariaDb));
         // Nothing but source is offered where no build is listed yet.
         assert!(
             available("linux", "x86_64")

@@ -556,7 +556,12 @@ impl ConnDialog {
                     "Fill in the name, access key and region (the endpoint starts with https://)."
                 } else if conn.engine == crate::engine::Engine::Kube {
                     "Fill in the name and the API server's address (https://…)."
-                } else if conn.engine == crate::engine::Engine::Ssh {
+                } else if matches!(
+                    conn.engine,
+                    crate::engine::Engine::Ssh
+                        | crate::engine::Engine::MySql
+                        | crate::engine::Engine::MariaDb
+                ) {
                     "Fill in name, host, port and user."
                 } else {
                     "Fill in name, host, port, database and user."

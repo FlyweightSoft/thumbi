@@ -26,6 +26,7 @@ pub const OLD_GROUP: &str = "Local Servers";
 pub enum Kind {
     Postgres,
     MySql,
+    MariaDb,
     Mongo,
     Redis,
     /// Catches the mail a project sends (SMTP) and shows it in a web inbox.
@@ -39,9 +40,10 @@ pub enum Kind {
 const WEB_PORT_ABOVE: u16 = 7000;
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Postgres,
         Kind::MySql,
+        Kind::MariaDb,
         Kind::Mongo,
         Kind::Redis,
         Kind::S3,
@@ -52,6 +54,7 @@ impl Kind {
         match self {
             Kind::Postgres => "PostgreSQL",
             Kind::MySql => "MySQL",
+            Kind::MariaDb => "MariaDB",
             Kind::Mongo => "MongoDB",
             Kind::Redis => "Redis",
             Kind::Mailpit => "Mailpit",
@@ -64,6 +67,7 @@ impl Kind {
         match self {
             Kind::Postgres => "postgres",
             Kind::MySql => "mysql",
+            Kind::MariaDb => "mariadb",
             Kind::Mongo => "mongodb",
             Kind::Redis => "redis",
             Kind::Mailpit => "mailpit",
@@ -76,6 +80,7 @@ impl Kind {
         match self {
             Kind::Postgres => Some(Engine::Postgres),
             Kind::MySql => Some(Engine::MySql),
+            Kind::MariaDb => Some(Engine::MariaDb),
             Kind::Mongo => Some(Engine::MongoDb),
             Kind::Redis => Some(Engine::Redis),
             Kind::S3 => Some(Engine::S3),
@@ -87,7 +92,7 @@ impl Kind {
     pub fn usual_port(self) -> u16 {
         match self {
             Kind::Postgres => 5432,
-            Kind::MySql => 3306,
+            Kind::MySql | Kind::MariaDb => 3306,
             Kind::Mongo => 27017,
             Kind::Redis => 6379,
             Kind::Mailpit => 1025,
@@ -108,7 +113,7 @@ impl Kind {
     fn login(self) -> (&'static str, &'static str) {
         match self {
             Kind::Postgres => ("postgres", "postgres"),
-            Kind::MySql => ("root", ""),
+            Kind::MySql | Kind::MariaDb => ("root", ""),
             Kind::S3 => (S3_ACCESS_KEY, S3_BUCKET),
             Kind::Mongo | Kind::Redis | Kind::Mailpit => ("", ""),
         }
@@ -195,7 +200,8 @@ impl Server {
         let (user, database) = self.kind.login();
         let scheme = match self.kind {
             Kind::Postgres => "postgresql",
-            Kind::MySql => "mysql",
+            // (What other programs expect for MariaDB too.)
+            Kind::MySql | Kind::MariaDb => "mysql",
             Kind::Mongo => "mongodb",
             Kind::Redis => "redis",
             Kind::Mailpit => "smtp",
@@ -407,6 +413,28 @@ mod tests {
         assert!(has(&all, Kind::Postgres, "17.12.0"));
         assert!(!has(&all, Kind::Postgres, "16.16.0"));
         assert!(!has(&all, Kind::MySql, "17.12.0"));
+    }
+
+    #[test]
+    fn mariadb_goes_beside_mysql() {
+        let mysql = server(Kind::MySql, "9.7.2", 3306);
+        let port = free_port(Kind::MariaDb, &[mysql], |_| false);
+        assert_eq!(port, 3307);
+        let maria = server(Kind::MariaDb, "12.3.4", port);
+        assert_eq!(maria.id(), "mariadb-12.3.4");
+        assert_eq!(maria.url(), "mysql://root@127.0.0.1:3307");
+        let c = maria.connection().unwrap();
+        assert_eq!(c.engine, crate::engine::Engine::MariaDb);
+        assert_eq!(c.name, "Local MariaDB 12.3.4");
+    }
+
+    #[test]
+    fn every_services_connection_can_be_opened() {
+        for kind in Kind::ALL {
+            if let Some(c) = server(kind, "1.2.3", kind.usual_port()).connection() {
+                assert!(c.is_valid(), "{}", c.name);
+            }
+        }
     }
 
     #[test]

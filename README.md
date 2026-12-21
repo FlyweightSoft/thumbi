@@ -112,7 +112,7 @@ Or run this in Terminal: `xattr -dr com.apple.quarantine /Applications/Thumbi.ap
 | A tunnel manager | Saved port forwards, started with one click |
 | A Kubernetes dashboard | Namespaces, pods, logs, scaling and apply |
 | An S3 browser | Buckets, folders, uploads and share links |
-| Docker, just to run a local database | One-click local PostgreSQL, MySQL, MongoDB, Redis and Mailpit |
+| Docker, just to run a local database | One-click local PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Mailpit |
 
 And it's built the way developers like their tools:
 
@@ -226,7 +226,7 @@ Each one runs in a terminal tab with the profile you pick. A script with `undo` 
 
 ## Local services
 
-**Local Services** installs and runs database servers and Mailpit on your Mac, without Homebrew or Docker: PostgreSQL 16–18, MySQL 8.4 and 9.7, MongoDB 7.0 and 8.0, Redis 7.4 and 8.2, and Mailpit to catch the mail your project sends. Each download is checked against its SHA-256, and servers listen on `127.0.0.1` only.
+**Local Services** installs and runs database servers and Mailpit on your Mac, without Homebrew or Docker: PostgreSQL 16–18, MySQL 8.4 and 9.7, MariaDB 11.8 and 12.3 (Macs with Apple Silicon), MongoDB 7.0 and 8.0, Redis 7.4 and 8.2, and Mailpit to catch the mail your project sends. Each download is checked against its SHA-256, and servers listen on `127.0.0.1` only.
 
 ## Installed Tools
 

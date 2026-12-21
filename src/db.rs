@@ -412,12 +412,14 @@ impl SavedConnection {
         if self.engine == Engine::Ssh {
             return !self.host.trim().is_empty() && self.port != 0 && !self.user.trim().is_empty();
         }
-        // Redis and MongoDB take any database and no user.
-        let needs_db_and_user = !matches!(self.engine, Engine::Redis | Engine::MongoDb);
+        // Redis and MongoDB take any database and no user; MySQL and MariaDB
+        // sign in without a database, as a new local server has none.
+        let needs_user = !matches!(self.engine, Engine::Redis | Engine::MongoDb);
+        let needs_db = needs_user && !matches!(self.engine, Engine::MySql | Engine::MariaDb);
         !self.host.trim().is_empty()
             && self.port != 0
-            && (!needs_db_and_user
-                || (!self.database.trim().is_empty() && !self.user.trim().is_empty()))
+            && (!needs_user || !self.user.trim().is_empty())
+            && (!needs_db || !self.database.trim().is_empty())
     }
 }
 

@@ -72,6 +72,20 @@ impl ServersState {
     }
 }
 
+/// The services this computer can run: "PostgreSQL, MySQL or Mailpit".
+fn offered() -> String {
+    let entries = catalog::here();
+    let names: Vec<&str> = (Kind::ALL.into_iter())
+        .filter(|kind| entries.iter().any(|e| e.kind == *kind))
+        .map(Kind::label)
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => last.to_string(),
+        None => "a server".to_string(),
+    }
+}
+
 impl ThumbiApp {
     /// A server is being installed, started, stopped or removed.
     pub(super) fn services_busy(&self) -> bool {
@@ -522,6 +536,14 @@ impl ThumbiApp {
             port,
             ..old.clone()
         };
+        // One still coming up would go on to answer on the old port.
+        if run::has_process(&old) {
+            self.servers.notice = Some(format!(
+                "{} is still starting. Stop it once it runs, then change its port.",
+                old.title()
+            ));
+            return;
+        }
         // (The inbox of a Mailpit moves with it, and needs its port free.)
         let busy = |port: u16| {
             let others = self.servers.list.iter().filter(|s| s.id() != id);
@@ -554,7 +576,8 @@ impl ThumbiApp {
     fn add_server_menu(&self, menu: PopupMenu) -> PopupMenu {
         let mut menu = menu.scrollable(true).max_h(px(460.));
         let entries = catalog::here();
-        for (ix, kind) in Kind::ALL.into_iter().enumerate() {
+        let here = |kind: &Kind| entries.iter().any(|e| e.kind == *kind);
+        for (ix, kind) in Kind::ALL.into_iter().filter(here).enumerate() {
             if ix > 0 {
                 menu = menu.separator();
             }
@@ -885,10 +908,11 @@ impl ThumbiApp {
                     .font_family(ui.clone())
                     .text_color(muted)
                     .child("No local services yet.")
-                    .child(div().text_center().child(
-                        "Add Service downloads PostgreSQL, MySQL, MongoDB, Redis, S3 storage or Mailpit into \
-                             this app's folder and starts it. Several versions can run side by side.",
-                    )),
+                    .child(div().text_center().child(format!(
+                        "Add Service downloads {} into this app's folder and starts it. \
+                         Several versions can run side by side.",
+                        offered()
+                    ))),
             );
         }
         for (ix, server) in self.servers.list.iter().enumerate() {

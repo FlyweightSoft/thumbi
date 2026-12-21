@@ -1,0 +1,90 @@
+name: mariadb
+
+# Builds the MariaDB server that Local Services installs on a Mac
+# (scripts/build-mariadb.sh): MariaDB has no macOS builds of its own.
+#
+#   - Push a tag `mariadb-<version>`: it is built, tried and published as a
+#     release of its own. A pre-release, never the latest one: that is where
+#     Thumbi looks for its updates.
+#   - Run it by hand: the same build, kept as a workflow artifact only.
+#
+# A new version: add its source's checksum to the script, push the tag, then
+# list the file and its checksum in src/servers/catalog.rs.
+'on':
+  push:
+    tags: ['mariadb-*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build
+        required: true
+        default: 12.3.4
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build tools
+        run: |
+          command -v cmake >/dev/null || brew install --quiet cmake
+          brew install --quiet bison gnutls
+
+      - name: Build and try it
+        run: scripts/build-mariadb.sh "${VERSION#mariadb-}"
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mariadb-macos-arm64
+          # (The source goes with the programs, as the GPL asks.)
+          path: |
+            target/mariadb/mariadb-*-macos-arm64.tar.gz*
+            target/mariadb/mariadb-*-source.tar.gz
+            target/mariadb/*-source.zip
+            target/mariadb/build-mariadb.sh
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the build attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mariadb-macos-arm64
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'dist/mariadb-*-macos-arm64.tar.gz'
+
+      - name: Publish
+        run: |
+          version="${GITHUB_REF_NAME#mariadb-}"
+          {
+            echo "The MariaDB server that Thumbi's **Local Services** installs on a Mac with Apple Silicon. Thumbi downloads it for you: there is nothing to install from here."
+            echo
+            echo "Built from MariaDB's unchanged source with [scripts/build-mariadb.sh](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/scripts/build-mariadb.sh). It holds the server only, without MariaDB's client programs. It is not an official MariaDB build. MariaDB is licensed under the GPL, version 2; its source is attached, and is MariaDB's own [mariadb-$version.tar.gz](https://archive.mariadb.org/mariadb-$version/source/mariadb-$version.tar.gz). So is the source of the two libraries its build fetches, PCRE2 and {fmt}."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --title "MariaDB $version for Local Services" \
+            --notes-file "$RUNNER_TEMP/notes.md" --verify-tag --prerelease --latest=false
+        env:
+          GH_TOKEN: ${{ github.token }}

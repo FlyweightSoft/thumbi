@@ -1392,7 +1392,11 @@ impl ThumbiApp {
                 }
                 Ok(_) => {
                     this.objects_loading = false;
-                    this.toast(false, "Connected — no schemas found");
+                    // (A new local MySQL or MariaDB starts like this.)
+                    this.toast_info(
+                        "Connected. There is no database here yet: create one with \
+                         CREATE DATABASE in a new query.",
+                    );
                     cx.notify();
                 }
                 Err(e) => {

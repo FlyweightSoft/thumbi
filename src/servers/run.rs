@@ -22,6 +22,7 @@ impl Kind {
         match self {
             Kind::Postgres => "postgres",
             Kind::MySql => "mysqld",
+            Kind::MariaDb => "mariadbd",
             Kind::Mongo => "mongod",
             Kind::Redis => "redis-server",
             Kind::Mailpit => "mailpit",
@@ -30,9 +31,9 @@ impl Kind {
     }
 
     /// It puts itself in the background when started; one that doesn't
-    /// (Mailpit, the S3 gateway) is put there by `launch`.
+    /// (MariaDB, Mailpit, the S3 gateway) is put there by `launch`.
     fn detaches(self) -> bool {
-        !matches!(self, Kind::Mailpit | Kind::S3)
+        !matches!(self, Kind::MariaDb | Kind::Mailpit | Kind::S3)
     }
 }
 
@@ -94,6 +95,11 @@ pub fn running(server: &Server) -> bool {
     server.pid().is_some_and(alive) && port_taken(server.port)
 }
 
+/// The server has a process, answering yet or not.
+pub fn has_process(server: &Server) -> bool {
+    !processes(server).is_empty()
+}
+
 /// Make the data folder the first time.
 fn setup(server: &Server) -> Result<(), String> {
     let data = server.data();
@@ -140,6 +146,31 @@ fn setup(server: &Server) -> Result<(), String> {
                 )
             })
         }
+        Kind::MariaDb => {
+            if data.join("mysql").exists() {
+                return Ok(());
+            }
+            // Made beside its place and moved there whole, so one cut short
+            // isn't taken for a finished one.
+            let fresh = server.folder().join("data.new");
+            let _ = std::fs::remove_dir_all(&fresh);
+            quiet(
+                Command::new(server.programs().join("scripts/mariadb-install-db"))
+                    // (The script can't take a path with a space in it, as
+                    // "Application Support" has: it is run from there.)
+                    .current_dir(server.programs())
+                    .arg("--no-defaults")
+                    // (root signs in over TCP without a password, as for
+                    // MySQL; the server listens on this machine only.)
+                    .arg("--auth-root-authentication-method=normal")
+                    .arg("--skip-test-db")
+                    .arg("--basedir=.")
+                    .arg(format!("--datadir={}", fresh.display())),
+            )
+            .map_err(|e| format!("MariaDB's data folder couldn't be made. {e}"))?;
+            let _ = std::fs::remove_dir(&data);
+            std::fs::rename(&fresh, &data).map_err(err)
+        }
         // Its first bucket is a folder in its data (made once; one deleted
         // later stays gone).
         Kind::S3 if !data.exists() => {
@@ -149,6 +180,12 @@ fn setup(server: &Server) -> Result<(), String> {
             std::fs::create_dir_all(&data).map_err(err)
         }
     }
+}
+
+/// MySQL's and MariaDB's socket file (under the app's data folder its path
+/// would be too long).
+fn socket(server: &Server) -> String {
+    format!("/tmp/workspace-mysql-{}.sock", server.port)
 }
 
 /// The command that starts the server in the background.
@@ -175,9 +212,22 @@ fn start_command(server: &Server) -> Command {
             c.arg(format!("--datadir={}", data.display()));
             c.arg(format!("--port={port}"));
             c.args(["--bind-address=127.0.0.1", "--mysqlx=OFF"]);
-            c.arg(format!("--socket=/tmp/workspace-mysql-{port}.sock"));
+            c.arg(format!("--socket={}", socket(server)));
             c.arg(format!("--pid-file={}", pid.display()));
             c.arg(format!("--log-error={}", log.display()));
+            c
+        }
+        Kind::MariaDb => {
+            // (Stays in the foreground and logs to its output: see `launch`.)
+            let mut c = Command::new(server.program("mariadbd"));
+            c.arg("--no-defaults");
+            c.arg(format!("--basedir={}", server.programs().display()));
+            c.arg(format!("--datadir={}", data.display()));
+            c.arg(format!("--port={port}"));
+            c.arg("--bind-address=127.0.0.1");
+            c.arg(format!("--socket={}", socket(server)));
+            // (Not a line for every look at whether its port answers.)
+            c.arg("--log-warnings=1");
             c
         }
         Kind::Mongo => {
@@ -274,7 +324,13 @@ pub fn start(server: &Server) -> Result<(), String> {
         ));
     }
     setup(server)?;
-    let started = if server.kind.detaches() {
+    // One started before that is still coming up (MariaDB, recovering a large
+    // database) is waited for: a second would take its place in the pid file.
+    let coming_up = !server.kind.detaches()
+        && (server.pid()).is_some_and(|pid| alive(pid) && processes(server).contains(&pid));
+    let started = if coming_up {
+        Ok(())
+    } else if server.kind.detaches() {
         quiet(&mut start_command(server)).map(|_| ())
     } else {
         launch(server)
@@ -383,13 +439,13 @@ fn gone(server: &Server, within: Duration) -> bool {
 }
 
 /// Files a stopped server leaves outside its data: its pid file and
-/// MySQL's socket.
+/// MySQL's or MariaDB's socket.
 fn sweep(server: &Server) {
     if server.kind != Kind::Postgres {
         let _ = std::fs::remove_file(server.pid_file());
     }
-    if server.kind == Kind::MySql {
-        let socket = format!("/tmp/workspace-mysql-{}.sock", server.port);
+    if matches!(server.kind, Kind::MySql | Kind::MariaDb) {
+        let socket = socket(server);
         let _ = std::fs::remove_file(&socket);
         let _ = std::fs::remove_file(format!("{socket}.lock"));
     }
