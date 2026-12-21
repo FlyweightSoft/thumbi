@@ -5,7 +5,7 @@
 /// million characters. Copying takes all of it.
 const LONGEST: usize = 2_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// Where the next lines are ("@@ … @@"), with what they are in.
     Place,
@@ -16,7 +16,7 @@ pub enum Kind {
     Note,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub kind: Kind,
     /// Its number before and after. (A [`Kind::Place`]'s are the ones of

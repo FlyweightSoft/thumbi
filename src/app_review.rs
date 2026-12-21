@@ -34,6 +34,7 @@ use crate::github::pull::{
 };
 use crate::github::{self, Kind, Problem, Source, State, checkout};
 use crate::workspaces::Workspace;
+pub(super) use write::{Unsent, read_kept};
 
 /// How old it gets before it is read again.
 const STALE: Duration = Duration::from_secs(120);
@@ -592,6 +593,7 @@ impl ThumbiApp {
             page.place = Some(place);
             page.asked_for = false;
         }
+        self.bring_back_unsent(window, cx);
         self.load_review(true, cx);
     }
 
@@ -762,6 +764,7 @@ impl ThumbiApp {
         page.complaint = None;
         page.place = Some(place);
         page.focus.focus(window, cx);
+        self.bring_back_unsent(window, cx);
         self.load_review(true, cx);
     }
 

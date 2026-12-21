@@ -8,7 +8,7 @@ use super::pull::Pull;
 use super::{Gh, Problem, Source, missing};
 
 /// Where on a file's changes a comment goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Spot {
     pub line: u32,
     /// The line is one of the file as it was before (a removed one).
@@ -28,7 +28,7 @@ impl Spot {
 }
 
 /// A comment on lines, kept here until the review is sent.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub path: String,
     pub spot: Spot,
@@ -38,7 +38,7 @@ pub struct Draft {
 }
 
 /// What a review comes to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     Comment,
     Approve,

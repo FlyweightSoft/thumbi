@@ -524,8 +524,10 @@ pub struct ThumbiApp {
     /// A pull request being made of a linked folder's branch.
     pr_form: Option<pulls_view::PrForm>,
     /// Comments on lines kept for a review not sent yet, by pull request
-    /// ("owner/repo#n", lowercase). Only while Thumbi is open.
+    /// ("owner/repo#n", lowercase). Kept on disk too.
     review_drafts: std::collections::HashMap<String, Vec<crate::github::review::Draft>>,
+    /// What was written on a pull request's page and not sent, the same way.
+    review_unsent: std::collections::HashMap<String, review_view::Unsent>,
     /// The open pull requests of branches, by repository ("owner/name",
     /// lowercase) then branch: as last read.
     open_branches: std::collections::HashMap<
@@ -676,7 +678,8 @@ impl ThumbiApp {
             syncing: Default::default(),
             listed_folders: Default::default(),
             pr_form: None,
-            review_drafts: Default::default(),
+            review_drafts: review_view::read_kept().0,
+            review_unsent: review_view::read_kept().1,
             open_branches: Default::default(),
             home: Default::default(),
             servers: servers_view::ServersState::load(),

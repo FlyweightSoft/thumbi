@@ -3,13 +3,15 @@
 //! the whole pull request, and the review that sends it all. Nothing goes
 //! to GitHub until a button that says so is pressed.
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::github::review::{self, Draft, Event, Spot};
 
 /// What is being written.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Writing {
     /// A comment on lines of a file.
     Line {
@@ -42,6 +44,13 @@ fn words(window: &mut Window, cx: &mut Context<ThumbiApp>, hint: &str) -> Entity
             .placeholder(hint)
     });
     text.update(cx, |st, cx| st.focus(window, cx));
+    // (Kept as it is written, to come back if the page or Thumbi closes.)
+    cx.subscribe(&text, |this, _, ev: &InputEvent, cx| {
+        if matches!(ev, InputEvent::Change) {
+            this.save_kept(cx);
+        }
+    })
+    .detach();
     text
 }
 
@@ -60,7 +69,117 @@ fn writing_field(text: &Entity<TextareaState>, cx: &App) -> Div {
         .child(Textarea::new(text).appearance(false).bordered(false))
 }
 
+/// What was written on a pull request's page and not sent: the box open
+/// then, and what the review says.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::app) struct Unsent {
+    writing: Option<(Writing, String)>,
+    review: Option<(Event, String)>,
+}
+
+/// What is kept on disk: comments for reviews, and what wasn't sent.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct KeptFile {
+    comments: BTreeMap<String, Vec<Draft>>,
+    unsent: BTreeMap<String, Unsent>,
+}
+
+fn kept_path() -> std::path::PathBuf {
+    crate::db::connections_path().with_file_name("review_drafts.json")
+}
+
+/// What was kept, as Thumbi starts.
+pub(in crate::app) fn read_kept() -> (HashMap<String, Vec<Draft>>, HashMap<String, Unsent>) {
+    let file: KeptFile = std::fs::read_to_string(kept_path())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    (
+        file.comments.into_iter().collect(),
+        file.unsent.into_iter().collect(),
+    )
+}
+
 impl ThumbiApp {
+    /// Keep what the open page has written, then all of it on disk.
+    pub(super) fn save_kept(&mut self, cx: &App) {
+        if let Some(page) = &self.review
+            && let Some(place) = &page.place
+        {
+            let said = |text: &Entity<TextareaState>| {
+                let words = text.read(cx).value().to_string();
+                (!words.trim().is_empty()).then_some(words)
+            };
+            let unsent = Unsent {
+                writing: (page.writing.as_ref())
+                    .and_then(|(w, text)| Some((w.clone(), said(text)?))),
+                review: (page.finishing.as_ref()).and_then(|(e, text)| Some((*e, said(text)?))),
+            };
+            match unsent == Unsent::default() {
+                true => self.review_unsent.remove(&key_of(place)),
+                false => self.review_unsent.insert(key_of(place), unsent),
+            };
+        }
+        let file = KeptFile {
+            comments: (self.review_drafts.iter())
+                .filter(|(_, d)| !d.is_empty())
+                .map(|(k, d)| (k.clone(), d.clone()))
+                .collect(),
+            unsent: (self.review_unsent.iter())
+                .map(|(k, u)| (k.clone(), u.clone()))
+                .collect(),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&file) {
+            let _ = std::fs::write(kept_path(), text);
+        }
+    }
+
+    /// Open again what was written on this pull request and not sent.
+    pub(super) fn bring_back_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.review.as_ref().and_then(|p| p.place.clone()) else {
+            return;
+        };
+        let Some(unsent) = self.review_unsent.get(&key_of(&place)).cloned() else {
+            return;
+        };
+        let refill = |hint: &str, said: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let text = words(window, cx, hint);
+            text.update(cx, |st, cx| st.set_value(said.to_string(), window, cx));
+            text
+        };
+        let writing = unsent.writing.map(|(writing, said)| {
+            let hint = match writing {
+                Writing::Line { .. } => "Your comment on these lines",
+                Writing::Reply(_) => "Your reply",
+                Writing::Talk => "Your comment on the pull request",
+            };
+            (writing, refill(hint, &said, window, cx))
+        });
+        let review = unsent.review.map(|(event, said)| {
+            (
+                event,
+                refill("What you say with the review", &said, window, cx),
+            )
+        });
+        let Some(page) = &mut self.review else {
+            return;
+        };
+        if let Some((writing, _)) = &writing {
+            match writing {
+                Writing::Line { path, .. } => {
+                    page.tab = Tab::Changes;
+                    page.file = Some(path.clone());
+                }
+                _ => page.tab = Tab::Talk,
+            }
+        }
+        page.writing = writing;
+        page.finishing = review;
+        self.save_kept(cx);
+        self.toast_info("What you wrote and didn't send is back.");
+    }
+
     /// The comments on lines kept for the open pull request's review.
     pub(super) fn drafts(&self) -> &[Draft] {
         self.review
@@ -235,6 +354,7 @@ impl ThumbiApp {
         if let Some(page) = self.review.as_mut().filter(|p| !p.sending) {
             page.writing = None;
         }
+        self.save_kept(cx);
         cx.notify();
     }
 
@@ -275,6 +395,7 @@ impl ThumbiApp {
             about,
         });
         let n = kept.len();
+        self.save_kept(cx);
         self.toast_info(match n {
             1 => "Kept for your review. Finish Review sends it.".to_string(),
             n => format!("Kept for your review: {n} comments. Finish Review sends them."),
@@ -291,6 +412,7 @@ impl ThumbiApp {
         {
             kept.remove(ix);
         }
+        self.save_kept(cx);
         cx.notify();
     }
 
@@ -351,6 +473,7 @@ impl ThumbiApp {
                 match sent {
                     Ok(said) => {
                         page.writing = None;
+                        this.save_kept(cx);
                         this.toast(true, said);
                         this.load_review(false, cx);
                     }
@@ -372,6 +495,7 @@ impl ThumbiApp {
         if let Some(page) = self.review.as_mut().filter(|p| !p.sending) {
             page.finishing = text.map(|text| (Event::Comment, text));
         }
+        self.save_kept(cx);
         cx.notify();
     }
 
@@ -379,6 +503,7 @@ impl ThumbiApp {
         if let Some((now, _)) = self.review.as_mut().and_then(|p| p.finishing.as_mut()) {
             *now = event;
         }
+        self.save_kept(cx);
         cx.notify();
     }
 
@@ -432,6 +557,7 @@ impl ThumbiApp {
                     Ok(said) => {
                         page.finishing = None;
                         this.review_drafts.remove(&key_of(&place));
+                        this.save_kept(cx);
                         this.toast(true, said);
                         this.load_review(false, cx);
                     }
@@ -936,4 +1062,56 @@ pub(super) fn code_of(lines: &[Line], cx: &App) -> Div {
         );
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeptFile, Unsent, Writing};
+    use crate::github::patch::{Kind, Line};
+    use crate::github::review::{Draft, Event, Spot};
+
+    #[test]
+    fn what_wasnt_sent_is_read_back_as_it_was_kept() {
+        let spot = Spot {
+            line: 7,
+            old_side: false,
+            start: Some((5, false)),
+        };
+        let about = vec![Line {
+            kind: Kind::Added,
+            old: None,
+            new: Some(7),
+            text: "let x = 1;".into(),
+        }];
+        let mut file = KeptFile::default();
+        file.comments.insert(
+            "acme/web#41".into(),
+            vec![Draft {
+                path: "a.rs".into(),
+                spot: spot.clone(),
+                body: "Why?".into(),
+                about: about.clone(),
+            }],
+        );
+        let unsent = Unsent {
+            writing: Some((
+                Writing::Line {
+                    path: "a.rs".into(),
+                    spot,
+                    about,
+                    suggest: String::new(),
+                },
+                "Half a thought".into(),
+            )),
+            review: Some((Event::Changes, "Nearly there".into())),
+        };
+        file.unsent.insert("acme/web#41".into(), unsent.clone());
+        let text = serde_json::to_string(&file).unwrap();
+        let back: KeptFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.unsent["acme/web#41"], unsent);
+        assert_eq!(back.comments["acme/web#41"][0].body, "Why?");
+        // (A file of an older Thumbi, or half of one, still reads.)
+        let old: KeptFile = serde_json::from_str("{\"comments\": {}}").unwrap();
+        assert!(old.unsent.is_empty());
+    }
 }
