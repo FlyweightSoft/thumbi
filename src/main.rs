@@ -51,6 +51,7 @@ mod mongo_uri;
 mod mongo_users;
 mod mysql_users;
 mod nested;
+mod notices;
 mod objects;
 mod omarchy;
 mod palette;
@@ -113,6 +114,15 @@ fn main() {
         term::bind_keys(cx);
         tool_window::bind_keys(cx);
         updater::init(cx);
+        // A notification clicked: open what it was about.
+        if let Some(mut clicked) = notices::start() {
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                while let Some(id) = clicked.recv().await {
+                    cx.update(|cx| app::open_notice(id, true, cx));
+                }
+            })
+            .detach();
+        }
         menus::install(cx);
 
         if let Err(e) = theme::load_embedded_fonts(cx) {

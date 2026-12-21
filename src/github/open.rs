@@ -71,6 +71,17 @@ impl Need {
         }
     }
 
+    /// The same, said of a pull request: "acme/web #41 needs your review".
+    pub fn told(self) -> &'static str {
+        match self {
+            Need::Review => "needs your review",
+            Need::Conflicts => "has conflicts to fix",
+            Need::Failing => "has failing checks",
+            Need::Changes => "has changes requested",
+            Need::Merge => "is ready to merge",
+        }
+    }
+
     /// The same, for a count: "2 to review".
     pub fn counted(self, n: usize) -> String {
         let what = match self {
@@ -305,6 +316,45 @@ pub fn open(source: &Source, repos: &[String]) -> Result<Open, Problem> {
         read_batch(&data, batch, &mut out);
     }
     out.pulls.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(out)
+}
+
+/// Where these pull requests are: "OPEN", "MERGED" or "CLOSED", by
+/// ("owner/name", number); one GitHub can't find is left out.
+pub fn states(
+    source: &Source,
+    pulls: &[(String, u32)],
+) -> Result<std::collections::HashMap<(String, u32), String>, Problem> {
+    let gh = Gh::new(source)?;
+    let mut out = std::collections::HashMap::new();
+    for batch in pulls.chunks(20) {
+        let (mut vars, mut asks) = (Vec::new(), String::new());
+        let mut texts: Vec<(String, String)> = Vec::new();
+        let mut numbers: Vec<(String, u32)> = Vec::new();
+        for (ix, (repo, number)) in batch.iter().enumerate() {
+            let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+            texts.push((format!("o{ix}"), owner.to_string()));
+            texts.push((format!("n{ix}"), name.to_string()));
+            numbers.push((format!("p{ix}"), *number));
+            vars.push(format!("$o{ix}:String!,$n{ix}:String!,$p{ix}:Int!"));
+            asks.push_str(&format!(
+                " r{ix}:repository(owner:$o{ix},name:$n{ix}){{pullRequest(number:$p{ix}){{state}}}}"
+            ));
+        }
+        let query = format!("query({}){{{asks}}}", vars.join(","));
+        let texts: Vec<(&str, &str)> = texts
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let numbers: Vec<(&str, u32)> = numbers.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let (data, _) = gh.ask(&query, &texts, &numbers)?;
+        for (ix, pull) in batch.iter().enumerate() {
+            let state = text(&data[format!("r{ix}")]["pullRequest"]["state"]);
+            if !state.is_empty() {
+                out.insert(pull.clone(), state);
+            }
+        }
+    }
     Ok(out)
 }
 

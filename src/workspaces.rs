@@ -180,6 +180,9 @@ pub struct Workspace {
     /// is counted for its badges.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pulls_seen: bool,
+    /// No notifications of its pull requests.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pulls_quiet: bool,
     /// The GitHub project it shows as a board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<crate::github::Board>,

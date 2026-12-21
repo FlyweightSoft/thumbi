@@ -71,6 +71,12 @@ mod nested_view;
 mod objects_menu;
 #[path = "app_panels.rs"]
 mod panels;
+/// Open what a clicked notification was about, in a window on the home
+/// screen (a new one when every window is busy elsewhere).
+pub(crate) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
+    pulls_view::open_notice(id, may_open_window, cx)
+}
+
 #[path = "app_pulls.rs"]
 mod pulls_view;
 #[path = "app_review.rs"]

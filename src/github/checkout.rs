@@ -52,6 +52,108 @@ pub fn folder_for(links: &[CodeLink], repo: &str) -> Option<(PathBuf, String)> {
         })
 }
 
+/// A folder Open in Editor made beside a linked one, for a pull request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub path: PathBuf,
+    /// The linked folder it was made from.
+    pub main: PathBuf,
+    /// Its pull request's repository ("owner/name"), and number.
+    pub repo: String,
+    pub number: u32,
+    /// Changes not committed (or a merge not finished): it isn't removed.
+    pub changes: bool,
+    /// Bytes, git's own files left out.
+    pub size: u64,
+}
+
+/// The pull request folders made from this linked folder: its worktrees
+/// beside it named `<name>-pr-<number>`.
+pub fn folders(main: &Path) -> Vec<Folder> {
+    let Some(name) = main.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return Vec::new();
+    };
+    let parent = main.parent().unwrap_or(main);
+    let remotes = super::open::named_remotes(main);
+    let Ok(list) = git(main, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in list.lines() {
+        let Some(path) = line.strip_prefix("worktree ").map(PathBuf::from) else {
+            continue;
+        };
+        let number = path.file_name().and_then(|n| {
+            n.to_str()?
+                .strip_prefix(&format!("{name}-pr-"))?
+                .parse()
+                .ok()
+        });
+        let beside = path.parent().map(same) == Some(same(parent));
+        let Some(number) = number.filter(|_| beside && path.is_dir()) else {
+            continue;
+        };
+        // The remote its branch follows; else origin; else the first.
+        let upstream = git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]).ok();
+        let remote = upstream
+            .as_deref()
+            .and_then(|u| u.split_once('/'))
+            .map(|(r, _)| r.to_string());
+        let repo = remotes
+            .iter()
+            .find(|(r, _)| Some(r) == remote.as_ref())
+            .or_else(|| remotes.iter().find(|(r, _)| r == "origin"))
+            .or(remotes.first())
+            .map(|(_, repo)| repo.clone())
+            .unwrap_or_default();
+        let changes = git(&path, &["status", "--porcelain"]).map_or(true, |s| !s.is_empty());
+        out.push(Folder {
+            size: size_of(&path),
+            path,
+            main: main.to_path_buf(),
+            repo,
+            number,
+            changes,
+        });
+    }
+    out
+}
+
+/// A path as the system has it (/var is /private/var on macOS).
+fn same(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// What a folder holds, in bytes; links aren't followed.
+fn size_of(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                left.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+/// Remove a pull request folder. git refuses one with changes: they stay.
+/// Its branch stays too, with any commits on it.
+pub fn remove(folder: &Folder) -> Result<(), String> {
+    let path = folder.path.to_string_lossy().to_string();
+    git(&folder.main, &["worktree", "remove", &path])?;
+    Ok(())
+}
+
 /// Run git in `dir`; its output, or what it said went wrong.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_as(dir, args, &[])
@@ -307,6 +409,31 @@ mod tests {
             base: "main".into(),
             conflicts,
         }
+    }
+
+    #[test]
+    fn pull_request_folders_are_found_and_removed_when_clean() {
+        let (root, clone) = setup("folders");
+        // One left mid-merge, with its conflicts: kept.
+        checkout(&ask(&clone, "fix", true)).unwrap();
+        let found = folders(&clone);
+        assert_eq!(found.len(), 1);
+        let folder = &found[0];
+        assert_eq!((folder.number, folder.changes), (1, true));
+        assert!(folder.size > 0);
+        assert!(remove(folder).is_err());
+        assert!(folder.path.exists());
+        // Finished: it goes, and its branch stays.
+        run(&folder.path, &["merge", "--abort"]);
+        assert!(!folders(&clone)[0].changes);
+        remove(&folders(&clone)[0]).unwrap();
+        assert!(!root.join("app-pr-1").exists());
+        assert!(folders(&clone).is_empty());
+        run(&clone, &["rev-parse", "--verify", "fix"]);
+        // A folder of the same name that isn't a worktree isn't one.
+        std::fs::create_dir_all(root.join("app-pr-2")).unwrap();
+        assert!(folders(&clone).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

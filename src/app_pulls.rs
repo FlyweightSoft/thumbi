@@ -3,6 +3,7 @@
 //! in one list. A click opens one on the review page. Everything here only
 //! reads; see [`crate::github::open`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, own_gh, tag};
 use super::*;
+use crate::github::checkout::{self, Folder};
 use crate::github::open::{self, Checks, Item, Need, Open};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
@@ -27,6 +29,86 @@ const ROW_H: f32 = 64.;
 /// how old a count gets before it is read again.
 const COUNT_TICK: Duration = Duration::from_secs(30);
 const RECOUNT: Duration = Duration::from_secs(5 * 60);
+
+/// `THUMBI_RECOUNT_SECS`: count sooner (UI checks).
+fn recount() -> Duration {
+    crate::env::var("RECOUNT_SECS")
+        .and_then(|s| s.parse().ok())
+        .map_or(RECOUNT, Duration::from_secs)
+}
+
+/// What needed you when each workspace was last read, in every window:
+/// notifications are for what is new since.
+static KNOWN: std::sync::Mutex<BTreeMap<String, BTreeSet<String>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Past this many at once, one notification says how many.
+const TOLD_ONE_BY_ONE: usize = 3;
+
+/// What newly needs you in a workspace since it was last read. The first
+/// reading of a run only learns what there is: that much the badge says.
+fn news<'a>(
+    known: &mut BTreeMap<String, BTreeSet<String>>,
+    workspace: &str,
+    open: &'a Open,
+) -> Vec<(&'a Item, Need)> {
+    let now: Vec<(&Item, Need, String)> = open
+        .pulls
+        .iter()
+        .filter_map(|p| {
+            let need = p.need(&open.login)?;
+            Some((p, need, format!("{}#{}:{need:?}", p.repo, p.number)))
+        })
+        .collect();
+    let keys: BTreeSet<String> = now.iter().map(|(_, _, k)| k.clone()).collect();
+    let Some(before) = known.insert(workspace.to_string(), keys) else {
+        return Vec::new();
+    };
+    now.into_iter()
+        .filter(|(_, _, k)| !before.contains(k))
+        .map(|(p, need, _)| (p, need))
+        .collect()
+}
+
+/// A notification's id: what its click opens.
+fn notice_id(workspace: &str, pull: Option<&Item>) -> String {
+    match pull {
+        Some(p) => format!("pull|{workspace}|{}|{}", p.repo, p.number),
+        None => format!("pulls|{workspace}"),
+    }
+}
+
+/// Tell what newly needs you, in notifications, unless the workspace is
+/// quiet. (Read on its page, it is only learnt.)
+fn tell_news(w: &Workspace, open: &Open, tell: bool) {
+    let new = news(&mut KNOWN.lock().unwrap(), &w.id, open);
+    if !tell || w.pulls_quiet || new.is_empty() {
+        return;
+    }
+    if new.len() <= TOLD_ONE_BY_ONE {
+        for (p, need) in new {
+            crate::notices::post(
+                &notice_id(&w.id, Some(p)),
+                &format!("{} #{} {}", p.repo, p.number, need.told()),
+                &w.name,
+                &p.title,
+            );
+        }
+        return;
+    }
+    let mut names: Vec<String> = new
+        .iter()
+        .take(TOLD_ONE_BY_ONE)
+        .map(|(p, _)| format!("{} #{}", p.repo, p.number))
+        .collect();
+    names.push(format!("and {} more", new.len() - TOLD_ONE_BY_ONE));
+    crate::notices::post(
+        &notice_id(&w.id, None),
+        &format!("{} pull requests need you", new.len()),
+        &w.name,
+        &names.join(", "),
+    );
+}
 
 /// What waits for you in a workspace's pull requests: how many pull
 /// requests need each thing done (in [`Need::ALL`]'s order).
@@ -73,6 +155,10 @@ enum Section {
 /// One row of the list.
 #[derive(Clone, Copy)]
 enum Row {
+    /// The pull request folders' heading.
+    Folders,
+    /// One of them.
+    Folder(usize),
     Head(Section, usize),
     /// What a section says when nothing is in it.
     Nothing(&'static str),
@@ -99,6 +185,18 @@ pub(super) struct PullsPage {
     _search: Subscription,
     add: Entity<InputState>,
     _add: Subscription,
+    /// The folders Open in Editor made, each with where its pull request
+    /// is ("OPEN", "MERGED", "CLOSED"; empty when unknown). None until read.
+    folders: Option<Vec<(Folder, String)>>,
+    folders_turn: u64,
+    /// Being removed.
+    removing: BTreeSet<std::path::PathBuf>,
+}
+
+/// A pull request folder that can go: its pull request is done with, and
+/// nothing in it is left uncommitted.
+fn done_with((folder, state): &(Folder, String)) -> bool {
+    !folder.changes && (state == "MERGED" || state == "CLOSED")
 }
 
 /// The repositories a workspace's pull requests come from: its linked
@@ -131,7 +229,74 @@ fn login_of(w: &Workspace) -> String {
         .unwrap_or_default()
 }
 
+/// A notification's workspace, and its pull request if it is about one.
+fn open_notice_parts(id: &str) -> Option<(String, Option<Place>)> {
+    let mut parts = id.split('|');
+    let (kind, workspace) = (parts.next()?, parts.next()?.to_string());
+    let place = match kind {
+        "pull" => {
+            let (owner, repo) = parts.next()?.split_once('/')?;
+            Some(Place {
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                number: parts.next()?.parse().ok()?,
+            })
+        }
+        "pulls" => None,
+        _ => return None,
+    };
+    Some((workspace, place))
+}
+
+/// See [`super::open_notice`].
+pub(super) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
+    let Some((workspace, place)) = open_notice_parts(&id) else {
+        return;
+    };
+    let mains = crate::windows::mains(cx);
+    let home = crate::windows::front(cx)
+        .into_iter()
+        .chain(mains)
+        .find(|(_, app)| app.read(cx).screen == AppScreen::Connection);
+    let Some((handle, app)) = home else {
+        if may_open_window {
+            crate::new_window(cx);
+            cx.defer(move |cx| open_notice(id, false, cx));
+        }
+        return;
+    };
+    cx.activate(true);
+    let _ = cx.update_window(handle, |_, window, cx| {
+        window.activate_window();
+        app.update(cx, |this, cx| {
+            this.open_noticed(&workspace, place, window, cx)
+        });
+    });
+}
+
 impl ThumbiApp {
+    /// A workspace's pull requests, or one of them.
+    fn open_noticed(
+        &mut self,
+        workspace: &str,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(w) = self.workspaces.iter().find(|w| w.id == workspace) else {
+            return;
+        };
+        let (name, login) = (w.name.clone(), login_of(w));
+        if self.collection.as_ref() != Some(&name) {
+            self.open_collection(name, cx);
+        }
+        self.open_pulls(window, cx);
+        if let Some(place) = place {
+            self.review_with(place, Some(login), window, cx);
+        }
+        cx.notify();
+    }
+
     fn pulls_workspace(&self) -> Option<&Workspace> {
         let page = self.pulls.as_ref()?;
         self.workspaces.iter().find(|w| w.id == page.workspace)
@@ -173,7 +338,11 @@ impl ThumbiApp {
             _search: search_sub,
             add,
             _add: add_sub,
+            folders: None,
+            folders_turn: 0,
+            removing: BTreeSet::new(),
         });
+        self.load_folders(cx);
         self.load_pulls(cx);
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -269,6 +438,12 @@ impl ThumbiApp {
                     Some(Ok(open)) => Some((Counts::of(open), p.workspace.clone())),
                     _ => None,
                 });
+                if let (Some(w), Some(Ok(open))) = (
+                    this.pulls_workspace(),
+                    this.pulls.as_ref().and_then(|p| p.read.as_ref()),
+                ) {
+                    tell_news(w, open, false);
+                }
                 if let Some((counts, workspace)) = seen {
                     this.pull_counts
                         .insert(workspace.clone(), (Instant::now(), Some(counts)));
@@ -325,7 +500,7 @@ impl ThumbiApp {
                 && self
                     .pull_counts
                     .get(&w.id)
-                    .is_none_or(|(at, _)| at.elapsed() >= RECOUNT)
+                    .is_none_or(|(at, _)| at.elapsed() >= recount())
         });
         let Some(w) = due.cloned() else {
             return;
@@ -348,6 +523,9 @@ impl ThumbiApp {
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 this.counting_pulls = false;
+                if let (Ok(open), Some(w)) = (&read, this.workspaces.iter().find(|w| w.id == id)) {
+                    tell_news(w, open, true);
+                }
                 let counts = read.ok().map(|open| Counts::of(&open));
                 let was = this.pull_counts.insert(id, (Instant::now(), counts));
                 if was.and_then(|(_, c)| c) != counts {
@@ -451,6 +629,167 @@ impl ThumbiApp {
     }
 
     /// Read them with another login, which pull requests are then read with.
+    /// Find the pull request folders beside the linked ones, their sizes,
+    /// and whether their pull requests are done with.
+    fn load_folders(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.pulls_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = self.pulls.as_mut() else {
+            return;
+        };
+        page.folders_turn += 1;
+        let (id, turn) = (page.id.clone(), page.folders_turn);
+        let source = Source {
+            profile: page.profile.clone(),
+            workspace: w.clone(),
+        };
+        let mains: Vec<std::path::PathBuf> = w
+            .code
+            .iter()
+            .filter(|l| !l.is_workspace_file())
+            .map(|l| std::path::PathBuf::from(&l.path))
+            .collect();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let folders: Vec<Folder> =
+                        mains.iter().flat_map(|m| checkout::folders(m)).collect();
+                    let pulls: Vec<(String, u32)> = folders
+                        .iter()
+                        .filter(|f| !f.repo.is_empty())
+                        .map(|f| (f.repo.clone(), f.number))
+                        .collect();
+                    // (Unknown when GitHub can't be asked: then nothing
+                    // counts as done with.)
+                    let states = match pulls.is_empty() {
+                        true => Default::default(),
+                        false => open::states(&source, &pulls).unwrap_or_default(),
+                    };
+                    folders
+                        .into_iter()
+                        .map(|f| {
+                            let state = states
+                                .get(&(f.repo.clone(), f.number))
+                                .cloned()
+                                .unwrap_or_default();
+                            (f, state)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                if let Some(page) = this
+                    .pulls
+                    .as_mut()
+                    .filter(|p| p.id == id && p.folders_turn == turn)
+                {
+                    page.folders = Some(found);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Remove these pull request folders, one after another.
+    fn remove_folders(&mut self, folders: Vec<Folder>, cx: &mut Context<Self>) {
+        let Some(page) = self.pulls.as_mut() else {
+            return;
+        };
+        if folders.is_empty() {
+            return;
+        }
+        page.removing.extend(folders.iter().map(|f| f.path.clone()));
+        let id = page.id.clone();
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let (count, freed) = (folders.len(), folders.iter().map(|f| f.size).sum::<u64>());
+            let failed = cx
+                .background_executor()
+                .spawn(async move {
+                    folders
+                        .iter()
+                        .filter_map(|f| {
+                            checkout::remove(f).err().map(|why| {
+                                let name = f.path.file_name().unwrap_or_default();
+                                format!("{} wasn't removed: {why}", name.to_string_lossy())
+                            })
+                        })
+                        .collect::<Vec<String>>()
+                })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                if let Some(page) = this.pulls.as_mut().filter(|p| p.id == id) {
+                    page.removing.clear();
+                }
+                let removed = count - failed.len();
+                if removed > 0 {
+                    this.toast(
+                        true,
+                        format!(
+                            "Removed {}, {} freed. Branches stay, with their commits.",
+                            match removed {
+                                1 => "1 pull request folder".to_string(),
+                                n => format!("{n} pull request folders"),
+                            },
+                            crate::server::files::size_text(if failed.is_empty() {
+                                freed
+                            } else {
+                                0
+                            })
+                        )
+                        .replace(", 0 B freed", ""),
+                    );
+                }
+                for why in failed {
+                    this.toast(false, why);
+                }
+                this.load_folders(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open a pull request folder in the editor of the folder it came from.
+    fn open_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        let Some(w) = self.pulls_workspace() else {
+            return;
+        };
+        let editor = w
+            .code
+            .iter()
+            .find(|l| std::path::Path::new(&l.path) == folder.main)
+            .map_or_else(crate::workspaces::Editor::preferred, |l| l.editor);
+        let link = crate::workspaces::CodeLink {
+            path: folder.path.to_string_lossy().to_string(),
+            editor,
+        };
+        if let Err(why) = link.open_in(editor) {
+            self.toast(false, why);
+            cx.notify();
+        }
+    }
+
+    fn toggle_pull_notices(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.pulls.as_ref().map(|p| p.workspace.clone()) else {
+            return;
+        };
+        let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) else {
+            return;
+        };
+        w.pulls_quiet = !w.pulls_quiet;
+        let said = match w.pulls_quiet {
+            true => "Notifications of these pull requests are off.",
+            false => "You'll be told when a pull request here newly needs you.",
+        };
+        self.persist_workspaces(cx);
+        self.toast(true, said.to_string());
+        cx.notify();
+    }
+
     fn set_pulls_login(&mut self, profile: String, cx: &mut Context<Self>) {
         let Some(page) = &mut self.pulls else {
             return;
@@ -584,6 +923,19 @@ impl ThumbiApp {
                     ),
             )
             .child(login)
+            .child({
+                let quiet = w.pulls_quiet;
+                crate::ui::icon_button(
+                    "pulls-notify",
+                    if quiet { IconName::BellOff } else { IconName::Bell },
+                    if quiet {
+                        "Notifications off: click to be told when one newly needs you"
+                    } else {
+                        "Notifications on: you're told when one newly needs you. Click to turn them off"
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_pull_notices(cx)))
+            })
             .child(
                 div()
                     .flex_none()
@@ -601,7 +953,10 @@ impl ThumbiApp {
                     .into_any_element()
             } else {
                 crate::ui::icon_button("pulls-refresh", IconName::RefreshCw, "Read Again")
-                    .on_click(cx.listener(|this, _, _, cx| this.load_pulls(cx)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load_pulls(cx);
+                        this.load_folders(cx);
+                    }))
                     .into_any_element()
             })
     }
@@ -803,6 +1158,11 @@ impl ThumbiApp {
             rows.push(Row::Head(Section::Drafts, drafts.len()));
             rows.extend(drafts.into_iter().map(Row::Pull));
         }
+        let folders = page.folders.clone().unwrap_or_default();
+        if !folders.is_empty() {
+            rows.push(Row::Folders);
+            rows.extend((0..folders.len()).map(Row::Folder));
+        }
         let mut said = Vec::new();
         if open.more {
             said.push("The 100 updated last of a repository are shown".to_string());
@@ -814,12 +1174,15 @@ impl ThumbiApp {
             let pulls = Rc::new(open.pulls.clone());
             let (login, app, profile) = (open.login.clone(), cx.entity(), page.profile.clone());
             let rows = Rc::new(rows);
+            let (folders, removing) = (Rc::new(folders), Rc::new(page.removing.clone()));
             let mut list = uniform_list("pulls-list", rows.len(), move |range, _, cx| {
                 range
                     .map(|ix| match rows[ix] {
                         Row::Head(section, n) => section_row(section, n, cx),
                         Row::Nothing(text) => nothing_row(text, cx),
                         Row::Pull(p) => pull_row(&pulls[p], ix, &login, &profile, &app, cx),
+                        Row::Folders => folders_row(&folders, &removing, &app, cx),
+                        Row::Folder(f) => folder_row(&folders[f], f, &removing, &app, cx),
                     })
                     .collect::<Vec<_>>()
             })
@@ -912,6 +1275,208 @@ fn section_row(section: Section, n: usize, cx: &App) -> AnyElement {
                 .text_color(t.muted_foreground)
                 .child(about),
         )
+        .into_any_element()
+}
+
+/// The pull request folders' heading: how much room they take, and a
+/// button to remove the ones done with.
+fn folders_row(
+    folders: &Rc<Vec<(Folder, String)>>,
+    removing: &Rc<BTreeSet<std::path::PathBuf>>,
+    app: &Entity<ThumbiApp>,
+    cx: &App,
+) -> AnyElement {
+    let t = cx.theme();
+    let size: u64 = folders.iter().map(|(f, _)| f.size).sum();
+    let gone: Vec<Folder> = folders
+        .iter()
+        .filter(|f| done_with(f) && !removing.contains(&f.0.path))
+        .map(|(f, _)| f.clone())
+        .collect();
+    let freed: u64 = gone.iter().map(|f| f.size).sum();
+    let app = app.clone();
+    div()
+        .w_full()
+        .h(zrem(ROW_H))
+        .flex()
+        .items_end()
+        .gap_2()
+        .px(px(18.))
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(t.border)
+        .child(
+            Icon::new(IconName::Folder)
+                .size(px(16.))
+                .text_color(t.muted_foreground),
+        )
+        .child(
+            div()
+                .text_size(zrem(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Pull request folders"),
+        )
+        .child(
+            div()
+                .px(px(7.))
+                .rounded_full()
+                .bg(t.muted_foreground.opacity(0.16))
+                .text_size(zrem(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(folders.len().to_string()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(zrem(12.))
+                .text_color(t.muted_foreground)
+                .child(format!(
+                    "Made by Open in Editor, beside your code: {} in all.",
+                    crate::server::files::size_text(size)
+                )),
+        )
+        .child(
+            Button::new("pulls-folders-clean")
+                .small()
+                .outline()
+                .icon(IconName::Delete)
+                .label(match gone.len() {
+                    0 => "Nothing to remove".to_string(),
+                    n => format!(
+                        "Remove merged and closed ({n}, {})",
+                        crate::server::files::size_text(freed)
+                    ),
+                })
+                .disabled(gone.is_empty())
+                .tooltip(
+                    "Removes the folders of merged and closed pull requests with nothing \
+                     uncommitted. Their branches stay.",
+                )
+                .on_click(move |_, _, cx| {
+                    let gone = gone.clone();
+                    app.update(cx, |this, cx| this.remove_folders(gone, cx));
+                }),
+        )
+        .into_any_element()
+}
+
+/// One pull request folder: where it is, how big, and whether it can go.
+fn folder_row(
+    (folder, state): &(Folder, String),
+    ix: usize,
+    removing: &Rc<BTreeSet<std::path::PathBuf>>,
+    app: &Entity<ThumbiApp>,
+    cx: &App,
+) -> AnyElement {
+    let t = cx.theme();
+    let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
+    let name = folder
+        .path
+        .file_name()
+        .map_or(String::new(), |n| n.to_string_lossy().to_string());
+    let (said, color) = match state.as_str() {
+        "MERGED" => ("Merged", t.magenta),
+        "CLOSED" => ("Closed", t.red),
+        "OPEN" => ("Open", t.green),
+        _ => ("Unknown", muted),
+    };
+    let busy = removing.contains(&folder.path);
+    let mut meta = vec![
+        format!("{} #{}", folder.repo, folder.number),
+        crate::server::files::size_text(folder.size),
+    ];
+    if let Some(parent) = folder.path.parent() {
+        meta.push(crate::kube::kubeconfig::tilde(parent));
+    }
+    let (open_app, remove_app) = (app.clone(), app.clone());
+    let (to_open, to_remove) = (folder.clone(), folder.clone());
+    let why_not = if folder.changes {
+        "It has changes not committed: commit or discard them first"
+    } else {
+        "Remove this folder. Its branch stays, with its commits"
+    };
+    div()
+        .id(("pulls-folder", ix))
+        .w_full()
+        .h(zrem(ROW_H))
+        .flex()
+        .items_center()
+        .gap_3()
+        .px(px(18.))
+        .border_b_1()
+        .border_color(border.opacity(0.5))
+        .child(Icon::new(IconName::Folder).size(px(18.)).text_color(muted))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(zrem(14.))
+                        .text_color(fg)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(zrem(12.))
+                        .text_color(muted)
+                        .child(meta.join(" · ")),
+                ),
+        )
+        .children(folder.changes.then(|| {
+            div()
+                .flex_none()
+                .text_size(zrem(12.))
+                .text_color(super::board_view::readable(t.warning, t.is_dark()))
+                .child("Has uncommitted changes")
+        }))
+        .child(
+            div()
+                .flex_none()
+                .w(px(80.))
+                .flex()
+                .justify_end()
+                .child(tag(said, color, t)),
+        )
+        .child(
+            Button::new(("pulls-folder-open", ix))
+                .small()
+                .ghost()
+                .label("Open")
+                .tooltip("Open it in the editor")
+                .on_click(move |_, _, cx| {
+                    let folder = to_open.clone();
+                    open_app.update(cx, |this, cx| this.open_folder(folder, cx));
+                }),
+        )
+        .child(match busy {
+            true => div()
+                .flex_none()
+                .w(px(70.))
+                .flex()
+                .justify_center()
+                .child(Spinner::new().small())
+                .into_any_element(),
+            false => Button::new(("pulls-folder-remove", ix))
+                .small()
+                .outline()
+                .w(px(70.))
+                .label("Remove")
+                .disabled(folder.changes)
+                .tooltip(why_not)
+                .on_click(move |_, _, cx| {
+                    let folder = to_remove.clone();
+                    remove_app.update(cx, |this, cx| this.remove_folders(vec![folder], cx));
+                })
+                .into_any_element(),
+        })
         .into_any_element()
 }
 
@@ -1109,8 +1674,95 @@ fn pull_row(
 #[cfg(test)]
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
-    use super::{login_of, repos_of};
+    use super::{login_of, news, open_notice_parts, repos_of};
+    use crate::github::open::{Item, Need, Open, Review};
     use crate::workspaces::{CodeLink, Editor, Workspace};
+
+    fn pull(number: u32, f: impl Fn(&mut Item)) -> Item {
+        let mut it = Item {
+            repo: "acme/web".into(),
+            number,
+            title: "T".into(),
+            url: None,
+            draft: false,
+            author: "ann".into(),
+            updated: String::new(),
+            branch: String::new(),
+            review: Some(Review::Required),
+            checks: None,
+            conflicts: false,
+            comments: 0,
+            labels: Vec::new(),
+            people: Vec::new(),
+            reviewers: vec!["me".into()],
+            added: 0,
+            removed: 0,
+        };
+        f(&mut it);
+        it
+    }
+
+    #[test]
+    fn tells_only_what_newly_needs_you() {
+        let mut known = Default::default();
+        let read = |pulls: Vec<Item>| Open {
+            login: "me".into(),
+            pulls,
+            unseen: Vec::new(),
+            more: false,
+        };
+        // The first reading only learns what there is.
+        let first = read(vec![pull(1, |_| {}), pull(2, |p| p.reviewers.clear())]);
+        assert!(news(&mut known, "w", &first).is_empty());
+        // The same again: nothing new.
+        assert!(news(&mut known, "w", &first).is_empty());
+        // A new one asks for you; one of yours gets conflicts.
+        let second = read(vec![
+            pull(1, |_| {}),
+            pull(2, |p| p.reviewers.clear()),
+            pull(3, |_| {}),
+            pull(4, |p| {
+                p.author = "me".into();
+                p.reviewers.clear();
+                p.conflicts = true;
+            }),
+        ]);
+        let new: Vec<(u32, Need)> = news(&mut known, "w", &second)
+            .into_iter()
+            .map(|(p, n)| (p.number, n))
+            .collect();
+        assert_eq!(new, [(3, Need::Review), (4, Need::Conflicts)]);
+        // Another workspace learns on its own.
+        assert!(news(&mut known, "other", &second).is_empty());
+        // What it needs changes: that is new too.
+        let third = read(vec![pull(4, |p| {
+            p.author = "me".into();
+            p.reviewers.clear();
+            p.review = Some(Review::Approved);
+        })]);
+        let new: Vec<Need> = news(&mut known, "w", &third)
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(new, [Need::Merge]);
+    }
+
+    #[test]
+    fn a_notice_says_what_it_opens() {
+        let one = open_notice_parts("pull|w1|acme/web|41").unwrap();
+        assert_eq!(one.0, "w1");
+        let place = one.1.unwrap();
+        assert_eq!(
+            (place.owner.as_str(), place.repo.as_str(), place.number),
+            ("acme", "web", 41)
+        );
+        assert_eq!(
+            open_notice_parts("pulls|w1").unwrap(),
+            ("w1".to_string(), None)
+        );
+        assert!(open_notice_parts("pull|w1|nonsense|x").is_none());
+        assert!(open_notice_parts("something else").is_none());
+    }
 
     #[test]
     fn repositories_come_from_linked_code_then_by_hand() {
