@@ -70,7 +70,7 @@ done
 rm -rf "$bin"
 mv "$stage/keep" "$bin"
 mv "$stage/lib/plugin" "$stage/plugin"
-rm -rf "$stage/lib"
+rm -rf "${stage:?}/lib"
 mkdir "$stage/lib"
 mv "$stage/plugin" "$stage/lib/plugin"
 (cd "$stage" && rm -rf mariadb-test mysql-test sql-bench include man docs support-files \
