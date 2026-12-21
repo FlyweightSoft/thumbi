@@ -94,6 +94,12 @@ pub struct Said {
 /// A discussion about lines of the code.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thread {
+    /// GitHub's id of it, to answer in it.
+    pub id: String,
+    /// What the login may do with it.
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
     pub path: String,
     /// The line it is at now, or was at when that is gone. `None`: it is
     /// about the whole file.
@@ -202,6 +208,9 @@ pub struct Pull {
     pub methods: Vec<Method>,
     /// The repository deletes branches once they are merged.
     pub deletes_branches: bool,
+    /// The login started a review on GitHub and hasn't sent it: GitHub
+    /// takes no other review from it until then.
+    pub pending: bool,
 }
 
 /// A way to merge a pull request.
@@ -465,7 +474,8 @@ repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebase
   ... on User{login} ... on Team{name} ... on Bot{login} ... on Mannequin{login}}}}
  comments(last:100){totalCount nodes{author{login} body createdAt}}
  reviews(last:100){totalCount nodes{author{login} body createdAt state}}
- reviewThreads(first:100){totalCount nodes{path line startLine originalLine originalStartLine
+ reviewThreads(first:100){totalCount nodes{id viewerCanReply viewerCanResolve viewerCanUnresolve
+  path line startLine originalLine originalStartLine
   diffSide subjectType isResolved isOutdated
   comments(first:50){totalCount nodes{author{login} body createdAt diffHunk}}}}
  commits(last:1){totalCount nodes{commit{checkSuites(first:100){totalCount
@@ -803,6 +813,10 @@ fn thread(v: &Value) -> Option<Thread> {
         }
     };
     Some(Thread {
+        id: text(&v["id"]),
+        can_reply: v["viewerCanReply"] == true,
+        can_resolve: v["viewerCanResolve"] == true,
+        can_unresolve: v["viewerCanUnresolve"] == true,
         path: v["path"].as_str()?.to_string(),
         line: (!on_file).then(|| either("line", "originalLine")).flatten(),
         start: (!on_file)
@@ -819,6 +833,7 @@ fn thread(v: &Value) -> Option<Thread> {
 
 fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) -> Pull {
     let mut notes: Vec<String> = Vec::new();
+    let mut pending = false;
     let mut said: Vec<Said> = nodes(&v["comments"])
         .map(|c| Said {
             verdict: Verdict::Comment,
@@ -832,6 +847,7 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
             Some("DISMISSED") => Verdict::Dismissed,
             // (Only its writer sees one that isn't sent.)
             Some("PENDING") => {
+                pending = true;
                 notes.push("You started a review on GitHub that isn't sent yet.".into());
                 continue;
             }
@@ -957,6 +973,7 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         branch_id: text_of(&v["headRef"]["id"]),
         methods: Vec::new(),
         deletes_branches: false,
+        pending,
         commits: v["commits"]["totalCount"].as_u64().unwrap_or(0),
         files: count("changedFiles"),
         added: count("additions"),

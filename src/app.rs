@@ -516,6 +516,9 @@ pub struct ThumbiApp {
     branches: std::collections::HashMap<String, Option<crate::github::checkout::Branch>>,
     /// A pull request being made of a linked folder's branch.
     pr_form: Option<pulls_view::PrForm>,
+    /// Comments on lines kept for a review not sent yet, by pull request
+    /// ("owner/repo#n", lowercase). Only while Thumbi is open.
+    review_drafts: std::collections::HashMap<String, Vec<crate::github::review::Draft>>,
     /// The open pull requests of branches, by repository ("owner/name",
     /// lowercase) then branch: as last read.
     open_branches: std::collections::HashMap<String, std::collections::HashMap<String, u32>>,
@@ -660,6 +663,7 @@ impl ThumbiApp {
             counting_pulls: false,
             branches: Default::default(),
             pr_form: None,
+            review_drafts: Default::default(),
             open_branches: Default::default(),
             home: Default::default(),
             servers: servers_view::ServersState::load(),

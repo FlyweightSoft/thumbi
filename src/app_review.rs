@@ -1,6 +1,7 @@
 //! One pull request (child module of `app`): its changes, what is said
 //! about it and its checks, opened from a card of the board or by its
-//! link. Everything here only reads; see [`crate::github::pull`].
+//! link. It reads with [`crate::github::pull`]; what is said back is in
+//! [`write`].
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -13,6 +14,12 @@ use gpui_kit::component::input::{Copy, InputEvent};
 use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
+use crate::github::review::{self as said_back, Event};
+use gpui_kit::component::input::TextareaState;
+use write::Writing;
+
+#[path = "app_review_write.rs"]
+mod write;
 use super::*;
 use crate::github::patch::{self, Line};
 use crate::github::pull::{
@@ -63,6 +70,8 @@ enum Item {
     Said(usize),
     Heading(&'static str),
     Thread(usize),
+    /// Where a comment on the whole of it is written.
+    Write,
 }
 
 /// What is read in one go: all of it is of one version.
@@ -78,6 +87,12 @@ pub(super) struct ReviewPage {
     merge: Option<(Method, bool)>,
     /// It is being merged.
     merging: bool,
+    /// What is being written, and its words.
+    writing: Option<(Writing, Entity<TextareaState>)>,
+    /// The review being finished: what it comes to, and what is said.
+    finishing: Option<(Event, Entity<TextareaState>)>,
+    /// Something written is being sent.
+    sending: bool,
     /// The workspace, by id.
     workspace: String,
     /// A pull request is asked for, with this typed.
@@ -387,6 +402,7 @@ fn items(pull: &Pull) -> Vec<Item> {
     out.extend(group("Open discussions", |t| !t.resolved && !t.outdated));
     out.extend(group("On older code", |t| !t.resolved && t.outdated));
     out.extend(group("Resolved", |t| t.resolved));
+    out.push(Item::Write);
     out
 }
 
@@ -395,6 +411,7 @@ fn key(pull: &Pull, item: Item) -> (&str, &str, &str) {
     match item {
         Item::Description => ("", "", ""),
         Item::Heading(text) => ("", "", text),
+        Item::Write => ("~", "", ""),
         Item::Said(ix) => {
             let said = &pull.said[ix].comment;
             ("", &said.author, &said.created)
@@ -446,13 +463,14 @@ fn copied(lines: &[Line], picked: (usize, usize)) -> Vec<&str> {
         .collect()
 }
 
-const KEYS: [(&str, &str); 8] = [
+const KEYS: [(&str, &str); 9] = [
     ("J / K", "Next / previous file"),
     ("N / P", "Next / previous change"),
     ("/", "Find a file or text in the changes"),
     ("W", "Whole file, or only its changes"),
     ("1 2 3", "Changes, Conversation, Checks"),
     ("⌘C", "Copy the lines picked"),
+    ("C", "Comment on the lines picked"),
     ("?", "This list"),
     ("Esc", "Back"),
 ];
@@ -556,6 +574,9 @@ impl ThumbiApp {
             opening: false,
             merge: None,
             merging: false,
+            writing: None,
+            finishing: None,
+            sending: false,
             workspace,
             link,
             _link: link_sub,
@@ -1087,10 +1108,22 @@ impl ThumbiApp {
         if self.screen != AppScreen::Connection {
             return false;
         }
+        // (What is written isn't lost to a key: out of the box first, then
+        // it stays until sent or cancelled.)
+        let focused = self.writing_focused(window, cx);
+        let unsent = self.unsent(cx);
         let Some(page) = &mut self.review else {
             return false;
         };
         cx.notify();
+        if focused {
+            page.focus.focus(window, cx);
+            return true;
+        }
+        if unsent {
+            self.toast_info("Send what you wrote, or Cancel it, first.");
+            return true;
+        }
         if page.place.is_some() && page.search.read(cx).focus_handle(cx).is_focused(window) {
             page.focus.focus(window, cx);
             return true;
@@ -1328,6 +1361,9 @@ impl ThumbiApp {
     }
 
     fn review_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing_focused(window, cx) {
+            return;
+        }
         let Some(page) = &mut self.review else {
             return;
         };
@@ -1345,7 +1381,7 @@ impl ThumbiApp {
             return;
         }
         let typed = ks.key_char.as_deref().unwrap_or(&ks.key);
-        if !"jJkKnNpPwW/?123".contains(typed) {
+        if !"jJkKnNpPwWcC/?123".contains(typed) {
             return;
         }
         // (The comment that has the focus may go with what is shown next.)
@@ -1360,6 +1396,12 @@ impl ThumbiApp {
             "n" | "N" => self.step_change(true, cx),
             "p" | "P" => self.step_change(false, cx),
             "w" | "W" => self.unfold_file(cx),
+            "c" | "C" => {
+                if page.tab == Tab::Changes && page.picked.is_some() {
+                    self.comment_on_lines(window, cx);
+                }
+                return;
+            }
             "/" => {
                 page.tab = Tab::Changes;
                 page.search.update(cx, |s, cx| s.focus(window, cx));
@@ -1714,6 +1756,8 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let panel = self.merge_panel(page, pull, cx);
+        let finish = self.finish_panel(page, pull, cx);
+        let review_button = self.review_button(page, cx);
         let t = cx.theme();
         let (muted, border, red) = (t.muted_foreground, t.border, t.red);
         let (icon, color) = state_look(Kind::Pull, pull.state, t);
@@ -1782,9 +1826,11 @@ impl ThumbiApp {
                                 .tooltip("Choose how to merge it, then confirm")
                                 .on_click(cx.listener(|this, _, _, cx| this.ask_merge(cx))),
                         )
-                    }),
+                    })
+                    .children(review_button),
             )
-            .children(panel);
+            .children(panel)
+            .children(finish);
         if !pull.waiting.is_empty() {
             head = head.child(
                 div()
@@ -2140,56 +2186,75 @@ impl ThumbiApp {
         // (What has every line already: nothing more to show.)
         let can_unfold = !file.submodule()
             && (file.lines.is_none() || file.change == Change::Modified || file.was.is_some());
-        let head = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px(px(12.))
-            .h(px(36.))
-            .border_b_1()
-            .border_color(border)
-            .text_size(zrem(12.))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(patch::visible(&name, false)),
-            )
-            .child(
-                crate::ui::icon_button("review-path", IconName::Copy, "Copy the File's Name")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                        this.toast(true, "Copied the file's name.");
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .when(picked > 0, |d| {
-                d.child(
-                    Button::new("review-copy")
-                        .small()
-                        .outline()
-                        .label(format!("Copy {}", count(picked, "Line")))
-                        .tooltip("⌘C. Shift-click picks more lines.")
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_lines(cx))),
+        let head =
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(12.))
+                .h(px(36.))
+                .border_b_1()
+                .border_color(border)
+                .text_size(zrem(12.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(patch::visible(&name, false)),
                 )
-            })
-            .when(reading, |d| d.child(Spinner::new().small()))
-            .when(can_unfold && page.shown.is_some() && !reading, |d| {
-                d.child(
-                    Button::new("review-whole")
-                        .toolbar()
-                        .label(match (whole, file.lines.is_some()) {
-                            (true, true) => "Only Changes",
-                            (true, false) => "Put Away",
-                            _ => "Whole File",
-                        })
-                        .tooltip("W")
-                        .on_click(cx.listener(|this, _, _, cx| this.unfold_file(cx))),
+                .child(
+                    crate::ui::icon_button("review-path", IconName::Copy, "Copy the File's Name")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                            this.toast(true, "Copied the file's name.");
+                            cx.notify();
+                        })),
                 )
-            });
+                .child(div().flex_1())
+                .when(
+                    picked > 0
+                        && file.lines.is_some()
+                        && !matches!(page.writing, Some((Writing::Line { .. }, _))),
+                    |d| {
+                        d.child(
+                            Button::new("review-comment")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(IconName::MessageSquare).size(px(13.)))
+                                .label("Comment")
+                                .tooltip("C. Write a comment on the lines picked.")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.comment_on_lines(window, cx)
+                                })),
+                        )
+                    },
+                )
+                .when(picked > 0, |d| {
+                    d.child(
+                        Button::new("review-copy")
+                            .small()
+                            .outline()
+                            .label(format!("Copy {}", count(picked, "Line")))
+                            .tooltip("⌘C. Shift-click picks more lines.")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_lines(cx))),
+                    )
+                })
+                .when(reading, |d| d.child(Spinner::new().small()))
+                .when(can_unfold && page.shown.is_some() && !reading, |d| {
+                    d.child(
+                        Button::new("review-whole")
+                            .toolbar()
+                            .label(match (whole, file.lines.is_some()) {
+                                (true, true) => "Only Changes",
+                                (true, false) => "Put Away",
+                                _ => "Whole File",
+                            })
+                            .tooltip("W")
+                            .on_click(cx.listener(|this, _, _, cx| this.unfold_file(cx))),
+                    )
+                });
         let note = |text: String, color: Hsla| {
             div()
                 .flex_none()
@@ -2266,7 +2331,19 @@ impl ThumbiApp {
             .collect();
         // Beside the code, or under it where that would leave it no room.
         let below = page.width.get() < CODE_AND_SIDE;
-        let side = (!threads.is_empty()).then(|| {
+        let writer = self.line_writer(page, &file.path, cx);
+        let kept: Vec<Div> = self
+            .drafts()
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.path == file.path)
+            .map(|(ix, d)| (ix, d.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(ix, d)| self.draft_card(ix, &d, cx))
+            .collect();
+        let any = !threads.is_empty() || writer.is_some() || !kept.is_empty();
+        let side = any.then(|| {
             let mut side = div()
                 .id(SharedString::from(format!("review-side-{}", file.path)))
                 .flex_none()
@@ -2280,6 +2357,7 @@ impl ThumbiApp {
                     true => d.w_full().max_h(relative(0.4)).border_t_1(),
                     false => d.w(px(300.)).h_full().border_l_1(),
                 });
+            side = side.children(writer).children(kept);
             for (tix, thread) in threads {
                 side = side.child(self.thread_card(tix, thread, true, cx));
             }
@@ -2310,6 +2388,17 @@ impl ThumbiApp {
         let at = page.stop.and_then(|s| shown.stops.get(s).copied());
         let scroll = page.line_scroll.clone();
         page.drawn.set(shown.lines.len());
+        let kept: HashSet<usize> = self
+            .drafts()
+            .iter()
+            .filter(|d| d.path == shown.path)
+            .map(|d| &d.spot)
+            .chain(page.writing.iter().filter_map(|(w, _)| match w {
+                Writing::Line { path, spot, .. } if *path == shown.path => Some(spot),
+                _ => None,
+            }))
+            .filter_map(|spot| said_back::at(&shown.lines, spot))
+            .collect();
         let list = uniform_list(
             SharedString::from(format!("review-lines-{}", shown.path)),
             shown.lines.len(),
@@ -2324,6 +2413,7 @@ impl ThumbiApp {
                             here: at == Some(ix),
                             endings: lines.endings,
                             thread: lines.threads.get(&ix).copied(),
+                            kept: kept.contains(&ix),
                             aside,
                         };
                         line_row(&lines.lines[ix], ix, look, &app, cx)
@@ -2420,6 +2510,12 @@ impl ThumbiApp {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text),
             Item::Thread(tix) => return self.thread_card(tix, &pull.threads[tix], false, cx),
+            Item::Write => {
+                return match &self.review {
+                    Some(page) => self.talk_writer(page, cx),
+                    None => div().into_any_element(),
+                };
+            }
         }
         .into_any_element()
     }
@@ -2465,25 +2561,7 @@ impl ThumbiApp {
             .bg(muted.opacity(0.07))
             .child(head);
         if !beside && !thread.about.is_empty() {
-            let mut code = div()
-                .w_full()
-                .overflow_hidden()
-                .rounded(crate::theme::RADIUS_SM)
-                .font_family(crate::settings::editor_font())
-                .text_size(zrem(12.));
-            for line in &thread.about {
-                let (sign, tint) = sign(line, t);
-                code = code.child(
-                    div()
-                        .w_full()
-                        .px_2()
-                        .whitespace_nowrap()
-                        .truncate()
-                        .when_some(tint, |d, tint| d.bg(tint.opacity(0.13)))
-                        .child(format!("{sign} {}", patch::visible(&line.text, false))),
-                );
-            }
-            card = card.child(code);
+            card = card.child(write::code_of(&thread.about, cx));
         }
         for (ix, comment) in thread.comments.iter().enumerate() {
             card = card
@@ -2501,6 +2579,9 @@ impl ThumbiApp {
                     .text_color(muted)
                     .child(format!("{more} more on GitHub.")),
             );
+        }
+        if let Some(page) = &self.review {
+            card = card.children(self.thread_actions(page, tix, thread, cx));
         }
         card.into_any_element()
     }
@@ -2777,6 +2858,8 @@ struct Look {
     here: bool,
     endings: bool,
     thread: Option<usize>,
+    /// A comment of the user's is on it, not sent yet.
+    kept: bool,
     /// How far the lines are scrolled sideways.
     aside: Pixels,
 }
@@ -2846,7 +2929,8 @@ fn line_row(line: &Line, ix: usize, look: Look, app: &Entity<ThumbiApp>, cx: &Ap
                                 .w(px(3.))
                                 .h_full()
                                 .when(look.here, |d| d.bg(t.primary))
-                                .when(look.thread.is_some(), |d| d.bg(t.yellow)),
+                                .when(look.thread.is_some(), |d| d.bg(t.yellow))
+                                .when(look.kept, |d| d.bg(t.blue)),
                         )
                         .when(!place, |d| {
                             d.child(number(line.old))

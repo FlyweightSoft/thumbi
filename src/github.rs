@@ -20,6 +20,7 @@ pub mod create;
 pub mod open;
 pub mod patch;
 pub mod pull;
+pub mod review;
 
 /// GitHub hands out cards a hundred at a time; a project with more than
 /// this many pages is shown in part, and the board says so.
