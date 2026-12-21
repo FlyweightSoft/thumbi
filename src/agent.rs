@@ -337,6 +337,11 @@ fn parse_plan(v: &Value) -> Vec<PlanEntry> {
 }
 
 impl AgentThread {
+    /// The folder the agent works in.
+    pub fn cwd(&self) -> &std::path::Path {
+        &self.cwd
+    }
+
     pub fn new(spec: AgentSpec, mcp: Value, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
         let (dirty_tx, mut dirty_rx) = mpsc::unbounded_channel::<()>();
         // Terminal output arrives off the UI thread: redraw on each chunk.

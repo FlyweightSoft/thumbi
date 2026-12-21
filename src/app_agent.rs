@@ -49,6 +49,11 @@ pub struct AiPanel {
     attachments: Vec<Attachment>,
     /// The session option whose picker is open, and the picker.
     open_picker: Option<(String, Entity<OptionPicker>)>,
+    /// The folder a new chat's agent works in (None: Thumbi's own).
+    cwd: Option<std::path::PathBuf>,
+    /// A message to send once the agent is ready: what it is told, and
+    /// what the chat shows of it.
+    pending: Option<(String, String)>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -335,6 +340,14 @@ impl ThumbiApp {
             self.ai.input = Some(input);
             self.ai._subs.push(sub);
         }
+        // (What to ask, for what the chat is beside.)
+        let hint = match self.issue.is_some() {
+            true => "Ask for a change to the issue: \"shorter\", \"add a Safari note\"…",
+            false => "Ask about your data, or for a query…  (/ commands · @ tables)",
+        };
+        if let Some(input) = &self.ai.input {
+            input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+        }
         if self.ai.thread.is_none() {
             let id = crate::settings::get().agent.clone();
             let spec = self
@@ -360,7 +373,10 @@ impl ThumbiApp {
         let Some(mcp) = self.ai.host.as_ref().map(Host::server_spec) else {
             return;
         };
-        let cwd = acp_registry::data_dir().join("thumbi");
+        let cwd = match self.ai.cwd.clone() {
+            Some(folder) => folder,
+            None => acp_registry::data_dir().join("thumbi"),
+        };
         let _ = std::fs::create_dir_all(&cwd);
         let thread = cx.new(|cx| AgentThread::new(spec, mcp, cwd, cx));
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
@@ -371,6 +387,7 @@ impl ThumbiApp {
         // option changes call `cx.notify()` on the thread, so observe those
         // only for the panel chrome.
         let obs = cx.observe(&thread, |this, _, cx| {
+            this.send_pending_ai(cx);
             if this.ai.open {
                 cx.notify();
             }
@@ -432,7 +449,66 @@ impl ThumbiApp {
     }
 
     /// The database context sent with every prompt.
+    /// The folder new chats work in; None: Thumbi's own.
+    pub(super) fn ai_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.ai.cwd = folder;
+    }
+
+    /// Open the chat with an agent working in `folder`, and send it `text`
+    /// (the chat shows `shown`) as soon as it is ready.
+    pub(super) fn ask_ai_in(
+        &mut self,
+        folder: Option<std::path::PathBuf>,
+        text: String,
+        shown: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_folder(folder.clone());
+        if !self.ai.open {
+            self.toggle_ai_panel(window, cx);
+        }
+        // An agent working somewhere else: a new chat, here.
+        let wanted = folder.unwrap_or_else(|| acp_registry::data_dir().join("thumbi"));
+        let elsewhere = (self.ai.thread.as_ref()).is_some_and(|t| t.read(cx).cwd() != wanted);
+        if elsewhere && let Some(spec) = self.ai.thread.as_ref().map(|t| t.read(cx).spec.clone()) {
+            self.start_agent(spec, cx);
+        }
+        if self.ai.thread.is_none() {
+            self.toast(
+                false,
+                "No AI agent is set up: choose one in the AI panel first.",
+            );
+            cx.notify();
+            return;
+        }
+        self.ai.pending = Some((text, shown));
+        self.send_pending_ai(cx);
+        cx.notify();
+    }
+
+    /// Send the message waiting for the agent, once it is ready.
+    fn send_pending_ai(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = self.ai.thread.clone() else {
+            return;
+        };
+        if self.ai.pending.is_none() || thread.read(cx).status != Status::Ready {
+            return;
+        }
+        let Some((text, shown)) = self.ai.pending.take() else {
+            return;
+        };
+        let context = self.ai_context(cx);
+        thread.update(cx, |t, cx| t.send_shown(text, shown, context, cx));
+    }
+
     fn ai_context(&self, cx: &App) -> Vec<Value> {
+        if let Some(text) = self.issue_brief(cx) {
+            return vec![json!({
+                "type": "resource",
+                "resource": { "uri": crate::agent::CONTEXT_URI, "mimeType": "text/markdown", "text": text }
+            })];
+        }
         let mut text = String::from(
             "You are the assistant inside Thumbi, a database client. The user works with the \
              database below. Use the `thumbi` MCP tools to look at it (get_context, list_tables, \
@@ -701,6 +777,13 @@ impl ThumbiApp {
                 let _ = reply.send(Ok(format!(
                     "The query is in the tab \"{title}\". It has NOT been run: the user reviews and runs it."
                 )));
+            }
+            "get_issue_form" => {
+                let _ = reply.send(self.issue_form_said(cx));
+            }
+            "fill_issue_form" => {
+                let done = self.fill_issue_form(&args, window, cx);
+                let _ = reply.send(done);
             }
             "get_active_query" => {
                 let res = match self.active_tab.and_then(|ix| self.tabs.get(ix)) {

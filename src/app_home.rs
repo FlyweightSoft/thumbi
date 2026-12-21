@@ -237,11 +237,27 @@ impl ThumbiApp {
         self.home.tile = tile;
         // An open workspace shows its own page in place of this one.
         if let Some(ix) = self.collection_ix() {
+            // (Beside a new issue, the AI that writes it.)
+            let ai = (self.issue.is_some() && self.ai.open).then(|| {
+                super::side_panel_in(
+                    "ai-panel-in",
+                    self.ai_width(),
+                    gpui::deferred(self.render_ai_panel(window, cx)).with_priority(2),
+                )
+            });
             return div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(self.render_collection(ix, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .child(self.render_collection(ix, cx)),
+                )
+                .children(ai)
                 .into_any_element();
         }
         let query = self.home_query(cx);

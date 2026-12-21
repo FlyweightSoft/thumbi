@@ -47,6 +47,29 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "get_issue_form",
+            "description": "The New Issue form open in Thumbi: its repository, the repository's \
+                labels, the people who can be assigned, its open issues (to spot duplicates), \
+                the board columns, and what the form has now.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "fill_issue_form",
+            "description": "Write a GitHub issue into Thumbi's New Issue form for the user to \
+                check. It is NOT created: the user edits it and presses Create Issue. Give only \
+                what should change. Labels and assignees must be the repository's own (see \
+                get_issue_form).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "A short, clear title." },
+                    "body": { "type": "string", "description": "The description, in GitHub Markdown." },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "assignees": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
             "name": "get_active_query",
             "description": "The SQL text of the query tab the user has open, and its selection.",
             "inputSchema": { "type": "object", "properties": {} }

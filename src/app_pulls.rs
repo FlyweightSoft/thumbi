@@ -204,7 +204,7 @@ fn done_with((folder, state): &(Folder, String)) -> bool {
 
 /// The repositories a workspace's pull requests come from: its linked
 /// folders' GitHub remotes, then the ones added by hand.
-fn repos_of(w: &Workspace) -> Vec<(String, bool)> {
+pub(super) fn repos_of(w: &Workspace) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
     for folder in crate::workspaces::code_folders(&w.code) {
         for repo in open::remotes(&folder) {

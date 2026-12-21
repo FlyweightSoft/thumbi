@@ -17,6 +17,7 @@ use crate::workspaces::Workspace;
 
 pub mod checkout;
 pub mod create;
+pub mod issue;
 pub mod open;
 pub mod patch;
 pub mod pull;

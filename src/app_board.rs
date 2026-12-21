@@ -382,6 +382,18 @@ pub(super) fn cure(
 }
 
 impl ThumbiApp {
+    /// The board's project, when it is open and read.
+    pub(super) fn board_project(&self) -> Option<Arc<Project>> {
+        self.board.as_ref()?.project.clone()
+    }
+
+    /// Read the open board again, if one is open.
+    pub(super) fn reload_board(&mut self, cx: &mut Context<Self>) {
+        if self.board.as_ref().is_some_and(|p| p.choosing.is_none()) {
+            self.load_board(cx);
+        }
+    }
+
     fn board_workspace(&self) -> Option<&Workspace> {
         let page = self.board.as_ref()?;
         self.workspaces.iter().find(|w| w.id == page.workspace)
@@ -987,6 +999,22 @@ impl ThumbiApp {
                             ),
                     )
                     .child(
+                        Button::new("ws-new-issue")
+                            .toolbar_icon(IconName::Plus)
+                            .label("New Issue")
+                            .tooltip("Write one, or say a few words and let the AI write it.")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                // (On the board too, when there is one.)
+                                let board = this
+                                    .collection_ix()
+                                    .is_some_and(|ix| this.workspaces[ix].board.is_some());
+                                if board {
+                                    this.open_board(window, cx);
+                                }
+                                this.new_issue(window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("ws-board-open")
                             .toolbar_icon(icon)
                             .label(label)
@@ -1163,6 +1191,15 @@ impl ThumbiApp {
             crate::ui::icon_button("board-web", IconName::ExternalLink, "Open on GitHub")
                 .on_click(move |_, _, cx| cx.open_url(&url))
         }))
+        .child(
+            Button::new("board-new-issue")
+                .small()
+                .primary()
+                .icon(Icon::new(IconName::Plus).size(px(13.)))
+                .label("New Issue")
+                .tooltip("Write one, or say a few words and let the AI write it.")
+                .on_click(cx.listener(|this, _, window, cx| this.new_issue(window, cx))),
+        )
         .child(
             Button::new("board-change")
                 .toolbar()

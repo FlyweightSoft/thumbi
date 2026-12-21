@@ -77,6 +77,8 @@ pub(crate) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
     pulls_view::open_notice(id, may_open_window, cx)
 }
 
+#[path = "app_issue.rs"]
+mod issue_view;
 #[path = "app_pulls.rs"]
 mod pulls_view;
 #[path = "app_review.rs"]
@@ -504,6 +506,8 @@ pub struct ThumbiApp {
     board: Option<board_view::BoardPage>,
     /// A pull request of the open workspace, while its page shows.
     review: Option<review_view::ReviewPage>,
+    /// A new issue being written.
+    issue: Option<issue_view::IssueForm>,
     /// The open workspace's open pull requests, while their page shows.
     pulls: Option<pulls_view::PullsPage>,
     /// What waits for you in each workspace's pull requests (by its id),
@@ -670,6 +674,7 @@ impl ThumbiApp {
             env_edit: None,
             board: None,
             review: None,
+            issue: None,
             pulls: None,
             pull_counts: Default::default(),
             counting_pulls: false,
