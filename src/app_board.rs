@@ -29,9 +29,11 @@ const RETRY: Duration = Duration::from_secs(10);
 /// A card's height: its three rows, which grow with the text, and the
 /// room around them, which doesn't.
 fn card_height() -> Pixels {
-    zrem(20. + 2. * 18. + 18.) + px(40.)
+    zrem(22. + 2. * 20. + 20.) + px(46.)
 }
-const ROW_H: f32 = 34.;
+const ROW_H: f32 = 40.;
+/// A column's width on the board.
+const COLUMN_W: f32 = 300.;
 /// How many labels the filter bar offers.
 const LABELS: usize = 8;
 
@@ -49,14 +51,14 @@ enum Column {
 
 impl Column {
     const ALL: [(Column, &str, f32); 8] = [
-        (Column::Number, "#", 84.),
+        (Column::Number, "#", 90.),
         (Column::Title, "Title", 0.),
-        (Column::Status, "Status", 140.),
-        (Column::Priority, "Priority", 76.),
-        (Column::People, "People", 110.),
-        (Column::Labels, "Labels", 200.),
-        (Column::Milestone, "Milestone", 120.),
-        (Column::Repository, "Repository", 130.),
+        (Column::Status, "Status", 150.),
+        (Column::Priority, "Priority", 84.),
+        (Column::People, "People", 120.),
+        (Column::Labels, "Labels", 220.),
+        (Column::Milestone, "Milestone", 130.),
+        (Column::Repository, "Repository", 140.),
     ];
 }
 
@@ -256,13 +258,13 @@ pub(super) fn face(login: &str) -> Div {
     let letters: String = login.chars().take(2).collect::<String>().to_uppercase();
     div()
         .flex_none()
-        .size(zrem(20.))
+        .size(zrem(22.))
         .rounded_full()
-        .bg(hsla(hue as f32 / 360., 0.5, 0.48, 1.))
+        .bg(hsla(hue as f32 / 360., 0.5, 0.42, 1.))
         .flex()
         .items_center()
         .justify_center()
-        .text_size(zrem(9.))
+        .text_size(zrem(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(white())
         .child(letters)
@@ -273,17 +275,50 @@ pub(super) fn pill(text: impl Into<SharedString>, color: Hsla, fg: Hsla) -> Div 
         .flex_none()
         .max_w(zrem(180.))
         .truncate()
-        .px(px(7.))
+        .px(px(8.))
         .rounded_full()
-        .bg(color.opacity(0.18))
-        .text_size(zrem(11.))
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .bg(color.opacity(0.16))
+        .text_size(zrem(12.))
         .line_height(zrem(18.))
         .text_color(fg)
         .child(text.into())
 }
 
+/// A label or a choice in its own colour, its words readable on the page:
+/// darker on a light one and lighter on a dark one, so that a pale
+/// colour (GitHub's labels are often pale) doesn't fade into it.
+pub(super) fn tag(
+    text: impl Into<SharedString>,
+    color: Hsla,
+    t: &gpui_kit::component::theme::Theme,
+) -> Div {
+    pill(text, color, readable(color, t.is_dark()))
+}
+
+/// The colour's own hue, light or dark enough to read as text.
+fn readable(color: Hsla, dark: bool) -> Hsla {
+    match dark {
+        true => hsla(color.h, color.s.min(0.85), color.l.max(0.75), 1.),
+        false => hsla(color.h, color.s.min(0.85), color.l.min(0.32), 1.),
+    }
+}
+
 fn dot(color: Hsla) -> Div {
-    div().flex_none().size(zrem(9.)).rounded_full().bg(color)
+    div().flex_none().size(zrem(10.)).rounded_full().bg(color)
+}
+
+/// A card's priority in its own colour: the project's for it, or the
+/// warning one for a label.
+fn priority_color(project: &Project, value: &str, t: &gpui_kit::component::theme::Theme) -> Hsla {
+    project
+        .fields
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case("priority"))
+        .and_then(|f| f.options.as_ref())
+        .and_then(|o| o.iter().find(|(name, _)| name == value))
+        .map_or(t.warning, |(_, c)| rgb(*c).into())
 }
 
 fn color_of(group: &Group, muted: Hsla) -> Hsla {
@@ -823,11 +858,16 @@ impl ThumbiApp {
     }
 
     /// The menu that changes a card's status.
-    fn status_menu(&self, page: &BoardPage, card: &Card) -> Option<AnyElement> {
+    fn status_menu(&self, page: &BoardPage, card: &Card, muted: Hsla) -> Option<AnyElement> {
         let project = page.project.as_ref()?;
         let field = project.changeable().filter(|_| card.kind != Kind::Hidden)?;
         let current = card.value(&field.name).map(String::from);
         let none = By::Field(field.name.clone()).none();
+        let color = current
+            .as_ref()
+            .and_then(|c| field.options.iter().flatten().find(|(name, _)| name == c))
+            .map_or(muted, |(_, c)| rgb(*c).into());
+        let saving = page.saving.contains(&card.id);
         let mut choices: Vec<(String, Option<String>)> = field
             .ids
             .iter()
@@ -837,10 +877,14 @@ impl ThumbiApp {
         let id = card.id.clone();
         Some(
             Button::new("board-card-status")
-                .small()
                 .outline()
-                .label(current.clone().unwrap_or(none))
-                .loading(page.saving.contains(&card.id))
+                .min_w(px(150.))
+                .tooltip("Change its status on GitHub")
+                .child(match saving {
+                    true => Spinner::new().small().into_any_element(),
+                    false => dot(color).into_any_element(),
+                })
+                .child(current.clone().unwrap_or(none))
                 .dropdown_caret(true)
                 .dropdown_menu(move |mut menu, _, _| {
                     for (label, to) in &choices {
@@ -1626,19 +1670,27 @@ impl ThumbiApp {
                 }
                 menu
             });
+        let (fg, border) = (t.foreground, t.border);
         let chip = |id: SharedString, label: String, on: bool| {
             div()
                 .id(id)
                 .flex_none()
-                .px(px(9.))
+                .px(px(11.))
                 .rounded_full()
-                .text_size(zrem(12.))
-                .line_height(zrem(22.))
+                .border_1()
+                .text_size(zrem(13.))
+                .line_height(zrem(24.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(primary.opacity(0.18)).text_color(primary))
+                .when(on, |d| {
+                    d.bg(primary.opacity(0.16))
+                        .border_color(primary.opacity(0.6))
+                        .text_color(primary)
+                        .font_weight(FontWeight::MEDIUM)
+                })
                 .when(!on, |d| {
-                    d.text_color(muted)
-                        .hover(move |d| d.bg(muted.opacity(0.10)))
+                    d.border_color(border)
+                        .text_color(fg.opacity(0.8))
+                        .hover(move |d| d.bg(muted.opacity(0.12)).text_color(fg))
                 })
                 .child(label)
         };
@@ -1699,16 +1751,33 @@ impl ThumbiApp {
         if let Some(at) = page.read_at {
             said.push_str(&format!(" · read {}", at.format("%H:%M")));
         }
+        // How a status is changed, while the columns are the statuses.
+        let hint = (!board.table
+            && project
+                .changeable()
+                .is_some_and(|f| project.by(&board.columns) == By::Field(f.name.clone())))
+        .then(|| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(zrem(12.))
+                .text_color(muted)
+                .child(Icon::new(IconName::Move).size(px(13.)))
+                .child("Drag a card to change its status")
+        });
         div()
             .flex_none()
             .flex()
             .items_center()
             .gap_3()
             .px(px(16.))
-            .h(px(44.))
+            .h(px(50.))
             .child(views)
             .child(by)
             .child(chips)
+            .children(hint)
             .child(
                 div()
                     .flex_none()
@@ -1726,6 +1795,7 @@ impl ThumbiApp {
     ) -> AnyElement {
         let t = cx.theme();
         let (muted, border, primary) = (t.muted_foreground, t.border, t.primary);
+        let (fg, dark) = (t.foreground, t.is_dark());
         let w = self.board_workspace();
         let by = project.by(w.and_then(|w| w.board.as_ref()).map_or("", |b| &b.columns));
         // Columns that stand for the status take cards from one another.
@@ -1739,9 +1809,9 @@ impl ThumbiApp {
             .min_w_0()
             .h_full()
             .flex()
-            .gap(px(10.))
-            .px(px(14.))
-            .pb(px(14.))
+            .gap(px(12.))
+            .px(px(16.))
+            .pb(px(16.))
             // (Or the wheel over a column would move the board sideways.)
             .restrict_scroll_to_axis()
             .overflow_x_scroll();
@@ -1789,28 +1859,32 @@ impl ThumbiApp {
                         ))
                     })
                     .flex_none()
-                    .w(px(280.))
+                    .w(px(COLUMN_W))
                     .h_full()
                     .flex()
                     .flex_col()
                     .rounded(crate::theme::RADIUS_LG)
                     .border_1()
-                    .border_color(border.opacity(0.6))
-                    .bg(color.opacity(0.05))
+                    .border_color(border.opacity(0.7))
+                    .bg(color.opacity(if dark { 0.08 } else { 0.06 }))
                     .child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .px(px(12.))
-                            .h(px(38.))
+                            .px(px(14.))
+                            .h(px(44.))
+                            // The column's own colour, along its top.
+                            .border_t_2()
+                            .border_color(color)
+                            .rounded_t(crate::theme::RADIUS_LG)
                             .child(dot(color))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(zrem(13.))
+                                    .text_size(zrem(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(match group.name.is_empty() {
                                         true => by.none(),
@@ -1821,8 +1895,13 @@ impl ThumbiApp {
                             .child(
                                 div()
                                     .flex_none()
+                                    .px(px(8.))
+                                    .rounded_full()
+                                    .bg(muted.opacity(0.14))
                                     .text_size(zrem(12.))
-                                    .text_color(muted)
+                                    .line_height(zrem(20.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
                                     .child(group.cards.len().to_string()),
                             ),
                     )
@@ -1835,7 +1914,7 @@ impl ThumbiApp {
                     .flex_1()
                     .pt(px(40.))
                     .text_center()
-                    .text_size(zrem(13.))
+                    .text_size(zrem(14.))
                     .text_color(muted)
                     .child("No cards match."),
             );
@@ -1872,10 +1951,10 @@ impl ThumbiApp {
             .items_center()
             .gap_3()
             .px_4()
-            .h(px(30.))
+            .h(px(36.))
             .border_b_1()
             .border_color(border)
-            .text_size(zrem(11.))
+            .text_size(zrem(12.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted);
         for (ix, (column, label, width)) in Column::ALL.into_iter().enumerate() {
@@ -1917,8 +1996,8 @@ impl ThumbiApp {
                                 .items_center()
                                 .gap_2()
                                 .px_4()
-                                .bg(muted.opacity(0.07))
-                                .text_size(zrem(12.))
+                                .bg(muted.opacity(0.10))
+                                .text_size(zrem(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(dot(color_of(group, muted)))
                                 .child(match group.name.is_empty() {
@@ -1978,20 +2057,21 @@ impl ThumbiApp {
     /// The open card, beside the others.
     fn render_card(&self, page: &BoardPage, card: &Card, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
-        let (muted, fg, border, red) = (t.muted_foreground, t.foreground, t.border, t.red);
+        let (muted, border, red) = (t.muted_foreground, t.border, t.red);
         let (icon, color) = state_look(card.kind, card.state, t);
         let now = chrono::Utc::now();
         let row = |name: &str, value: AnyElement| {
             div()
                 .flex()
-                .items_start()
+                .items_center()
                 .gap_3()
-                .text_size(zrem(12.))
-                .line_height(zrem(20.))
+                .min_h(zrem(28.))
+                .text_size(zrem(13.))
+                .line_height(zrem(22.))
                 .child(
                     div()
                         .flex_none()
-                        .w(px(92.))
+                        .w(px(104.))
                         .truncate()
                         .text_color(muted)
                         .child(name.to_string()),
@@ -2027,14 +2107,14 @@ impl ThumbiApp {
         if !card.labels.is_empty() {
             let mut labels = div().flex().flex_wrap().gap_1();
             for label in &card.labels {
-                labels = labels.child(pill(label.name.clone(), rgb(label.color).into(), fg));
+                labels = labels.child(tag(label.name.clone(), rgb(label.color).into(), t));
             }
             facts = facts.child(row("Labels", labels.into_any_element()));
         }
         if let Some(milestone) = &card.milestone {
             facts = facts.child(row("Milestone", said(milestone.clone())));
         }
-        let menu = self.status_menu(page, card);
+        let menu = self.status_menu(page, card, muted);
         let status = page
             .project
             .as_ref()
@@ -2049,7 +2129,14 @@ impl ThumbiApp {
             .iter()
             .filter(|(n, _)| Some(n) != status.as_ref())
         {
-            facts = facts.child(row(name, said(value.clone())));
+            let value = match page.project.as_deref() {
+                Some(p) if name.eq_ignore_ascii_case("priority") => div()
+                    .flex()
+                    .child(tag(value.clone(), priority_color(p, value, t), t))
+                    .into_any_element(),
+                _ => said(value.clone()),
+            };
+            facts = facts.child(row(name, value));
         }
         let read = page
             .details
@@ -2121,7 +2208,7 @@ impl ThumbiApp {
                 }
                 more = more.child(
                     div()
-                        .text_size(zrem(12.))
+                        .text_size(zrem(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(muted)
                         .child(match (details.total, details.comments.len() as u64) {
@@ -2170,7 +2257,7 @@ impl ThumbiApp {
         }
         div()
             .flex_none()
-            .w(px(400.))
+            .w(px(440.))
             .h_full()
             .flex()
             .flex_col()
@@ -2183,11 +2270,11 @@ impl ThumbiApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .pl(px(16.))
-                    .pr(px(8.))
-                    .h(px(40.))
-                    .text_size(zrem(12.))
-                    .child(Icon::new(icon).size(px(14.)).text_color(color))
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .h(px(46.))
+                    .text_size(zrem(13.))
+                    .child(Icon::new(icon).size(px(16.)).text_color(color))
                     .child(match card.kind {
                         Kind::Draft => "Draft",
                         Kind::Hidden => "",
@@ -2238,12 +2325,12 @@ impl ThumbiApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .px(px(16.))
-                    .pb(px(20.))
+                    .px(px(18.))
+                    .pb(px(24.))
                     .child(
                         div()
-                            .text_size(zrem(16.))
-                            .line_height(zrem(22.))
+                            .text_size(zrem(18.))
+                            .line_height(zrem(25.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(card.title.clone()),
                     )
@@ -2333,16 +2420,16 @@ impl Render for DragCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         div()
-            .max_w(px(260.))
+            .max_w(px(280.))
             .truncate()
-            .px(px(10.))
-            .py(px(8.))
+            .px(px(12.))
+            .py(px(10.))
             .rounded(crate::theme::RADIUS_MD)
             .bg(t.background)
             .border_1()
-            .border_color(t.border)
+            .border_color(t.primary)
             .shadow_md()
-            .text_size(zrem(13.))
+            .text_size(zrem(14.))
             .font_weight(FontWeight::MEDIUM)
             .font_family(crate::settings::ui_font())
             .text_color(t.foreground)
@@ -2367,23 +2454,24 @@ fn card_tile(
     let mut tags = div()
         .flex_none()
         .w_full()
-        .h(zrem(18.))
+        .h(zrem(20.))
         .flex()
         .gap_1()
         .overflow_hidden();
     let priority = project.priority(card);
     if let Some(priority) = priority {
-        tags = tags.child(pill(priority.to_string(), t.warning, fg));
+        let color = priority_color(project, priority, t);
+        tags = tags.child(tag(priority.to_string(), color, t).font_weight(FontWeight::SEMIBOLD));
     }
     for label in card
         .labels
         .iter()
         .filter(|l| Some(l.name.as_str()) != priority)
     {
-        tags = tags.child(pill(label.name.clone(), rgb(label.color).into(), fg));
+        tags = tags.child(tag(label.name.clone(), rgb(label.color).into(), t));
     }
     if let Some(milestone) = &card.milestone {
-        tags = tags.child(pill(milestone.clone(), muted, muted));
+        tags = tags.child(pill(milestone.clone(), muted, fg.opacity(0.75)));
     }
     div()
         .w_full()
@@ -2396,26 +2484,27 @@ fn card_tile(
                 .size_full()
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .p(px(10.))
+                .gap(px(6.))
+                .p(px(12.))
                 .rounded(crate::theme::RADIUS_MD)
                 .border_1()
                 .border_color(if selected { t.primary } else { t.border })
-                .bg(t.background)
+                .when(selected, |d| d.bg(t.primary.opacity(0.06)))
+                .when(!selected, |d| d.bg(t.background))
+                .shadow_xs()
                 .cursor_pointer()
-                .when(!selected, |d| {
-                    d.hover(move |d| d.border_color(muted.opacity(0.6)))
-                })
+                .when(!selected, |d| d.hover(move |d| d.border_color(muted)))
+                .when(moves, |d| d.cursor_grab())
                 .child(
                     div()
                         .flex_none()
-                        .h(zrem(20.))
+                        .h(zrem(22.))
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .text_size(zrem(11.))
+                        .text_size(zrem(12.))
                         .text_color(muted)
-                        .child(Icon::new(icon).size(px(13.)).text_color(color))
+                        .child(Icon::new(icon).size(px(14.)).text_color(color))
                         .child(div().flex_1().min_w_0().truncate().child(card_place(card)))
                         .child(faces(&card.people)),
                 )
@@ -2423,8 +2512,8 @@ fn card_tile(
                     div()
                         .flex_1()
                         .min_h_0()
-                        .text_size(zrem(13.))
-                        .line_height(zrem(18.))
+                        .text_size(zrem(14.))
+                        .line_height(zrem(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .line_clamp(2)
                         .text_ellipsis()
@@ -2476,8 +2565,8 @@ fn table_row(
         .gap_3()
         .px_4()
         .border_b_1()
-        .border_color(border.opacity(0.4))
-        .text_size(zrem(12.))
+        .border_color(border.opacity(0.6))
+        .text_size(zrem(13.))
         .cursor_pointer()
         .when(selected, |d| d.bg(crate::theme::selection(t)))
         .when(!selected, |d| d.hover(move |d| d.bg(muted.opacity(0.06))));
@@ -2489,10 +2578,10 @@ fn table_row(
                 .items_center()
                 .gap(px(6.))
                 .text_color(muted)
-                .child(Icon::new(icon).size(px(13.)).text_color(color))
+                .child(Icon::new(icon).size(px(14.)).text_color(color))
                 .children(card.number.map(|n| format!("#{n}"))),
             Column::Title => cell
-                .text_size(zrem(13.))
+                .text_size(zrem(14.))
                 .text_color(fg)
                 .child(card.title.clone()),
             Column::Status => cell
@@ -2507,12 +2596,16 @@ fn table_row(
                         .child(dot(color))
                         .child(name)
                 })),
-            Column::Priority => cell.child(project.priority(card).unwrap_or("").to_string()),
+            Column::Priority => cell.flex().children(
+                project
+                    .priority(card)
+                    .map(|p| tag(p.to_string(), priority_color(project, p, t), t)),
+            ),
             Column::People => cell.child(faces(&card.people)),
             Column::Labels => {
                 let mut cell = cell.flex().gap_1();
                 for label in &card.labels {
-                    cell = cell.child(pill(label.name.clone(), rgb(label.color).into(), fg));
+                    cell = cell.child(tag(label.name.clone(), rgb(label.color).into(), t));
                 }
                 cell
             }
