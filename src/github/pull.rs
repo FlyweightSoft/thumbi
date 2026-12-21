@@ -495,6 +495,8 @@ pub struct File {
     pub whole: bool,
     /// Ticked as read on GitHub; `None` when that isn't known.
     pub read: Option<bool>,
+    /// It was ticked, and changed since.
+    pub stale: bool,
     /// What a search looks in, in lower case.
     hay: String,
 }
@@ -757,6 +759,21 @@ pullRequest{headRefOid}}}";
             pull.base, pull.branch
         )),
         _ => Err(missing(refused, "GitHub didn't update it.".into())),
+    }
+}
+
+/// Tick `path` as viewed on GitHub, or take the tick away.
+pub fn set_viewed(source: &Source, pull: &Pull, path: &str, viewed: bool) -> Result<(), Problem> {
+    const VIEWED: &str = "mutation($id:ID!,$path:String!){
+done:markFileAsViewed(input:{pullRequestId:$id,path:$path}){clientMutationId}}";
+    const UNVIEWED: &str = "mutation($id:ID!,$path:String!){
+done:unmarkFileAsViewed(input:{pullRequestId:$id,path:$path}){clientMutationId}}";
+    let gh = Gh::new(source)?;
+    let query = if viewed { VIEWED } else { UNVIEWED };
+    let (data, refused) = gh.ask(query, &[("id", &pull.id), ("path", path)], &[])?;
+    match data.get("done").is_some_and(|d| !d.is_null()) {
+        true => Ok(()),
+        false => Err(missing(refused, "GitHub didn't keep the tick.".into())),
     }
 }
 
@@ -1242,6 +1259,7 @@ fn file(v: &Value) -> Option<File> {
         whole: parsed.as_ref().is_some_and(|(_, whole)| *whole),
         lines: parsed.map(|(lines, _)| Arc::new(lines)),
         read: None,
+        stale: false,
         path,
         was,
         hay,
@@ -1249,18 +1267,14 @@ fn file(v: &Value) -> Option<File> {
 }
 
 fn tick(files: &mut [File], ticks: &Value) {
-    let read: std::collections::HashMap<&str, bool> = nodes(ticks)
-        .filter_map(|t| {
-            Some((
-                t["path"].as_str()?,
-                // ("DISMISSED": it changed since.)
-                t["viewerViewedState"].as_str()? == "VIEWED",
-            ))
-        })
+    let read: std::collections::HashMap<&str, &str> = nodes(ticks)
+        .filter_map(|t| Some((t["path"].as_str()?, t["viewerViewedState"].as_str()?)))
         .collect();
     for file in files {
-        if let Some(read) = read.get(file.path.as_str()) {
-            file.read = Some(*read);
+        if let Some(&state) = read.get(file.path.as_str()) {
+            file.read = Some(state == "VIEWED");
+            // (Ticked, and changed since.)
+            file.stale = state == "DISMISSED";
         }
     }
 }
@@ -1663,6 +1677,7 @@ pub(crate) mod tests {
                 {"path": "big.txt", "viewerViewedState": "DISMISSED"}]}),
         );
         assert_eq!((files[0].read, files[1].read), (Some(true), Some(false)));
+        assert_eq!((files[0].stale, files[1].stale), (false, true));
     }
 
     /// Run by hand, with the pull requests to read in `THUMBI_PULLS`

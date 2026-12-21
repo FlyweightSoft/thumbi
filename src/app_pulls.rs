@@ -1806,7 +1806,16 @@ impl ThumbiApp {
             .copied()
             .filter(|&ix| open.pulls[ix].need(login).is_some())
             .collect();
-        yours.sort_by_key(|&ix| open.pulls[ix].need(login));
+        // (Reviews asked of you: the one waiting longest first.)
+        yours.sort_by_key(|&ix| {
+            let pull = &open.pulls[ix];
+            let need = pull.need(login);
+            let since = match need {
+                Some(Need::Review) => pull.asked_at(login),
+                _ => "",
+            };
+            (need, since)
+        });
         let others: Vec<usize> = found
             .iter()
             .copied()
@@ -2181,6 +2190,22 @@ fn nothing_row(text: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Hours from `when` to `now`.
+fn hours_since(when: &str, now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    let at = chrono::DateTime::parse_from_rfc3339(when).ok()?;
+    Some((now - at.with_timezone(&chrono::Utc)).num_hours().max(0))
+}
+
+/// How long it waited, short: "5 h", "2 days".
+fn waited_for(hours: i64) -> String {
+    match hours {
+        ..1 => "just asked".to_string(),
+        1..24 => format!("waiting {hours} h"),
+        24..48 => "waiting 1 day".to_string(),
+        _ => format!("waiting {} days", hours / 24),
+    }
+}
+
 /// One pull request: what it is, and what it waits for.
 fn pull_row(
     item: &Item,
@@ -2223,10 +2248,35 @@ fn pull_row(
                 Need::Changes => t.warning,
                 Need::Merge => t.green,
             };
+            // How long you were asked to review it, the longer the redder.
+            let waited = (need == Need::Review)
+                .then(|| item.asked_at(login))
+                .and_then(|asked| Some((asked, hours_since(asked, now)?)));
+            let waited = waited.map(|(asked, hours)| {
+                let color = match hours {
+                    ..24 => muted,
+                    24..72 => super::board_view::readable(t.warning, t.is_dark()),
+                    _ => t.red,
+                };
+                let tip = SharedString::from(format!(
+                    "You were asked to review it {}.",
+                    crate::github::ago(asked, now)
+                ));
+                div()
+                    .id(("pulls-waited", row))
+                    .flex_none()
+                    .text_size(zrem(12.))
+                    .text_color(color)
+                    .child(waited_for(hours))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+            });
             div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_2()
+                .children(waited)
                 .child(tag(need.action(), color, t).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     Icon::new(IconName::ChevronRight)
@@ -2306,7 +2356,7 @@ fn pull_row(
         .child(
             div()
                 .flex_none()
-                .w(px(210.))
+                .w(px(260.))
                 .flex()
                 .justify_end()
                 .child(next),
@@ -2363,7 +2413,7 @@ fn count_of(n: u32, one: &str) -> String {
 #[cfg(test)]
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
-    use super::{login_of, news, open_notice_parts, repos_of};
+    use super::{hours_since, login_of, news, open_notice_parts, repos_of, waited_for};
     use crate::github::open::{Item, Need, Open, Review};
     use crate::workspaces::{CodeLink, Editor, Workspace};
 
@@ -2386,9 +2436,31 @@ mod tests {
             reviewers: vec!["me".into()],
             added: 0,
             removed: 0,
+            created: String::new(),
+            asked: Vec::new(),
         };
         f(&mut it);
         it
+    }
+
+    #[test]
+    fn says_how_long_a_review_waited() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-21T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(hours_since("2026-12-21T09:30:00Z", now), Some(2));
+        assert_eq!(hours_since("2026-12-18T12:00:00Z", now), Some(72));
+        assert_eq!(hours_since("", now), None);
+        let said: Vec<String> = [0, 5, 30, 72].map(waited_for).into();
+        assert_eq!(
+            said,
+            [
+                "just asked",
+                "waiting 5 h",
+                "waiting 1 day",
+                "waiting 3 days"
+            ]
+        );
     }
 
     #[test]

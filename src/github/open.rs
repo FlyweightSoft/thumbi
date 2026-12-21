@@ -134,9 +134,20 @@ pub struct Item {
     pub reviewers: Vec<String>,
     pub added: u64,
     pub removed: u64,
+    /// When it was opened.
+    pub created: String,
+    /// Who was asked for a review, and when; the latest last.
+    pub asked: Vec<(String, String)>,
 }
 
 impl Item {
+    /// When `login` was last asked to review it, or else when it was
+    /// opened (a team asked, or the asking is too far back to see).
+    pub fn asked_at(&self, login: &str) -> &str {
+        let of = self.asked.iter().rev().find(|(who, _)| who == login);
+        of.map_or(&self.created, |(_, when)| when)
+    }
+
     /// Every word is found in it ("#12" finds its number).
     pub fn matches(&self, words: &str) -> bool {
         let mut hay = vec![
@@ -387,10 +398,12 @@ fn question(batch: &[String]) -> (String, Vec<(String, String)>) {
     let query = format!(
         "query({}){{viewer{{login}}{asks}
  search(query:$q,type:ISSUE,first:{MOST}){{issueCount nodes{{... on PullRequest{{
-  number title url isDraft updatedAt author{{login}} repository{{nameWithOwner}}
+  number title url isDraft createdAt updatedAt author{{login}} repository{{nameWithOwner}}
   baseRefName headRefName reviewDecision mergeable additions deletions comments{{totalCount}}
   labels(first:10){{nodes{{name color}}}} assignees(first:5){{nodes{{login}}}}
   reviewRequests(first:10){{nodes{{requestedReviewer{{... on User{{login}} ... on Team{{name}}}}}}}}
+  timelineItems(last:10,itemTypes:[REVIEW_REQUESTED_EVENT]){{nodes{{... on ReviewRequestedEvent{{
+   createdAt requestedReviewer{{... on User{{login}}}}}}}}}}
   commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}}}",
         vars.join(",")
     );
@@ -463,6 +476,13 @@ fn item(v: &Value) -> Option<Item> {
             .collect(),
         added: v["additions"].as_u64().unwrap_or(0),
         removed: v["deletions"].as_u64().unwrap_or(0),
+        created: text(&v["createdAt"]),
+        asked: nodes(&v["timelineItems"])
+            .filter_map(|e| {
+                let who = e["requestedReviewer"]["login"].as_str()?;
+                Some((who.to_string(), text(&e["createdAt"])))
+            })
+            .collect(),
     })
 }
 
@@ -584,6 +604,8 @@ mod tests {
                 reviewers: Vec::new(),
                 added: 0,
                 removed: 0,
+                created: String::new(),
+                asked: Vec::new(),
             };
             f(&mut it);
             it
@@ -651,6 +673,11 @@ mod tests {
         "search": {"issueCount": 3, "nodes": [
             {"number": 12, "title": "Fix login", "url": "https://github.com/acme/web/pull/12",
              "isDraft": false, "updatedAt": "2026-12-20T00:00:00Z", "author": {"login": "bob"},
+             "createdAt": "2026-12-01T00:00:00Z",
+             "timelineItems": {"nodes": [
+                 {"createdAt": "2026-12-02T00:00:00Z", "requestedReviewer": {"login": "ann"}},
+                 {"createdAt": "2026-12-03T00:00:00Z", "requestedReviewer": {"name": "core"}},
+                 {"createdAt": "2026-12-04T00:00:00Z", "requestedReviewer": {"login": "ann"}}]},
              "repository": {"nameWithOwner": "acme/web"}, "baseRefName": "main",
              "headRefName": "fix", "reviewDecision": "CHANGES_REQUESTED", "additions": 4,
              "mergeable": "CONFLICTING",
@@ -682,6 +709,9 @@ mod tests {
         );
         assert_eq!(a.reviewers, ["ann", "core"]);
         assert!(a.asks("ann") && !a.asks("bob"));
+        // (Asked twice: the latest counts. A team's asking, when it was opened.)
+        assert_eq!(a.asked_at("ann"), "2026-12-04T00:00:00Z");
+        assert_eq!(a.asked_at("core"), "2026-12-01T00:00:00Z");
         assert!(a.is_of("bob") && a.is_of("cara") && !a.is_of("ann"));
         assert!(a.matches("#12 bug") && a.matches("@bob fix") && !a.matches("draft"));
         assert!(b.draft && b.url.is_none() && b.author == "ghost");

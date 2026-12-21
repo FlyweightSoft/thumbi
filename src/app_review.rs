@@ -23,6 +23,8 @@ mod commits;
 #[path = "app_review_tend.rs"]
 mod tending;
 use commits::Scope;
+#[path = "app_review_viewed.rs"]
+mod viewed;
 #[path = "app_review_write.rs"]
 mod write;
 use super::*;
@@ -170,6 +172,8 @@ pub(super) struct ReviewPage {
     pr_files: Option<Arc<Files>>,
     /// The changes picked are being read.
     scope_loading: bool,
+    /// Files whose tick is on its way to GitHub.
+    ticking: HashSet<String>,
 }
 
 impl ReviewPage {
@@ -536,8 +540,9 @@ fn copied(lines: &[Line], picked: (usize, usize)) -> Vec<&str> {
         .collect()
 }
 
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("J / K", "Next / previous file"),
+    ("V", "Tick the file as viewed, and on to the next"),
     (
         "N / P",
         "Next / previous change (in Conversation: discussion)",
@@ -701,6 +706,7 @@ impl ThumbiApp {
             scope: Scope::All,
             pr_files: None,
             scope_loading: false,
+            ticking: HashSet::new(),
         });
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -1678,7 +1684,7 @@ impl ThumbiApp {
             return;
         }
         let typed = ks.key_char.as_deref().unwrap_or(&ks.key);
-        if !"jJkKnNpPdDwWcC/?123[]".contains(typed) {
+        if !"jJkKnNpPdDvVwWcC/?123[]".contains(typed) {
             return;
         }
         // (The comment that has the focus may go with what is shown next.)
@@ -1699,6 +1705,10 @@ impl ThumbiApp {
             "d" => self.step_discussion(true, window, cx),
             "D" => self.step_discussion(false, window, cx),
             "w" | "W" => self.unfold_file(cx),
+            "v" | "V" => {
+                page.tab = Tab::Changes;
+                self.toggle_viewed(cx);
+            }
             "c" | "C" => {
                 if page.tab == Tab::Changes && page.picked.is_some() {
                     self.comment_on_lines(window, cx);
@@ -2650,6 +2660,22 @@ impl ThumbiApp {
                     )
                 })
                 .when(reading, |d| d.child(Spinner::new().small()))
+                .children(file.read.filter(|_| page.scope == Scope::All).map(|read| {
+                    Button::new("review-viewed")
+                        .toolbar()
+                        .icon(Icon::new(IconName::Check).size(px(13.)))
+                        .label(if file.stale {
+                            "Changed Since Viewed"
+                        } else {
+                            "Viewed"
+                        })
+                        .selected(read)
+                        .tooltip(match read {
+                            true => "V. Ticked here and on GitHub. Click to take the tick away.",
+                            false => "V. Tick it here and on GitHub, and go on to the next file.",
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_viewed(cx)))
+                }))
                 .when(can_unfold && page.shown.is_some() && !reading, |d| {
                     d.child(
                         Button::new("review-whole")
@@ -3174,6 +3200,7 @@ fn file_row(
         None => ("", file.path.as_str()),
     };
     let read = file.read == Some(true);
+    let tick = viewed::tick_box(file, ix, app, cx);
     let (app, path) = (app.clone(), file.path.clone());
     let tip = SharedString::from(file.path.clone());
     div()
@@ -3244,9 +3271,7 @@ fn file_row(
                     d.child(div().text_color(t.red).child(format!("−{}", file.removed)))
                 }),
         )
-        .child(div().flex_none().w(px(13.)).when(read, |d| {
-            d.child(Icon::new(IconName::Check).size(px(13.)).text_color(t.green))
-        }))
+        .child(tick)
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
