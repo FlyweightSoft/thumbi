@@ -85,8 +85,14 @@ pub(super) struct ReviewPage {
     opening: bool,
     /// Merging is being asked about: how, and whether its branch goes too.
     merge: Option<(Method, bool)>,
-    /// It is being merged.
+    /// It is being merged (or asked to merge by itself, or not to).
     merging: bool,
+    /// The merge asked about is one GitHub does by itself once it can.
+    merge_later: bool,
+    /// Its branch is being brought up to date with its base.
+    updating: bool,
+    /// The next version read is shown as it comes: the user made it.
+    show_next: bool,
     /// What is being written, and its words.
     writing: Option<(Writing, Entity<TextareaState>)>,
     /// The review being finished: what it comes to, and what is said.
@@ -574,6 +580,9 @@ impl ThumbiApp {
             opening: false,
             merge: None,
             merging: false,
+            merge_later: false,
+            updating: false,
+            show_next: false,
             writing: None,
             finishing: None,
             sending: false,
@@ -727,10 +736,17 @@ impl ThumbiApp {
                             page.problem = None;
                             page.read_at = Some(chrono::Local::now());
                             match &page.pull {
-                                Some(shown) if page.files.is_some() && moved(shown, &read.0) => {
+                                Some(shown)
+                                    if page.files.is_some()
+                                        && moved(shown, &read.0)
+                                        && !page.show_next =>
+                                {
                                     page.newer = Some(read)
                                 }
-                                _ => page.show(read, cx),
+                                _ => {
+                                    page.show_next = false;
+                                    page.show(read, cx)
+                                }
                             }
                         }
                         Err(problem) => page.problem = Some(problem),
@@ -818,12 +834,18 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
             return;
         };
-        page.merge = match (&page.merge, &page.pull) {
-            (None, Some(pull)) if pull.can_merge() => {
-                Some((pull.methods[0], !pull.fork && !pull.deletes_branches))
-            }
-            _ => None,
+        let (asked, later) = match (&page.merge, &page.pull) {
+            (None, Some(pull)) if pull.can_merge() => (
+                Some((pull.methods[0], !pull.fork && !pull.deletes_branches)),
+                false,
+            ),
+            // (GitHub doesn't delete the branch for it unless the
+            // repository says so.)
+            (None, Some(pull)) if pull.can_merge_later() => (Some((pull.methods[0], false)), true),
+            _ => (None, false),
         };
+        page.merge = asked;
+        page.merge_later = later;
         cx.notify();
     }
 
@@ -848,13 +870,19 @@ impl ThumbiApp {
             return;
         };
         page.merging = true;
+        let later = page.merge_later;
         let id = page.id.clone();
         let source = Source { workspace, profile };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
                 .background_executor()
-                .spawn(async move { pull::merge(&source, &pull, method, delete) })
+                .spawn(async move {
+                    match later {
+                        true => pull::merge_when_ready(&source, &pull, method),
+                        false => pull::merge(&source, &pull, method, delete),
+                    }
+                })
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 let Some(page) = this.review.as_mut().filter(|p| p.id == id) else {
@@ -866,9 +894,15 @@ impl ThumbiApp {
                         page.merge = None;
                         this.toast(true, said);
                     }
-                    Err(problem) => {
-                        this.toast(false, format!("It wasn't merged. {}", problem.explain()))
-                    }
+                    Err(problem) => this.toast(
+                        false,
+                        match later {
+                            true => {
+                                format!("It wasn't set to merge by itself. {}", problem.explain())
+                            }
+                            false => format!("It wasn't merged. {}", problem.explain()),
+                        },
+                    ),
                 }
                 this.load_review(true, cx);
                 cx.notify();
@@ -898,14 +932,31 @@ impl ThumbiApp {
                 false => button.outline(),
             });
         }
+        let later = page.merge_later;
         let mut said = vec![method.said(pull.commits, &pull.base)];
-        if pull.went(Went::Failed) + pull.went(Went::Running) + pull.went(Went::Missing) > 0 {
-            said.push("Not every check has passed.".into());
+        if later {
+            said.push(
+                "GitHub merges it by itself once all it needs is there: the required checks \
+                 passed and the approvals in. Until then you can cancel it here."
+                    .into(),
+            );
+        } else {
+            if pull.went(Went::Failed) + pull.went(Went::Running) + pull.went(Went::Missing) > 0 {
+                said.push("Not every check has passed.".into());
+            }
+            said.push(
+                "It can't be undone here: taking it back is a revert, a new pull request.".into(),
+            );
         }
-        said.push(
-            "It can't be undone here: taking it back is a revert, a new pull request.".into(),
-        );
         let branch = match (pull.fork, pull.deletes_branches) {
+            (false, false) if later => div()
+                .text_size(zrem(12.))
+                .text_color(muted)
+                .child(format!(
+                    "Its branch {} stays after: the repository doesn't have GitHub delete it.",
+                    pull.branch
+                ))
+                .into_any_element(),
             (true, _) => div()
                 .text_size(zrem(12.))
                 .text_color(muted)
@@ -943,7 +994,13 @@ impl ThumbiApp {
                     div()
                         .text_size(zrem(13.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Merge #{} into {}?", pull.place.number, pull.base)),
+                        .child(match later {
+                            true => format!(
+                                "Merge #{} into {} once it's ready?",
+                                pull.place.number, pull.base
+                            ),
+                            false => format!("Merge #{} into {}?", pull.place.number, pull.base),
+                        }),
                 )
                 .child(ways)
                 .child(
@@ -962,7 +1019,10 @@ impl ThumbiApp {
                                 .small()
                                 .primary()
                                 .icon(Icon::new(IconName::GitMerge).size(px(14.)))
-                                .label(method.label())
+                                .label(match later {
+                                    true => format!("{}, When Ready", method.label()),
+                                    false => method.label().to_string(),
+                                })
                                 .loading(page.merging)
                                 .disabled(page.merging)
                                 .on_click(cx.listener(|this, _, _, cx| this.merge_pull(cx))),
@@ -977,6 +1037,129 @@ impl ThumbiApp {
                         ),
                 ),
         )
+    }
+
+    /// That GitHub merges it by itself once it can, and a way to stop it.
+    fn auto_merge_line(
+        &self,
+        page: &ReviewPage,
+        pull: &Pull,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let (method, by) = pull
+            .auto_merge
+            .as_ref()
+            .filter(|_| pull.state == State::Open)?;
+        let who = match by.eq_ignore_ascii_case(&pull.login) {
+            true => "you".to_string(),
+            false if by.is_empty() => "someone".to_string(),
+            false => by.clone(),
+        };
+        let stop = pull.can_stop_auto_merge.then(|| {
+            Button::new("review-merge-stop")
+                .small()
+                .ghost()
+                .label("Cancel It")
+                .tooltip("It won't merge by itself: merge it yourself when it's ready")
+                .loading(page.merging)
+                .disabled(page.merging)
+                .on_click(cx.listener(|this, _, _, cx| this.stop_merge_when_ready(cx)))
+        });
+        let t = cx.theme();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(zrem(12.))
+                .child(
+                    Icon::new(IconName::GitMerge)
+                        .size(px(13.))
+                        .text_color(t.green),
+                )
+                .child(div().min_w_0().child(format!(
+                    "Merges into {} by itself once it's ready ({}, asked by {who}).",
+                    pull.base,
+                    method.label()
+                )))
+                .children(stop),
+        )
+    }
+
+    fn stop_merge_when_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.review_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
+            return;
+        };
+        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+            return;
+        };
+        page.merging = true;
+        let id = page.id.clone();
+        let source = Source { workspace, profile };
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { pull::stop_merge_when_ready(&source, &pull) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let Some(page) = this.review.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                page.merging = false;
+                match done {
+                    Ok(said) => this.toast(true, said),
+                    Err(problem) => {
+                        this.toast(false, format!("It wasn't cancelled. {}", problem.explain()))
+                    }
+                }
+                this.load_review(false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Bring its base's newer commits into its branch, then read it again.
+    fn update_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.review_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = self.review.as_mut().filter(|p| !p.updating) else {
+            return;
+        };
+        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+            return;
+        };
+        page.updating = true;
+        let id = page.id.clone();
+        let source = Source { workspace, profile };
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { pull::update_branch(&source, &pull) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let Some(page) = this.review.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                page.updating = false;
+                page.show_next = done.is_ok();
+                match done {
+                    Ok(said) => this.toast(true, said),
+                    Err(problem) => {
+                        this.toast(false, format!("It wasn't updated. {}", problem.explain()))
+                    }
+                }
+                this.load_review(true, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_in_editor(&mut self, cx: &mut Context<Self>) {
@@ -1757,6 +1940,7 @@ impl ThumbiApp {
     ) -> AnyElement {
         let panel = self.merge_panel(page, pull, cx);
         let finish = self.finish_panel(page, pull, cx);
+        let auto = self.auto_merge_line(page, pull, cx);
         let review_button = self.review_button(page, cx);
         let t = cx.theme();
         let (muted, border, red) = (t.muted_foreground, t.border, t.red);
@@ -1827,8 +2011,36 @@ impl ThumbiApp {
                                 .on_click(cx.listener(|this, _, _, cx| this.ask_merge(cx))),
                         )
                     })
+                    .when(pull.can_merge_later() && page.merge.is_none(), |d| {
+                        d.child(
+                            Button::new("review-merge-later")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::GitMerge).size(px(14.)))
+                                .label("Merge When Ready…")
+                                .tooltip("GitHub merges it by itself once checks pass and approvals are in")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_merge(cx))),
+                        )
+                    })
+                    .when(pull.can_update && pull.state == State::Open, |d| {
+                        d.child(
+                            Button::new("review-update")
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::RefreshCw).size(px(13.)))
+                                .label("Update Branch")
+                                .tooltip(format!(
+                                    "{} has newer commits: merge them into {}. Its checks run again.",
+                                    pull.base, pull.branch
+                                ))
+                                .loading(page.updating)
+                                .disabled(page.updating)
+                                .on_click(cx.listener(|this, _, _, cx| this.update_branch(cx))),
+                        )
+                    })
                     .children(review_button),
             )
+            .children(auto)
             .children(panel)
             .children(finish);
         if !pull.waiting.is_empty() {

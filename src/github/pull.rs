@@ -211,6 +211,15 @@ pub struct Pull {
     /// The login started a review on GitHub and hasn't sent it: GitHub
     /// takes no other review from it until then.
     pub pending: bool,
+    /// GitHub merges it by itself once it can: how, and who asked.
+    pub auto_merge: Option<(Method, String)>,
+    /// The login may ask GitHub to merge it by itself once it can.
+    pub can_auto_merge: bool,
+    /// The login may stop that.
+    pub can_stop_auto_merge: bool,
+    /// Its base has commits its branch lacks, and the login may bring them
+    /// in.
+    pub can_update: bool,
 }
 
 /// A way to merge a pull request.
@@ -273,6 +282,17 @@ impl Pull {
     /// GitHub can't merge it into its base as it is.
     pub fn conflicts(&self) -> bool {
         self.merging.conflicts
+    }
+
+    /// It can't be merged now, but GitHub can be asked to merge it by
+    /// itself once it can (when checks pass and approvals are in).
+    pub fn can_merge_later(&self) -> bool {
+        self.state == State::Open
+            && !self.merging.conflicts
+            && !self.methods.is_empty()
+            && self.auto_merge.is_none()
+            && self.can_auto_merge
+            && !self.can_merge()
     }
 
     /// GitHub would merge it now (some checks may not have passed).
@@ -463,8 +483,9 @@ pub struct Files {
 const PULL: &str = "query($owner:String!,$repo:String!,$number:Int!){
 viewer{login}
 repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
- deleteBranchOnMerge viewerDefaultMergeMethod pullRequest(number:$number){
- id headRef{id} title url state isDraft body createdAt author{login}
+ deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed pullRequest(number:$number){
+ id headRef{id} viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+ autoMergeRequest{mergeMethod enabledBy{login}} title url state isDraft body createdAt author{login}
  baseRefName headRefName headRefOid isCrossRepository headRepositoryOwner{login}
  additions deletions changedFiles mergeable mergeStateStatus reviewDecision
  baseRef{refUpdateRule{requiredApprovingReviewCount requiresCodeOwnerReviews
@@ -588,6 +609,7 @@ fn rules(pull: &mut Pull, repo: &Value) {
     .collect();
     pull.methods.sort_by_key(|m| Some(*m) != last);
     pull.deletes_branches = repo["deleteBranchOnMerge"] == true;
+    pull.can_auto_merge &= repo["autoMergeAllowed"] == true;
 }
 
 /// Merge it on GitHub, as it was read: if it changed since, GitHub says
@@ -636,6 +658,60 @@ pullRequest{state}}}";
         Ok((_, Some(why))) => format!("{merged} Its branch wasn't deleted: {why}"),
         Err(problem) => format!("{merged} Its branch wasn't deleted. {}", problem.explain()),
     })
+}
+
+/// Ask GitHub to merge it by itself, this way, once it can: unless it
+/// changed since it was read.
+pub fn merge_when_ready(source: &Source, pull: &Pull, method: Method) -> Result<String, Problem> {
+    const AUTO: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!){
+auto:enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$method,expectedHeadOid:$head}){
+pullRequest{autoMergeRequest{mergeMethod}}}}";
+    let gh = Gh::new(source)?;
+    let (data, refused) = gh.ask(
+        AUTO,
+        &[
+            ("id", &pull.id),
+            ("method", method.api()),
+            ("head", &pull.head),
+        ],
+        &[],
+    )?;
+    match data["auto"]["pullRequest"]["autoMergeRequest"]["mergeMethod"].is_string() {
+        true => Ok(format!(
+            "#{} merges into {} by itself once it can.",
+            pull.place.number, pull.base
+        )),
+        false => Err(missing(refused, "GitHub didn't take it.".into())),
+    }
+}
+
+/// Stop GitHub merging it by itself.
+pub fn stop_merge_when_ready(source: &Source, pull: &Pull) -> Result<String, Problem> {
+    const STOP: &str = "mutation($id:ID!){
+stopped:disablePullRequestAutoMerge(input:{pullRequestId:$id}){pullRequest{number}}}";
+    let gh = Gh::new(source)?;
+    let (data, refused) = gh.ask(STOP, &[("id", &pull.id)], &[])?;
+    match data["stopped"]["pullRequest"]["number"].is_u64() {
+        true => Ok(format!("#{} won't merge by itself.", pull.place.number)),
+        false => Err(missing(refused, "GitHub didn't change it.".into())),
+    }
+}
+
+/// Bring the base's newer commits into its branch, with a merge commit:
+/// unless the branch changed since it was read.
+pub fn update_branch(source: &Source, pull: &Pull) -> Result<String, Problem> {
+    const UPDATE: &str = "mutation($id:ID!,$head:GitObjectID!){
+updated:updatePullRequestBranch(input:{pullRequestId:$id,expectedHeadOid:$head,updateMethod:MERGE}){
+pullRequest{headRefOid}}}";
+    let gh = Gh::new(source)?;
+    let (data, refused) = gh.ask(UPDATE, &[("id", &pull.id), ("head", &pull.head)], &[])?;
+    match data["updated"]["pullRequest"]["headRefOid"].as_str() {
+        Some(head) if head != pull.head => Ok(format!(
+            "{} is brought into {}. Its checks run again.",
+            pull.base, pull.branch
+        )),
+        _ => Err(missing(refused, "GitHub didn't update it.".into())),
+    }
 }
 
 /// The files of the version that `pull` is of. `None`: new commits came in
@@ -997,6 +1073,13 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         notes,
         approved: opinions("APPROVED"),
         against: opinions("CHANGES_REQUESTED"),
+        auto_merge: v["autoMergeRequest"]["mergeMethod"]
+            .as_str()
+            .and_then(Method::of)
+            .map(|m| (m, text(&v["autoMergeRequest"]["enabledBy"]["login"]))),
+        can_auto_merge: v["viewerCanEnableAutoMerge"] == true,
+        can_stop_auto_merge: v["viewerCanDisableAutoMerge"] == true,
+        can_update: v["viewerCanUpdateBranch"] == true,
         merging: Merging {
             conflicts: v["mergeable"] == "CONFLICTING" || v["mergeStateStatus"] == "DIRTY",
             status: text(&v["mergeStateStatus"]),
@@ -1108,6 +1191,34 @@ mod tests {
             Method::Squash.said(3, "main"),
             "Its 3 commits become one commit on main."
         );
+    }
+
+    #[test]
+    fn merging_by_itself_is_offered_only_while_it_waits() {
+        let repo = json!({"squashMergeAllowed": true, "autoMergeAllowed": true});
+        let mut waiting = sample(|v| v["viewerCanEnableAutoMerge"] = json!(true));
+        rules(&mut waiting, &repo);
+        assert!(waiting.can_merge_later());
+        // Not when it can be merged now, nor when it is asked for already.
+        let mut ready = waiting.clone();
+        ready.merging.status = "CLEAN".into();
+        assert!(!ready.can_merge_later());
+        let asked = sample(|v| {
+            v["viewerCanEnableAutoMerge"] = json!(true);
+            v["autoMergeRequest"] = json!({"mergeMethod": "SQUASH", "enabledBy": {"login": "bob"}});
+        });
+        assert_eq!(asked.auto_merge, Some((Method::Squash, "bob".into())));
+        let mut asked = asked;
+        rules(&mut asked, &repo);
+        assert!(!asked.can_merge_later());
+        // Nor where the repository doesn't allow it.
+        let mut off = sample(|v| v["viewerCanEnableAutoMerge"] = json!(true));
+        rules(&mut off, &json!({"squashMergeAllowed": true}));
+        assert!(!off.can_merge_later());
+        // Nor with conflicts.
+        let mut dirty = waiting.clone();
+        dirty.merging.conflicts = true;
+        assert!(!dirty.can_merge_later());
     }
 
     fn at() -> Place {
