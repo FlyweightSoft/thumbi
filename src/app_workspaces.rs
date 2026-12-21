@@ -408,6 +408,8 @@ impl ThumbiApp {
         self.board = None;
         self.review = None;
         self.pulls = None;
+        self.pr_form = None;
+        self.load_branches(cx);
         self.collection_edit = None;
         self.collection_notice = None;
         self.reload_scripts(cx);
@@ -1423,10 +1425,18 @@ impl ThumbiApp {
         } else {
             div()
                 .flex_none()
-                .text_size(zrem(12.))
-                .font_family(ui.clone())
-                .text_color(muted)
-                .child(editor.label())
+                .flex()
+                .items_center()
+                .gap_3()
+                .children(self.branch_of(&link.path, ix, cx))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(zrem(12.))
+                        .font_family(ui.clone())
+                        .text_color(muted)
+                        .child(editor.label()),
+                )
                 .into_any_element()
         };
         div()
@@ -2010,6 +2020,9 @@ impl ThumbiApp {
         }
         for ix in 0..w.code.len() {
             body = body.child(self.code_row(ix, editing, cx));
+            if !editing {
+                body = body.children(self.pr_form_view(ix, cx));
+            }
         }
         page = page.child(body);
         // (Scripts come from linked code: nothing to show before that.)

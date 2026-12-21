@@ -12,11 +12,14 @@ use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, own_gh, tag};
 use super::*;
-use crate::github::checkout::{self, Folder};
+use crate::github::checkout::{self, Branch, Folder};
+use crate::github::create::{self, Made};
 use crate::github::open::{self, Checks, Item, Need, Open};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
 use crate::workspaces::Workspace;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Textarea, TextareaState};
 
 /// How old the list gets before it is read again.
 const STALE: Duration = Duration::from_secs(120);
@@ -248,6 +251,17 @@ fn open_notice_parts(id: &str) -> Option<(String, Option<Place>)> {
     Some((workspace, place))
 }
 
+/// A pull request being made of a linked folder's branch.
+pub(super) struct PrForm {
+    /// The linked folder.
+    path: String,
+    branch: Branch,
+    title: Entity<InputState>,
+    body: Entity<TextareaState>,
+    draft: bool,
+    busy: bool,
+}
+
 /// See [`super::open_notice`].
 pub(super) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
     let Some((workspace, place)) = open_notice_parts(&id) else {
@@ -275,6 +289,372 @@ pub(super) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
 }
 
 impl ThumbiApp {
+    /// Which branches of these repositories have an open pull request.
+    fn learn_branches(&mut self, repos: &[String], open: &Open) {
+        for repo in repos {
+            let of: std::collections::HashMap<String, u32> = open
+                .pulls
+                .iter()
+                .filter(|p| p.repo.eq_ignore_ascii_case(repo))
+                .map(|p| (p.head().to_string(), p.number))
+                .collect();
+            self.open_branches.insert(repo.to_lowercase(), of);
+        }
+    }
+
+    /// The open pull request of a branch, as last read.
+    fn pull_of(&self, branch: &Branch) -> Option<u32> {
+        self.open_branches
+            .get(&branch.repo.to_lowercase())?
+            .get(&branch.name)
+            .copied()
+    }
+
+    /// Read the branches of the open workspace's linked folders.
+    pub(super) fn load_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
+            return;
+        };
+        let paths: Vec<String> = w
+            .code
+            .iter()
+            .filter(|l| !l.is_workspace_file())
+            .map(|l| l.path.clone())
+            .collect();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|p| {
+                            let branch = checkout::branch(std::path::Path::new(&p));
+                            (p, branch)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let mut changed = false;
+                for (path, branch) in read {
+                    if this.branches.get(&path) != Some(&branch) {
+                        this.branches.insert(path, branch);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A linked folder's branch, and the button to make a pull request of
+    /// it.
+    pub(super) fn branch_of(&self, path: &str, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let branch = self.branches.get(path)?.as_ref()?;
+        let t = cx.theme();
+        let muted = t.muted_foreground;
+        let mut said = branch.name.clone();
+        if branch.name != branch.base && branch.ahead > 0 {
+            said.push_str(&format!(" · {} ahead", branch.ahead));
+        }
+        if branch.unpushed > 0 && branch.upstream {
+            said.push_str(&format!(" · {} not pushed", branch.unpushed));
+        }
+        let asking = self.pr_form.as_ref().is_some_and(|f| f.path == path);
+        let at = path.to_string();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(zrem(12.))
+                        .text_color(muted)
+                        .child(Icon::new(IconName::GitBranch).size(px(13.)))
+                        .child(said),
+                )
+                .when_some(
+                    self.pull_of(branch).filter(|_| branch.offers_pull()),
+                    |d, n| {
+                        let place = branch.repo.split_once('/').map(|(owner, repo)| Place {
+                            owner: owner.to_string(),
+                            repo: repo.to_string(),
+                            number: n,
+                        });
+                        let login = self
+                            .collection_ix()
+                            .map(|w| login_of(&self.workspaces[w]))
+                            .unwrap_or_default();
+                        d.child(
+                            Button::new(("ws-code-open-pull", ix))
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(IconName::GitPullRequest).size(px(13.)))
+                                .label(format!("#{n}"))
+                                .tooltip(format!("Its pull request #{n}: open it"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(place) = place.clone() {
+                                        this.review_with(place, Some(login.clone()), window, cx);
+                                    }
+                                })),
+                        )
+                    },
+                )
+                .when(
+                    branch.offers_pull() && !asking && self.pull_of(branch).is_none(),
+                    |d| {
+                        d.child(
+                            Button::new(("ws-code-pull", ix))
+                                .small()
+                                .outline()
+                                .icon(Icon::new(IconName::GitPullRequest).size(px(13.)))
+                                .label("Create Pull Request")
+                                .tooltip(format!(
+                                    "Make a pull request of {} into {}",
+                                    branch.name, branch.base
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_pull_for(&at, window, cx)
+                                })),
+                        )
+                    },
+                ),
+        )
+    }
+
+    /// Ask what the pull request is to say.
+    fn ask_pull_for(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(branch) = self.branches.get(path).cloned().flatten() else {
+            return;
+        };
+        let (title, body) = (branch.title(), branch.description());
+        let title_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Title");
+            st.set_value(title, window, cx);
+            st
+        });
+        let body_input = cx.new(|cx| {
+            let mut st = TextareaState::new(window, cx)
+                .auto_grow(4, 12)
+                .placeholder("What it changes, and why (optional)");
+            st.set_value(body, window, cx);
+            st
+        });
+        title_input.update(cx, |st, cx| st.focus(window, cx));
+        self.pr_form = Some(PrForm {
+            path: path.to_string(),
+            branch,
+            title: title_input,
+            body: body_input,
+            draft: false,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// Push the branch if it needs to be, make the pull request, and open
+    /// it.
+    fn create_pull(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.collection_ix().map(|ix| self.workspaces[ix].clone()) else {
+            return;
+        };
+        let Some(form) = self.pr_form.as_mut().filter(|f| !f.busy) else {
+            return;
+        };
+        let title = form.title.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            self.toast(false, "Give the pull request a title.");
+            cx.notify();
+            return;
+        }
+        form.busy = true;
+        let branch = form.branch.clone();
+        let folder = std::path::PathBuf::from(&form.path);
+        let ask = create::Ask {
+            repo: branch.repo.clone(),
+            branch: branch.name.clone(),
+            base: branch.base.clone(),
+            title,
+            body: form.body.read(cx).value().trim().to_string(),
+            draft: form.draft,
+        };
+        let login = login_of(&w);
+        let source = Source {
+            profile: login.clone(),
+            workspace: w,
+        };
+        let (path, repo_name) = (form.path.clone(), ask.repo.clone());
+        let branch_name = ask.branch.clone();
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    if branch.unpushed > 0 || !branch.upstream {
+                        checkout::push(&folder, &branch)?;
+                    }
+                    create::create(&source, &ask).map_err(|p| p.explain())
+                })
+                .await;
+            let opened = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                if let Some(form) = this.pr_form.as_mut().filter(|f| f.path == path) {
+                    form.busy = false;
+                }
+                this.load_branches(cx);
+                cx.notify();
+                let (number, said) = match done {
+                    Ok(Made::New(n)) => (n, format!("Pull request #{n} is made.")),
+                    Ok(Made::There(n)) => (
+                        n,
+                        format!("This branch has a pull request already: #{n}. It is opened."),
+                    ),
+                    Err(why) => {
+                        this.toast(false, format!("The pull request wasn't made. {why}"));
+                        return None;
+                    }
+                };
+                this.pr_form = None;
+                this.open_branches
+                    .entry(repo_name.to_lowercase())
+                    .or_default()
+                    .insert(branch_name.clone(), number);
+                this.toast(true, said);
+                let (owner, repo) = repo_name.split_once('/')?;
+                let place = Place {
+                    owner: owner.to_string(),
+                    repo: repo.to_string(),
+                    number,
+                };
+                Some((this.own_window?, place))
+            });
+            if let Ok(Some((handle, place))) = opened {
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.review_with(place, Some(login), window, cx)
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The form under a linked folder, while a pull request is made of it.
+    pub(super) fn pr_form_view(&self, ix: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let link = self
+            .collection_ix()
+            .and_then(|w| self.workspaces[w].code.get(ix))?;
+        let form = self.pr_form.as_ref().filter(|f| f.path == link.path)?;
+        let t = cx.theme();
+        let b = &form.branch;
+        let mut said = vec![format!(
+            "{} into {} of {}: {}.",
+            b.name,
+            b.base,
+            b.repo,
+            match b.ahead {
+                1 => "1 commit".to_string(),
+                n => format!("{n} commits"),
+            }
+        )];
+        match (b.upstream, b.unpushed) {
+            (false, _) => said.push(format!("It is pushed to {} first.", b.remote)),
+            (true, 0) => {}
+            (true, 1) => said.push("1 commit isn't pushed yet: it is pushed first.".into()),
+            (true, n) => said.push(format!(
+                "{n} commits aren't pushed yet: they're pushed first."
+            )),
+        }
+        if b.changes {
+            said.push("Changes not committed are left out.".into());
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .mx(px(16.))
+                .my(px(10.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.primary.opacity(0.4))
+                .bg(t.primary.opacity(0.05))
+                .child(
+                    div()
+                        .text_size(zrem(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("New pull request"),
+                )
+                .child(Input::new(&form.title))
+                .child(
+                    div()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(t.input)
+                        .bg(t.background)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(Textarea::new(&form.body).appearance(false).bordered(false)),
+                )
+                .child(
+                    div()
+                        .text_size(zrem(12.))
+                        .text_color(t.muted_foreground)
+                        .child(said.join(" ")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new("ws-pr-draft")
+                                .label("As a draft")
+                                .checked(form.draft)
+                                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                    if let Some(form) = this.pr_form.as_mut() {
+                                        form.draft = *on;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("ws-pr-cancel")
+                                .small()
+                                .ghost()
+                                .label("Cancel")
+                                .disabled(form.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pr_form = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("ws-pr-create")
+                                .small()
+                                .primary()
+                                .label(match (b.upstream, b.unpushed) {
+                                    (true, 0) => "Create Pull Request",
+                                    _ => "Push and Create Pull Request",
+                                })
+                                .loading(form.busy)
+                                .disabled(form.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.create_pull(cx))),
+                        ),
+                ),
+        )
+    }
+
     /// A workspace's pull requests, or one of them.
     fn open_noticed(
         &mut self,
@@ -406,11 +786,15 @@ impl ThumbiApp {
         };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let asked = names.clone();
             let read = cx
                 .background_executor()
                 .spawn(async move { open::open(&source, &names) })
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                if let Ok(open) = &read {
+                    this.learn_branches(&asked, open);
+                }
                 let Some(page) = this.pulls.as_mut().filter(|p| p.id == id && p.turn == turn)
                 else {
                     return;
@@ -481,7 +865,13 @@ impl ThumbiApp {
                 cx.background_executor().timer(wait).await;
                 wait = COUNT_TICK;
                 if weak
-                    .update(cx, |this: &mut ThumbiApp, cx| this.count_next(cx))
+                    .update(cx, |this: &mut ThumbiApp, cx| {
+                        this.count_next(cx);
+                        // (A commit or push since shows on its folder.)
+                        if this.collection.is_some() && this.screen == AppScreen::Connection {
+                            this.load_branches(cx);
+                        }
+                    })
                     .is_err()
                 {
                     return;
@@ -516,6 +906,7 @@ impl ThumbiApp {
             profile: login_of(&w),
             workspace: w,
         };
+        let asked = repos.clone();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let read = cx
                 .background_executor()
@@ -523,6 +914,9 @@ impl ThumbiApp {
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 this.counting_pulls = false;
+                if let Ok(open) = &read {
+                    this.learn_branches(&asked, open);
+                }
                 if let (Ok(open), Some(w)) = (&read, this.workspaces.iter().find(|w| w.id == id)) {
                     tell_news(w, open, true);
                 }

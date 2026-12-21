@@ -8,13 +8,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::Selectable as _;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Copy, InputEvent};
 use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
 use super::*;
 use crate::github::patch::{self, Line};
-use crate::github::pull::{self, Change, File, Files, Place, Pull, Thread, Tone, Verdict, Went};
+use crate::github::pull::{
+    self, Change, File, Files, Method, Place, Pull, Thread, Tone, Verdict, Went,
+};
 use crate::github::{self, Kind, Problem, Source, State, checkout};
 use crate::workspaces::Workspace;
 
@@ -71,6 +74,10 @@ pub(super) struct ReviewPage {
     id: String,
     /// Its branch is being checked out, to open in the editor.
     opening: bool,
+    /// Merging is being asked about: how, and whether its branch goes too.
+    merge: Option<(Method, bool)>,
+    /// It is being merged.
+    merging: bool,
     /// The workspace, by id.
     workspace: String,
     /// A pull request is asked for, with this typed.
@@ -547,6 +554,8 @@ impl ThumbiApp {
         self.review = Some(ReviewPage {
             id: id.clone(),
             opening: false,
+            merge: None,
+            merging: false,
             workspace,
             link,
             _link: link_sub,
@@ -783,6 +792,172 @@ impl ThumbiApp {
 
     /// Check its branch out beside the linked folder of its repository,
     /// with its conflicts when it has any, and open that in the editor.
+    /// Ask how to merge it (or stop asking).
+    fn ask_merge(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
+            return;
+        };
+        page.merge = match (&page.merge, &page.pull) {
+            (None, Some(pull)) if pull.can_merge() => {
+                Some((pull.methods[0], !pull.fork && !pull.deletes_branches))
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    fn set_merge(&mut self, f: impl FnOnce(&mut (Method, bool)), cx: &mut Context<Self>) {
+        if let Some(asked) = self.review.as_mut().and_then(|p| p.merge.as_mut()) {
+            f(asked);
+            cx.notify();
+        }
+    }
+
+    /// Merge it as asked, then read it again.
+    fn merge_pull(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.review_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
+            return;
+        };
+        let (Some((method, delete)), Some(pull), Some(profile)) =
+            (page.merge, page.pull.clone(), page.profile.clone())
+        else {
+            return;
+        };
+        page.merging = true;
+        let id = page.id.clone();
+        let source = Source { workspace, profile };
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { pull::merge(&source, &pull, method, delete) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let Some(page) = this.review.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                page.merging = false;
+                match done {
+                    Ok(said) => {
+                        page.merge = None;
+                        this.toast(true, said);
+                    }
+                    Err(problem) => {
+                        this.toast(false, format!("It wasn't merged. {}", problem.explain()))
+                    }
+                }
+                this.load_review(true, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The question before merging: how, what that does, and the button.
+    fn merge_panel(&self, page: &ReviewPage, pull: &Pull, cx: &mut Context<Self>) -> Option<Div> {
+        let (method, delete) = page.merge?;
+        let t = cx.theme();
+        let muted = t.muted_foreground;
+        let mut ways = div().flex().flex_wrap().gap_1();
+        for (ix, way) in pull.methods.iter().copied().enumerate() {
+            let button = Button::new(("review-merge-way", ix))
+                .small()
+                .label(way.label())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_merge(|asked| asked.0 = way, cx)),
+                );
+            ways = ways.child(match way == method {
+                true => button
+                    .outline()
+                    .icon(Icon::new(IconName::Check).size(px(13.)))
+                    .selected(true),
+                false => button.outline(),
+            });
+        }
+        let mut said = vec![method.said(pull.commits, &pull.base)];
+        if pull.went(Went::Failed) + pull.went(Went::Running) + pull.went(Went::Missing) > 0 {
+            said.push("Not every check has passed.".into());
+        }
+        said.push(
+            "It can't be undone here: taking it back is a revert, a new pull request.".into(),
+        );
+        let branch = match (pull.fork, pull.deletes_branches) {
+            (true, _) => div()
+                .text_size(zrem(12.))
+                .text_color(muted)
+                .child(format!(
+                    "Its branch is in a fork ({}): it stays.",
+                    pull.branch
+                ))
+                .into_any_element(),
+            (false, true) => div()
+                .text_size(zrem(12.))
+                .text_color(muted)
+                .child(format!("GitHub deletes its branch {} after.", pull.branch))
+                .into_any_element(),
+            (false, false) => Checkbox::new("review-merge-delete")
+                .label(format!("Delete its branch {} after", pull.branch))
+                .checked(delete)
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.set_merge(|asked| asked.1 = on, cx)
+                }))
+                .into_any_element(),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .mt_1()
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(t.green.opacity(0.5))
+                .bg(t.green.opacity(0.06))
+                .child(
+                    div()
+                        .text_size(zrem(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Merge #{} into {}?", pull.place.number, pull.base)),
+                )
+                .child(ways)
+                .child(
+                    div()
+                        .text_size(zrem(12.))
+                        .text_color(t.foreground)
+                        .child(said.join(" ")),
+                )
+                .child(branch)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("review-merge-go")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(IconName::GitMerge).size(px(14.)))
+                                .label(method.label())
+                                .loading(page.merging)
+                                .disabled(page.merging)
+                                .on_click(cx.listener(|this, _, _, cx| this.merge_pull(cx))),
+                        )
+                        .child(
+                            Button::new("review-merge-cancel")
+                                .small()
+                                .ghost()
+                                .label("Cancel")
+                                .disabled(page.merging)
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_merge(cx))),
+                        ),
+                ),
+        )
+    }
+
     fn open_in_editor(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.review_workspace() else {
             return;
@@ -1538,6 +1713,7 @@ impl ThumbiApp {
         pull: &Arc<Pull>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let panel = self.merge_panel(page, pull, cx);
         let t = cx.theme();
         let (muted, border, red) = (t.muted_foreground, t.border, t.red);
         let (icon, color) = state_look(Kind::Pull, pull.state, t);
@@ -1595,8 +1771,20 @@ impl ThumbiApp {
                     .gap_2()
                     .text_size(zrem(13.))
                     .child(div().flex_none().size(zrem(9.)).rounded_full().bg(tone))
-                    .child(div().min_w_0().child(standing)),
-            );
+                    .child(div().min_w_0().child(standing))
+                    .when(pull.can_merge() && page.merge.is_none(), |d| {
+                        d.child(
+                            Button::new("review-merge")
+                                .small()
+                                .primary()
+                                .icon(Icon::new(IconName::GitMerge).size(px(14.)))
+                                .label("Merge…")
+                                .tooltip("Choose how to merge it, then confirm")
+                                .on_click(cx.listener(|this, _, _, cx| this.ask_merge(cx))),
+                        )
+                    }),
+            )
+            .children(panel);
         if !pull.waiting.is_empty() {
             head = head.child(
                 div()

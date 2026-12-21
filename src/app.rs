@@ -512,6 +512,13 @@ pub struct ThumbiApp {
         std::collections::HashMap<String, (std::time::Instant, Option<pulls_view::Counts>)>,
     /// Some workspace's are being counted.
     counting_pulls: bool,
+    /// The branches of the open workspace's linked folders, by path.
+    branches: std::collections::HashMap<String, Option<crate::github::checkout::Branch>>,
+    /// A pull request being made of a linked folder's branch.
+    pr_form: Option<pulls_view::PrForm>,
+    /// The open pull requests of branches, by repository ("owner/name",
+    /// lowercase) then branch: as last read.
+    open_branches: std::collections::HashMap<String, std::collections::HashMap<String, u32>>,
     home: home_view::HomeState,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
@@ -651,6 +658,9 @@ impl ThumbiApp {
             pulls: None,
             pull_counts: Default::default(),
             counting_pulls: false,
+            branches: Default::default(),
+            pr_form: None,
+            open_branches: Default::default(),
             home: Default::default(),
             servers: servers_view::ServersState::load(),
             installed: Default::default(),

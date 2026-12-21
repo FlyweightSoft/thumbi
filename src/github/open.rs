@@ -156,6 +156,11 @@ impl Item {
         self.reviewers.iter().any(|r| r == login)
     }
 
+    /// The branch it is of.
+    pub fn head(&self) -> &str {
+        self.branch.rsplit(" ← ").next().unwrap_or(&self.branch)
+    }
+
     /// `login` opened it or is assigned to it.
     pub fn is_of(&self, login: &str) -> bool {
         self.author == login || self.people.iter().any(|p| p == login)

@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::workspaces::Workspace;
 
 pub mod checkout;
+pub mod create;
 pub mod open;
 pub mod patch;
 pub mod pull;
@@ -1319,6 +1320,11 @@ impl Gh {
                     .map(|(name, value)| (name.to_string(), Value::from(*value))),
             )
             .collect();
+        self.ask_raw(query, Value::Object(variables))
+    }
+
+    /// The same, with the variables as they are sent.
+    fn ask_raw(&self, query: &str, variables: Value) -> Result<(Value, Option<String>), Problem> {
         let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
         // (Named, or gh would ask whichever server its settings put first.)
         let (ok, out, err) = self.run(

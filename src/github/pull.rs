@@ -192,6 +192,64 @@ pub struct Pull {
     approved: Vec<String>,
     against: Vec<String>,
     merging: Merging,
+    /// GitHub's id of it, to merge it.
+    pub id: String,
+    /// Its branch is in another copy of the repository.
+    pub fork: bool,
+    /// GitHub's id of its branch, to delete it after; none from a fork.
+    pub branch_id: Option<String>,
+    /// How the repository lets it be merged, the one used last first.
+    pub methods: Vec<Method>,
+    /// The repository deletes branches once they are merged.
+    pub deletes_branches: bool,
+}
+
+/// A way to merge a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Merge,
+    Squash,
+    Rebase,
+}
+
+impl Method {
+    fn api(self) -> &'static str {
+        match self {
+            Method::Merge => "MERGE",
+            Method::Squash => "SQUASH",
+            Method::Rebase => "REBASE",
+        }
+    }
+
+    fn of(api: &str) -> Option<Method> {
+        [Method::Merge, Method::Squash, Method::Rebase]
+            .into_iter()
+            .find(|m| m.api() == api)
+    }
+
+    /// As GitHub's button says it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Method::Merge => "Create a Merge Commit",
+            Method::Squash => "Squash and Merge",
+            Method::Rebase => "Rebase and Merge",
+        }
+    }
+
+    /// What it does, in a sentence.
+    pub fn said(self, commits: u64, base: &str) -> String {
+        let them = match commits {
+            1 => "Its commit".to_string(),
+            n => format!("Its {n} commits"),
+        };
+        match self {
+            Method::Merge => format!("{them} and a merge commit are added to {base}."),
+            Method::Squash => format!("{them} become one commit on {base}."),
+            Method::Rebase => {
+                format!("{them} are added to {base} one by one, without a merge commit.")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,6 +264,17 @@ impl Pull {
     /// GitHub can't merge it into its base as it is.
     pub fn conflicts(&self) -> bool {
         self.merging.conflicts
+    }
+
+    /// GitHub would merge it now (some checks may not have passed).
+    pub fn can_merge(&self) -> bool {
+        self.state == State::Open
+            && !self.merging.conflicts
+            && !self.methods.is_empty()
+            && matches!(
+                self.merging.status.as_str(),
+                "CLEAN" | "HAS_HOOKS" | "UNSTABLE"
+            )
     }
 
     pub fn open_threads(&self) -> usize {
@@ -384,8 +453,9 @@ pub struct Files {
 
 const PULL: &str = "query($owner:String!,$repo:String!,$number:Int!){
 viewer{login}
-repository(owner:$owner,name:$repo){pullRequest(number:$number){
- title url state isDraft body createdAt author{login}
+repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+ deleteBranchOnMerge viewerDefaultMergeMethod pullRequest(number:$number){
+ id headRef{id} title url state isDraft body createdAt author{login}
  baseRefName headRefName headRefOid isCrossRepository headRepositoryOwner{login}
  additions deletions changedFiles mergeable mergeStateStatus reviewDecision
  baseRef{refUpdateRule{requiredApprovingReviewCount requiresCodeOwnerReviews
@@ -482,12 +552,80 @@ pub fn pull(source: &Source, place: &Place) -> Result<Pull, Problem> {
             all.extend(nodes);
         }
     }
-    Ok(read_pull(
+    let mut pull = read_pull(
         &found,
         text(&data["viewer"]["login"]),
         place.clone(),
         refused,
-    ))
+    );
+    rules(&mut pull, &data["repository"]);
+    Ok(pull)
+}
+
+/// How the repository lets its pull requests be merged.
+fn rules(pull: &mut Pull, repo: &Value) {
+    let last = repo["viewerDefaultMergeMethod"]
+        .as_str()
+        .and_then(Method::of);
+    pull.methods = [
+        (Method::Merge, "mergeCommitAllowed"),
+        (Method::Squash, "squashMergeAllowed"),
+        (Method::Rebase, "rebaseMergeAllowed"),
+    ]
+    .into_iter()
+    .filter(|(_, allowed)| repo[*allowed] == true)
+    .map(|(m, _)| m)
+    .collect();
+    pull.methods.sort_by_key(|m| Some(*m) != last);
+    pull.deletes_branches = repo["deleteBranchOnMerge"] == true;
+}
+
+/// Merge it on GitHub, as it was read: if it changed since, GitHub says
+/// so and nothing is merged. Its branch is deleted after if asked (and
+/// the repository doesn't do that itself). What happened, in words.
+pub fn merge(
+    source: &Source,
+    pull: &Pull,
+    method: Method,
+    delete_branch: bool,
+) -> Result<String, Problem> {
+    const MERGE: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!){
+merged:mergePullRequest(input:{pullRequestId:$id,mergeMethod:$method,expectedHeadOid:$head}){
+pullRequest{state}}}";
+    const DELETE: &str =
+        "mutation($ref:ID!){deleted:deleteRef(input:{refId:$ref}){clientMutationId}}";
+    let gh = Gh::new(source)?;
+    let (data, refused) = gh.ask(
+        MERGE,
+        &[
+            ("id", &pull.id),
+            ("method", method.api()),
+            ("head", &pull.head),
+        ],
+        &[],
+    )?;
+    if data["merged"]["pullRequest"]["state"] != "MERGED" {
+        return Err(missing(
+            refused,
+            "GitHub didn't merge it. Read it again to see why.".into(),
+        ));
+    }
+    let merged = format!("Merged #{} into {}.", pull.place.number, pull.base);
+    if pull.deletes_branches {
+        return Ok(format!("{merged} GitHub deletes its branch."));
+    }
+    let Some(branch) = pull
+        .branch_id
+        .as_deref()
+        .filter(|_| delete_branch && !pull.fork)
+    else {
+        return Ok(merged);
+    };
+    Ok(match gh.ask(DELETE, &[("ref", branch)], &[]) {
+        Ok((_, None)) => format!("{merged} Its branch {} was deleted.", pull.branch),
+        Ok((_, Some(why))) => format!("{merged} Its branch wasn't deleted: {why}"),
+        Err(problem) => format!("{merged} Its branch wasn't deleted. {}", problem.explain()),
+    })
 }
 
 /// The files of the version that `pull` is of. `None`: new commits came in
@@ -814,6 +952,11 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         base: text(&v["baseRefName"]),
         branch,
         head: text(&v["headRefOid"]),
+        id: text(&v["id"]),
+        fork: v["isCrossRepository"] == true,
+        branch_id: text_of(&v["headRef"]["id"]),
+        methods: Vec::new(),
+        deletes_branches: false,
         commits: v["commits"]["totalCount"].as_u64().unwrap_or(0),
         files: count("changedFiles"),
         added: count("additions"),
@@ -919,6 +1062,36 @@ fn read_blob(v: &Value) -> Result<String, Problem> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn merging_is_offered_as_the_repository_allows() {
+        let mut ready = sample(|v| v["mergeStateStatus"] = json!("CLEAN"));
+        // Nothing is allowed until the repository says how.
+        assert!(!ready.can_merge());
+        rules(
+            &mut ready,
+            &json!({"mergeCommitAllowed": true, "squashMergeAllowed": true,
+                "rebaseMergeAllowed": false, "deleteBranchOnMerge": true,
+                "viewerDefaultMergeMethod": "SQUASH"}),
+        );
+        assert!(ready.can_merge());
+        // The one used last first.
+        assert_eq!(ready.methods, [Method::Squash, Method::Merge]);
+        assert!(ready.deletes_branches);
+        // Not with conflicts, while blocked, or as a draft.
+        for status in ["DIRTY", "BLOCKED", "UNKNOWN"] {
+            let mut p = ready.clone();
+            p.merging.status = status.into();
+            assert!(!p.can_merge(), "{status}");
+        }
+        let mut draft = ready.clone();
+        draft.state = State::Draft;
+        assert!(!draft.can_merge());
+        assert_eq!(
+            Method::Squash.said(3, "main"),
+            "Its 3 commits become one commit on main."
+        );
+    }
 
     fn at() -> Place {
         place("acme/web#7").unwrap()

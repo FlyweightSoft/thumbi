@@ -119,6 +119,157 @@ pub fn folders(main: &Path) -> Vec<Folder> {
     out
 }
 
+/// The branch a linked folder is on, and how far it is from its base.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    pub name: String,
+    /// The remote it goes to, and that remote's repository ("owner/name").
+    pub remote: String,
+    pub repo: String,
+    /// The remote's main branch, which a pull request would go into.
+    pub base: String,
+    /// Commits on it that aren't on the base.
+    pub ahead: u32,
+    /// Of those, the ones not pushed yet; all of them with no upstream.
+    pub unpushed: u32,
+    pub upstream: bool,
+    /// Changes not committed (a pull request leaves them out).
+    pub changes: bool,
+    /// What its commits say, the newest first: the title and the rest.
+    pub commits: Vec<(String, String)>,
+}
+
+impl Branch {
+    /// A pull request can be made of it.
+    pub fn offers_pull(&self) -> bool {
+        self.name != self.base && self.ahead > 0 && !self.repo.is_empty()
+    }
+
+    /// A title for its pull request: its commit's, or its name's.
+    pub fn title(&self) -> String {
+        match self.commits.as_slice() {
+            [(subject, _)] => subject.clone(),
+            _ => {
+                let words = self
+                    .name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&self.name)
+                    .replace(['-', '_'], " ");
+                let mut chars = words.trim().chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().chain(chars).collect(),
+                    None => self.name.clone(),
+                }
+            }
+        }
+    }
+
+    /// Its description: its commit's message, or what each commit says.
+    pub fn description(&self) -> String {
+        match self.commits.as_slice() {
+            [(_, body)] => body.clone(),
+            many => many
+                .iter()
+                .rev()
+                .map(|(subject, _)| format!("- {subject}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+}
+
+/// The branch a folder is on; none when it isn't on one (or isn't a clone
+/// with a remote).
+pub fn branch(folder: &Path) -> Option<Branch> {
+    let name = git(folder, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?;
+    let remotes = super::open::named_remotes(folder);
+    let upstream = git(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).ok();
+    let remote = upstream
+        .as_deref()
+        .and_then(|u| u.split_once('/'))
+        .map(|(r, _)| r.to_string())
+        .filter(|r| remotes.iter().any(|(n, _)| n == r))
+        .or_else(|| {
+            remotes
+                .iter()
+                .find(|(r, _)| r == "origin")
+                .map(|(r, _)| r.clone())
+        })
+        .or_else(|| remotes.first().map(|(r, _)| r.clone()))?;
+    let repo = remotes
+        .iter()
+        .find(|(r, _)| *r == remote)
+        .map(|(_, repo)| repo.clone())
+        .unwrap_or_default();
+    let base = git(
+        folder,
+        &[
+            "symbolic-ref",
+            "--short",
+            &format!("refs/remotes/{remote}/HEAD"),
+        ],
+    )
+    .ok()
+    .and_then(|b| b.split_once('/').map(|(_, b)| b.to_string()))
+    .or_else(|| {
+        ["main", "master"].into_iter().map(String::from).find(|b| {
+            git(
+                folder,
+                &["rev-parse", "--verify", "-q", &format!("{remote}/{b}")],
+            )
+            .is_ok()
+        })
+    })?;
+    let count = |range: &str| {
+        git(folder, &["rev-list", "--count", range])
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
+    let ahead = count(&format!("{remote}/{base}..HEAD"));
+    let unpushed = match &upstream {
+        Some(_) => count("@{upstream}..HEAD"),
+        None => ahead,
+    };
+    let log = git(
+        folder,
+        &[
+            "log",
+            "--format=%s%x1f%b%x1e",
+            "-n",
+            "50",
+            &format!("{remote}/{base}..HEAD"),
+        ],
+    )
+    .unwrap_or_default();
+    let commits = log
+        .split('\x1e')
+        .filter_map(|c| {
+            let (subject, body) = c.trim().split_once('\x1f')?;
+            Some((subject.trim().to_string(), body.trim().to_string()))
+        })
+        .collect();
+    Some(Branch {
+        changes: git(folder, &["status", "--porcelain"]).is_ok_and(|s| !s.is_empty()),
+        name,
+        remote,
+        repo,
+        base,
+        ahead,
+        unpushed,
+        upstream: upstream.is_some(),
+        commits,
+    })
+}
+
+/// Push a branch, following it from then on.
+pub fn push(folder: &Path, branch: &Branch) -> Result<(), String> {
+    git(folder, &["push", "-u", &branch.remote, &branch.name])
+        .map(|_| ())
+        .map_err(|why| format!("{} couldn't be pushed: {why}", branch.name))
+}
+
 /// A path as the system has it (/var is /private/var on macOS).
 fn same(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
@@ -409,6 +560,74 @@ mod tests {
             base: "main".into(),
             conflicts,
         }
+    }
+
+    #[test]
+    fn a_branch_says_how_far_it_is_and_is_pushed() {
+        let (root, clone) = setup("branch");
+        // A GitHub remote, as linked folders have, that is the local one.
+        let github = "git@github.com:acme/app.git";
+        let hub = root.join("hub.git");
+        run(
+            &clone,
+            &[
+                "config",
+                &format!("url.{}.insteadOf", hub.display()),
+                github,
+            ],
+        );
+        run(&clone, &["remote", "set-url", "origin", github]);
+        // On the base: nothing to make a pull request of.
+        let main = branch(&clone).unwrap();
+        assert_eq!(
+            (main.name.as_str(), main.base.as_str(), main.ahead),
+            ("main", "main", 0)
+        );
+        // A new branch with two commits, not pushed.
+        run(&clone, &["checkout", "-q", "-b", "feature/row-history"]);
+        commit(&clone, "b.txt", "1\n", "Add the table");
+        commit(&clone, "c.txt", "2\n", "Show it\n\nWith dates.");
+        let b = branch(&clone).unwrap();
+        assert_eq!(b.name, "feature/row-history");
+        assert_eq!((b.remote.as_str(), b.base.as_str()), ("origin", "main"));
+        assert_eq!(b.repo, "acme/app");
+        assert!(b.offers_pull());
+        assert_eq!(
+            (b.ahead, b.unpushed, b.upstream, b.changes),
+            (2, 2, false, false)
+        );
+        assert_eq!(b.title(), "Row history");
+        assert_eq!(b.description(), "- Add the table\n- Show it");
+        // Pushed: it follows the remote's from then on.
+        push(&clone, &b).unwrap();
+        let b = branch(&clone).unwrap();
+        assert_eq!((b.ahead, b.unpushed, b.upstream), (2, 0, true));
+        // One more, not pushed; and an edit not committed.
+        commit(&clone, "d.txt", "3\n", "Sort it");
+        std::fs::write(clone.join("d.txt"), "4\n").unwrap();
+        let b = branch(&clone).unwrap();
+        assert_eq!((b.ahead, b.unpushed, b.changes), (3, 1, true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn one_commit_gives_its_title_and_message() {
+        let b = Branch {
+            name: "fix/login".into(),
+            remote: "origin".into(),
+            repo: "acme/web".into(),
+            base: "main".into(),
+            ahead: 1,
+            unpushed: 0,
+            upstream: true,
+            changes: false,
+            commits: vec![("Fix the login loop".into(), "On Safari.".into())],
+        };
+        assert!(b.offers_pull());
+        assert_eq!(
+            (b.title().as_str(), b.description().as_str()),
+            ("Fix the login loop", "On Safari.")
+        );
     }
 
     #[test]
