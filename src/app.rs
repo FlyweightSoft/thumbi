@@ -743,6 +743,8 @@ impl ThumbiApp {
             topbar::icon_button("bar-settings", IconName::Settings, "Settings", "cmd-,", cx)
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
         if self.screen != AppScreen::Workspace {
+            // Home: signing in to the AI, once for every chat.
+            let ai = (self.collection_ix().is_none()).then(|| self.render_ai_signin_button(cx));
             return topbar::bar(0x4F7CF7, cx)
                 .child(
                     div()
@@ -769,6 +771,7 @@ impl ThumbiApp {
                         .children(
                             crate::updater::ready(cx).map(|v| Self::render_update_button(v, cx)),
                         )
+                        .children(ai)
                         .child(settings),
                 );
         }
@@ -3802,6 +3805,9 @@ impl ThumbiApp {
         } else if self.ws_new.is_some() {
             self.ws_new = None;
             cx.notify();
+        } else if self.ai.signin {
+            self.ai.signin = false;
+            cx.notify();
         } else if self.migrate.as_ref().is_some_and(|m| !m.importing()) {
             self.migrate = None;
             cx.notify();
@@ -5626,6 +5632,11 @@ impl Render for ThumbiApp {
             // workspaces alone.
             .when_some(
                 self.ws_new.is_some().then(|| self.render_new_workspace(cx)),
+                |this, m| this.child(gpui::deferred(m).with_priority(4)),
+            )
+            .when_some(
+                (self.ai.signin && self.screen == AppScreen::Connection)
+                    .then(|| self.render_ai_signin(cx)),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),
             )
             .when_some(

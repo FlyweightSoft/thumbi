@@ -168,6 +168,8 @@ Open the AI panel with <kbd>⌘</kbd><kbd>L</kbd> and ask in plain language. The
 
 Agents connect over the [Agent Client Protocol](https://agentclientprotocol.com), so you can use Claude, Codex, Gemini CLI or your own, and they reach your open connection through Thumbi's built-in MCP server. The agent runs on your machine under its CLI's own account; Thumbi sends nothing anywhere itself.
 
+Choosing the agent and signing in to it happen once, on Home: press **AI** at the top (its dot is green when it is ready, amber when it needs a sign-in). Every chat then uses it: beside a database, and when you write a new issue.
+
 ### More database tools
 
 - **Backup and restore** for PostgreSQL and MySQL, and user management for MySQL.

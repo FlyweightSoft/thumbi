@@ -32,6 +32,8 @@ pub struct Attachment {
 #[derive(Default)]
 pub struct AiPanel {
     pub open: bool,
+    /// Home's AI sign-in window is open.
+    pub signin: bool,
     pub width: f32,
     pub drag: Option<(f32, f32)>,
     pub thread: Option<Entity<AgentThread>>,
@@ -135,6 +137,12 @@ impl ThumbiApp {
 
     /// ⌘L / the status-bar sparkles.
     pub(super) fn toggle_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (The chat is beside a database and a new issue; elsewhere, Home's
+        // sign-in.)
+        if self.screen == AppScreen::Connection && self.issue.is_none() {
+            self.open_ai_signin(window, cx);
+            return;
+        }
         self.ai.open = !self.ai.open;
         if self.ai.open {
             // One right-side panel at a time.
@@ -341,7 +349,7 @@ impl ThumbiApp {
             self.ai._subs.push(sub);
         }
         // (What to ask, for what the chat is beside.)
-        let hint = match self.issue.is_some() {
+        let hint = match self.issue.is_some() && self.screen == AppScreen::Connection {
             true => "Ask for a change to the issue: \"shorter\", \"add a Safari note\"…",
             false => "Ask about your data, or for a query…  (/ commands · @ tables)",
         };
@@ -388,7 +396,7 @@ impl ThumbiApp {
         // only for the panel chrome.
         let obs = cx.observe(&thread, |this, _, cx| {
             this.send_pending_ai(cx);
-            if this.ai.open {
+            if this.ai.open || this.ai.signin || this.screen == AppScreen::Connection {
                 cx.notify();
             }
         });
@@ -448,7 +456,256 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    /// The database context sent with every prompt.
+    /// A workspace's page with the AI chat beside it, while a new issue is
+    /// being written with it.
+    pub(super) fn with_ai_beside(
+        &self,
+        page: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ai = (self.ai.open && self.issue.is_some()).then(|| {
+            super::side_panel_in(
+                "ai-panel-in",
+                self.ai_width(),
+                gpui::deferred(self.render_ai_panel(window, cx)).with_priority(2),
+            )
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(page)
+            .children(ai)
+            .into_any_element()
+    }
+
+    // ---- Home: signing in to the AI ----
+
+    /// Home's AI window: the agent starts (without a chat) so it can say
+    /// whether it needs a sign-in.
+    pub(super) fn open_ai_signin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_ai(window, cx);
+        self.ai.signin = true;
+        cx.notify();
+    }
+
+    /// The top bar's AI button on Home: the agent, and whether it is ready.
+    pub(super) fn render_ai_signin_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let (muted, green, amber, red) = (t.muted_foreground, t.green, t.warning, t.red);
+        let status = self.ai.thread.as_ref().map(|t| t.read(cx).status.clone());
+        let (dot, tip) = match &status {
+            Some(Status::Ready | Status::Busy) => (Some(green), "AI: signed in"),
+            Some(Status::AuthRequired) => (Some(amber), "AI: sign in"),
+            Some(Status::Failed(_)) => (Some(red), "AI: couldn't start"),
+            _ => (None, "AI: choose the agent and sign in"),
+        };
+        div()
+            .id("bar-ai")
+            .h(px(26.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(crate::theme::RADIUS_MD)
+            .cursor_pointer()
+            .text_size(zrem(12.))
+            .text_color(t.foreground)
+            .hover(move |d| d.bg(muted.opacity(0.14)))
+            .child(
+                Icon::new(IconName::Sparkles)
+                    .size(px(13.))
+                    .text_color(muted),
+            )
+            .child("AI")
+            .children(dot.map(|c| div().size(px(7.)).rounded_full().bg(c)))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_ai_signin(window, cx)))
+            .into_any_element()
+    }
+
+    /// Choose the agent and sign in to it, once for every chat: beside a
+    /// database and when writing an issue.
+    pub(super) fn render_ai_signin(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::ui::SheetIn as _;
+        let t = cx.theme();
+        let (muted, fg, green, red) = (t.muted_foreground, t.foreground, t.green, t.red);
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.ai.signin = false;
+            cx.notify();
+        };
+        let thread = self.ai.thread.as_ref().map(|t| t.read(cx));
+        let header = crate::ui::sheet_header(
+            Icon::new(IconName::Sparkles)
+                .size(px(22.))
+                .text_color(muted)
+                .into_any_element(),
+            "AI",
+            "The agent your chats use, and its sign-in".to_string(),
+            crate::ui::APP_TINT,
+            cx,
+        )
+        .child(
+            crate::ui::close_button("ai-signin-close")
+                .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+        );
+        let agents = self.ai.agents.clone();
+        let cur = thread.map(|t| t.spec.clone());
+        let cur_id = cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+        let picker = crate::ui::select_button(
+            "ai-signin-agent",
+            cur.as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "Choose an Agent".into()),
+        )
+        .dropdown_menu(move |menu, _, _| {
+            agent_choices(
+                menu.max_h(px(420.)).scrollable(true).min_w(px(240.)),
+                &agents,
+                &cur_id,
+            )
+        });
+        let line = |icon: IconName, color: Hsla, text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(zrem(13.))
+                .text_color(fg)
+                .child(Icon::new(icon).size(px(14.)).text_color(color))
+                .child(text)
+        };
+        let name = thread.map(|t| t.agent_name.clone()).unwrap_or_default();
+        let state: AnyElement = match thread.map(|t| (t.status.clone(), t.auth_methods.clone())) {
+            None => line(IconName::Info, muted, "No agent is set up.".into()).into_any_element(),
+            Some((Status::Starting(msg), _)) => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(zrem(13.))
+                .text_color(muted)
+                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                .child(if msg.is_empty() {
+                    "Starting…".to_string()
+                } else {
+                    msg
+                })
+                .into_any_element(),
+            Some((Status::Ready | Status::Busy, _)) => line(
+                IconName::Check,
+                green,
+                format!("Signed in to {name}. Every chat uses it."),
+            )
+            .into_any_element(),
+            Some((Status::Failed(msg), _)) => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(line(
+                    IconName::TriangleAlert,
+                    red,
+                    format!("{name} couldn't start."),
+                ))
+                .child(div().text_caption().text_color(muted).child(msg))
+                .into_any_element(),
+            Some((Status::AuthRequired, methods)) => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(line(IconName::LogIn, muted, format!("Sign in to {name}:")))
+                .child(div().text_caption().text_color(muted).child(
+                    "When a sign-in opens Terminal or the browser, finish it there, then press Try Again.",
+                ))
+                .children(methods.into_iter().enumerate().map(|(i, m)| {
+                    let desc = m.description.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            Button::new(("ai-signin-method", i))
+                                .small()
+                                .icon(IconName::LogIn)
+                                .label(m.name.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let m = m.clone();
+                                    if let Some(t) = &this.ai.thread {
+                                        t.update(cx, |t, cx| t.authenticate(&m, cx));
+                                    }
+                                })),
+                        )
+                        .when(!desc.is_empty(), |d| {
+                            d.child(div().text_caption().text_color(muted).child(desc))
+                        })
+                }))
+                .into_any_element(),
+        };
+        let can_retry = matches!(
+            thread.map(|t| &t.status),
+            Some(Status::Failed(_) | Status::AuthRequired)
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .px_4()
+            .pt_3()
+            .pb_4()
+            .child(crate::ui::caption("AGENT", cx))
+            .child(picker)
+            .child(div().h(px(14.)))
+            .child(crate::ui::caption("SIGN-IN", cx))
+            .child(state)
+            .child(div().h(px(10.)))
+            .child(
+                div()
+                    .text_caption()
+                    .text_color(muted)
+                    .child("It runs on this Mac under its own account. The chat opens beside a database (⌘L) and when you write a new issue."),
+            );
+        let footer = crate::ui::footer(div(), cx)
+            .when(can_retry, |f| {
+                f.child(
+                    Button::new("ai-signin-retry")
+                        .label("Try Again")
+                        .cancel()
+                        .footer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(t) = &this.ai.thread {
+                                t.update(cx, |t, cx| t.retry(cx));
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("ai-signin-done")
+                    .label("Done")
+                    .primary()
+                    .footer()
+                    .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
+            );
+        crate::ui::sheet_backdrop(cx)
+            .id("ai-signin-sheet")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| close(this, cx)),
+            )
+            .child(
+                crate::ui::sheet_card(cx)
+                    .id("ai-signin-card")
+                    .w_full()
+                    .max_w(px(440.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .child(body)
+                    .child(footer),
+            )
+            .sheet_in("ai-signin-sheet-in")
+            .into_any_element()
+    }
+
     /// The folder new chats work in; None: Thumbi's own.
     pub(super) fn ai_folder(&mut self, folder: Option<std::path::PathBuf>) {
         self.ai.cwd = folder;
@@ -502,6 +759,7 @@ impl ThumbiApp {
         thread.update(cx, |t, cx| t.send_shown(text, shown, context, cx));
     }
 
+    /// The context sent with every prompt.
     fn ai_context(&self, cx: &App) -> Vec<Value> {
         if let Some(text) = self.issue_brief(cx) {
             return vec![json!({
@@ -970,45 +1228,7 @@ impl ThumbiApp {
                             with_app(app_of(window, cx), cx, |app, cx| app.new_ai_chat(cx))
                         }),
                 );
-                let (custom, reg): (Vec<_>, Vec<_>) = agents
-                    .iter()
-                    .cloned()
-                    .partition(|a| a.id.starts_with("custom:"));
-                let installed: Vec<_> = reg
-                    .iter()
-                    .filter(|a| acp_registry::installed(a))
-                    .cloned()
-                    .collect();
-                let others: Vec<_> = reg
-                    .iter()
-                    .filter(|a| !acp_registry::installed(a))
-                    .cloned()
-                    .collect();
-                for (label, list) in [
-                    ("Custom Agents", custom),
-                    ("Installed", installed),
-                    ("ACP Registry", others),
-                ] {
-                    if list.is_empty() {
-                        continue;
-                    }
-                    menu = menu.separator().label(label);
-                    for a in list {
-                        let checked = a.id == cur.id;
-                        menu = menu.item(
-                            PopupMenuItem::new(a.name.clone())
-                                .icon(agent_icon(&a))
-                                .checked(checked)
-                                .on_click(move |_, window, cx| {
-                                    let a = a.clone();
-                                    with_app(app_of(window, cx), cx, move |app, cx| {
-                                        app.switch_agent(a, cx)
-                                    });
-                                }),
-                        );
-                    }
-                }
-                menu
+                agent_choices(menu, &agents, &cur.id)
             });
         let history_on = self.ai.history_open;
         let header_usage = thread.usage.clone().map(|(used, size, cost)| {
@@ -1197,52 +1417,31 @@ impl ThumbiApp {
                     )
                     .into_any_element()
             }
-            Status::AuthRequired => {
-                let methods = thread.auth_methods.clone();
+            // Signing in is Home's, once for every chat.
+            Status::AuthRequired => centered(
                 div()
-                    .size_full()
+                    .max_w(px(300.))
+                    .text_center()
                     .flex()
                     .flex_col()
+                    .items_center()
                     .gap_2()
-                    .p_4()
-                    .child(
-                        div()
-                            .text_size(px(crate::settings::ui_text()))
-                            .text_color(fg)
-                            .child(format!("Sign in to {agent_name}")),
-                    )
-                    .children(methods.into_iter().enumerate().map(|(i, m)| {
-                        let desc = m.description.clone();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                Button::new(("ai-auth", i))
-                                    .small()
-                                    .icon(IconName::LogIn)
-                                    .label(m.name.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let m = m.clone();
-                                        if let Some(t) = &this.ai.thread {
-                                            t.update(cx, |t, cx| t.authenticate(&m, cx));
-                                        }
-                                    })),
-                            )
-                            .when(!desc.is_empty(), |d| d.child(div().text_caption().text_color(muted).child(desc)))
-                    }))
+                    .child(Icon::new(IconName::LogIn).size(px(20.)).text_color(muted))
+                    .child(div().text_color(fg).child(format!("Not signed in to {agent_name}")))
+                    .child("Sign in once on Home, with the AI button at the top: every chat uses it.")
                     .child(
                         Button::new("ai-auth-retry")
-                            .cancel()
-                            .label("Retry")
+                            .small()
+                            .outline()
+                            .label("I've Signed In")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(t) = &this.ai.thread {
                                     t.update(cx, |t, cx| t.retry(cx));
                                 }
                             })),
-                    )
-                    .into_any_element()
-            }
+                    ),
+                muted,
+            ),
             _ if empty => centered(
                 div()
                     .max_w(px(300.))
@@ -1253,9 +1452,11 @@ impl ThumbiApp {
                     .gap_2()
                     .child(agent_icon(&thread.spec).size(px(22.)).text_color(muted))
                     .child(div().text_color(fg).child(format!("Chat with {agent_name}")))
-                    .child(
-                        "It can read your database's structure and write queries into a tab. Running them stays with you.",
-                    ),
+                    .child(if self.screen == AppScreen::Workspace {
+                        "It can read your database's structure and write queries into a tab. Running them stays with you."
+                    } else {
+                        "It writes the issue into the form beside it. Creating it stays with you."
+                    }),
                 muted,
             ),
             _ => {
@@ -1712,6 +1913,50 @@ impl ThumbiApp {
 }
 
 /// The agent's registry icon (monochrome SVG), else a generic one.
+/// The agents to choose from, in groups: picking one makes it the one every
+/// chat uses.
+fn agent_choices(mut menu: PopupMenu, agents: &[AgentSpec], cur: &str) -> PopupMenu {
+    let (custom, reg): (Vec<_>, Vec<_>) = agents
+        .iter()
+        .cloned()
+        .partition(|a| a.id.starts_with("custom:"));
+    let installed: Vec<_> = reg
+        .iter()
+        .filter(|a| acp_registry::installed(a))
+        .cloned()
+        .collect();
+    let others: Vec<_> = reg
+        .iter()
+        .filter(|a| !acp_registry::installed(a))
+        .cloned()
+        .collect();
+    for (label, list) in [
+        ("Custom Agents", custom),
+        ("Installed", installed),
+        ("ACP Registry", others),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        menu = menu.separator().label(label);
+        for a in list {
+            let checked = a.id == cur;
+            menu = menu.item(
+                PopupMenuItem::new(a.name.clone())
+                    .icon(agent_icon(&a))
+                    .checked(checked)
+                    .on_click(move |_, window, cx| {
+                        let a = a.clone();
+                        with_app(app_of(window, cx), cx, move |app, cx| {
+                            app.switch_agent(a, cx)
+                        });
+                    }),
+            );
+        }
+    }
+    menu
+}
+
 fn agent_icon(spec: &AgentSpec) -> Icon {
     type Cache = std::collections::HashMap<String, Option<std::sync::Arc<[u8]>>>;
     static CACHE: std::sync::LazyLock<std::sync::Mutex<Cache>> =

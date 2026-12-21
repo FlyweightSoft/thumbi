@@ -976,8 +976,13 @@ impl ThumbiApp {
             "GitHub Board",
             w.board.iter().count().to_string(),
             Some(
+                // (Narrow, beside the AI chat: the buttons wrap.)
                 div()
                     .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .items_center()
                     .gap_1()
                     .children(self.pull_badges(w, cx).map(|d| d.mr_1()))
