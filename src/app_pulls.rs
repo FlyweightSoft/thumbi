@@ -23,6 +23,27 @@ const RETRY: Duration = Duration::from_secs(10);
 /// A row's height: its two lines and the room around them.
 const ROW_H: f32 = 64.;
 
+/// How often workspaces' pull requests are looked at for counting, and
+/// how old a count gets before it is read again.
+const COUNT_TICK: Duration = Duration::from_secs(30);
+const RECOUNT: Duration = Duration::from_secs(5 * 60);
+
+/// What waits for you in a workspace's pull requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    /// Asked to review.
+    pub review: usize,
+    /// Your own, with failing checks.
+    pub failing: usize,
+}
+
+impl Counts {
+    fn of(open: &Open) -> Counts {
+        let (review, failing) = open.waiting();
+        Counts { review, failing }
+    }
+}
+
 /// Which of them show.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Show {
@@ -221,10 +242,186 @@ impl ThumbiApp {
                         page.read = Some(read);
                     }
                 }
+                let seen = this.pulls.as_ref().and_then(|p| match &p.read {
+                    Some(Ok(open)) => Some((Counts::of(open), p.workspace.clone())),
+                    _ => None,
+                });
+                if let Some((counts, workspace)) = seen {
+                    this.pull_counts
+                        .insert(workspace.clone(), (Instant::now(), Some(counts)));
+                    this.saw_pulls(&workspace, cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Remember that a workspace's pull requests were read, so they are
+    /// counted from then on.
+    fn saw_pulls(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) else {
+            return;
+        };
+        if w.pulls_seen {
+            return;
+        }
+        w.pulls_seen = true;
+        let earlier = self.collection_notice.take();
+        self.persist_workspaces(cx);
+        if let Some(notice) = std::mem::replace(&mut self.collection_notice, earlier) {
+            self.toast(false, notice);
+        }
+    }
+
+    /// Count what waits for you, a workspace at a time: one after the
+    /// other when they are due, each at most every few minutes.
+    pub(super) fn watch_pull_counts(cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let mut wait = Duration::from_secs(5);
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = COUNT_TICK;
+                if weak
+                    .update(cx, |this: &mut ThumbiApp, cx| this.count_next(cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn count_next(&mut self, cx: &mut Context<Self>) {
+        if self.counting_pulls {
+            return;
+        }
+        let due = self.workspaces.iter().find(|w| {
+            w.pulls_seen
+                && self
+                    .pull_counts
+                    .get(&w.id)
+                    .is_none_or(|(at, _)| at.elapsed() >= RECOUNT)
+        });
+        let Some(w) = due.cloned() else {
+            return;
+        };
+        let repos: Vec<String> = repos_of(&w).into_iter().map(|(r, _)| r).collect();
+        if repos.is_empty() {
+            self.pull_counts.insert(w.id, (Instant::now(), None));
+            return;
+        }
+        self.counting_pulls = true;
+        let id = w.id.clone();
+        let source = Source {
+            profile: login_of(&w),
+            workspace: w,
+        };
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { open::open(&source, &repos) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                this.counting_pulls = false;
+                let counts = read.ok().map(|open| Counts::of(&open));
+                let was = this.pull_counts.insert(id, (Instant::now(), counts));
+                if was.and_then(|(_, c)| c) != counts {
+                    cx.notify();
+                }
+                // On to the next one that is due.
+                this.count_next(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// What waits for you in a workspace, as small badges that open its
+    /// pull requests; none when nothing does.
+    pub(super) fn pull_badges(&self, w: &Workspace, cx: &mut Context<Self>) -> Option<Div> {
+        let counts = self.pull_counts.get(&w.id)?.1?;
+        if counts == Counts::default() {
+            return None;
+        }
+        let t = cx.theme();
+        let dark = t.is_dark();
+        let badge = |id: &str,
+                     icon: IconName,
+                     n: usize,
+                     color: Hsla,
+                     tip: String,
+                     cx: &mut Context<Self>| {
+            let name = w.name.clone();
+            div()
+                .id(SharedString::from(format!("{id}-{}", w.id)))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(zrem(22.))
+                .px(px(7.))
+                .rounded_full()
+                .border_1()
+                .border_color(color.opacity(0.45))
+                .bg(color.opacity(if dark { 0.2 } else { 0.1 }))
+                .text_size(zrem(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(super::board_view::readable(color, dark))
+                .cursor_pointer()
+                .child(Icon::new(icon).size(px(13.)))
+                .child(n.to_string())
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.collection.as_ref() != Some(&name) {
+                        this.open_collection(name.clone(), cx);
+                    }
+                    this.open_pulls(window, cx);
+                }))
+        };
+        let many =
+            |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+        let (primary, red) = (t.primary, t.red);
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(counts.review > 0, |d| {
+                    d.child(badge(
+                        "ws-pulls-review",
+                        IconName::GitPullRequest,
+                        counts.review,
+                        primary,
+                        format!(
+                            "{} for your review",
+                            many(counts.review, "pull request waits", "pull requests wait")
+                        ),
+                        cx,
+                    ))
+                })
+                .when(counts.failing > 0, |d| {
+                    d.child(badge(
+                        "ws-pulls-failing",
+                        IconName::CircleX,
+                        counts.failing,
+                        red,
+                        format!(
+                            "{} failing checks",
+                            many(
+                                counts.failing,
+                                "of your pull requests has",
+                                "of your pull requests have"
+                            )
+                        ),
+                        cx,
+                    ))
+                }),
+        )
     }
 
     /// Return in the box: add the repository typed.

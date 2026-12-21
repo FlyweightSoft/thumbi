@@ -298,7 +298,7 @@ pub(super) fn tag(
 }
 
 /// The colour's own hue, light or dark enough to read as text.
-fn readable(color: Hsla, dark: bool) -> Hsla {
+pub(super) fn readable(color: Hsla, dark: bool) -> Hsla {
     match dark {
         true => hsla(color.h, color.s.min(0.85), color.l.max(0.75), 1.),
         false => hsla(color.h, color.s.min(0.85), color.l.min(0.32), 1.),
@@ -1003,6 +1003,7 @@ impl ThumbiApp {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .children(self.pull_badges(w, cx).map(|d| d.mr_1()))
                     .child(
                         Button::new("ws-pulls")
                             .toolbar_icon(IconName::GitPullRequest)

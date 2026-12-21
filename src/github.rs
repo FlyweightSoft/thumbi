@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::workspaces::Workspace;
 
+pub mod checkout;
 pub mod open;
 pub mod patch;
 pub mod pull;

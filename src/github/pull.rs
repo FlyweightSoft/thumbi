@@ -203,6 +203,11 @@ pub enum Tone {
 }
 
 impl Pull {
+    /// GitHub can't merge it into its base as it is.
+    pub fn conflicts(&self) -> bool {
+        self.merging.conflicts
+    }
+
     pub fn open_threads(&self) -> usize {
         self.threads.iter().filter(|t| !t.resolved).count()
     }

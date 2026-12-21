@@ -24,6 +24,24 @@ pub struct Open {
     pub more: bool,
 }
 
+impl Open {
+    /// How many wait for the login's review, and how many of its own have
+    /// failing checks.
+    pub fn waiting(&self) -> (usize, usize) {
+        let review = self
+            .pulls
+            .iter()
+            .filter(|p| !p.draft && p.asks(&self.login))
+            .count();
+        let failing = self
+            .pulls
+            .iter()
+            .filter(|p| p.author == self.login && p.checks == Some(Checks::Failed))
+            .count();
+        (review, failing)
+    }
+}
+
 /// How far its checks are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Checks {
@@ -139,6 +157,18 @@ pub fn repo_of(text: &str) -> Option<String> {
 
 /// The GitHub repositories a folder's git remotes point at.
 pub fn remotes(folder: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, repo) in named_remotes(folder) {
+        if !out.contains(&repo) {
+            out.push(repo);
+        }
+    }
+    out
+}
+
+/// A folder's git remotes that point at GitHub: each remote's name and
+/// its repository, in the order its settings give them.
+pub fn named_remotes(folder: &Path) -> Vec<(String, String)> {
     let git = folder.join(".git");
     // A worktree's `.git` is a file that says where its repository is.
     let config = match std::fs::read_to_string(&git) {
@@ -157,16 +187,28 @@ pub fn remotes(folder: &Path) -> Vec<String> {
     let Ok(config) = std::fs::read_to_string(config) else {
         return Vec::new();
     };
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut remote: Option<String> = None;
     for line in config.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            // `[remote "origin"]`
+            remote = line
+                .strip_prefix("[remote")
+                .and_then(|rest| rest.trim().strip_prefix('"'))
+                .and_then(|rest| rest.strip_suffix("\"]"))
+                .map(String::from);
+            continue;
+        }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim() == "url"
+        if let Some(name) = &remote
+            && key.trim() == "url"
             && let Some(repo) = repo_of(value)
-            && !out.contains(&repo)
+            && !out.iter().any(|(n, _)| n == name)
         {
-            out.push(repo);
+            out.push((name.clone(), repo));
         }
     }
     out
@@ -375,6 +417,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(remotes(&dir.join("main")), ["acme/web", "me/web"]);
+        assert_eq!(
+            named_remotes(&dir.join("main")),
+            [
+                ("origin".to_string(), "acme/web".to_string()),
+                ("up".to_string(), "acme/web".to_string()),
+                ("fork".to_string(), "me/web".to_string()),
+            ]
+        );
         // A worktree finds its repository's settings.
         std::fs::create_dir_all(dir.join("main/.git/worktrees/wt")).unwrap();
         std::fs::write(dir.join("main/.git/worktrees/wt/commondir"), "../..\n").unwrap();
@@ -437,6 +487,10 @@ mod tests {
         assert!(a.is_of("bob") && a.is_of("cara") && !a.is_of("ann"));
         assert!(a.matches("#12 bug") && a.matches("@bob fix") && !a.matches("draft"));
         assert!(b.draft && b.url.is_none() && b.author == "ghost");
+        // (#12 asks ann, but bob's failing checks aren't hers.)
+        assert_eq!(out.waiting(), (1, 0));
+        out.login = "bob".into();
+        assert_eq!(out.waiting(), (0, 1));
         assert_eq!((b.review, b.checks), (None, None));
     }
 }

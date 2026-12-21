@@ -500,6 +500,12 @@ pub struct ThumbiApp {
     review: Option<review_view::ReviewPage>,
     /// The open workspace's open pull requests, while their page shows.
     pulls: Option<pulls_view::PullsPage>,
+    /// What waits for you in each workspace's pull requests (by its id),
+    /// and when that was read; none where they couldn't be read.
+    pull_counts:
+        std::collections::HashMap<String, (std::time::Instant, Option<pulls_view::Counts>)>,
+    /// Some workspace's are being counted.
+    counting_pulls: bool,
     home: home_view::HomeState,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
@@ -524,6 +530,7 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::watch_console(cx);
+        Self::watch_pull_counts(cx);
         Self {
             screen: AppScreen::Connection,
             status_line: "Not connected".to_string(),
@@ -636,6 +643,8 @@ impl ThumbiApp {
             board: None,
             review: None,
             pulls: None,
+            pull_counts: Default::default(),
+            counting_pulls: false,
             home: Default::default(),
             servers: servers_view::ServersState::load(),
             installed: Default::default(),

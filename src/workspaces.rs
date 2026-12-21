@@ -176,6 +176,10 @@ pub struct Workspace {
     /// linked code comes from ("owner/name").
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<String>,
+    /// Its pull requests were read once: from then on what waits for you
+    /// is counted for its badges.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pulls_seen: bool,
     /// The GitHub project it shows as a board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<crate::github::Board>,

@@ -15,7 +15,7 @@ use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
 use super::*;
 use crate::github::patch::{self, Line};
 use crate::github::pull::{self, Change, File, Files, Place, Pull, Thread, Tone, Verdict, Went};
-use crate::github::{self, Kind, Problem, Source};
+use crate::github::{self, Kind, Problem, Source, State, checkout};
 use crate::workspaces::Workspace;
 
 /// How old it gets before it is read again.
@@ -69,6 +69,8 @@ type Read = (Arc<Pull>, Arc<Files>);
 pub(super) struct ReviewPage {
     /// Which opening of the page this is, for what comes back late.
     id: String,
+    /// Its branch is being checked out, to open in the editor.
+    opening: bool,
     /// The workspace, by id.
     workspace: String,
     /// A pull request is asked for, with this typed.
@@ -544,6 +546,7 @@ impl ThumbiApp {
         focus.focus(window, cx);
         self.review = Some(ReviewPage {
             id: id.clone(),
+            opening: false,
             workspace,
             link,
             _link: link_sub,
@@ -776,6 +779,75 @@ impl ThumbiApp {
         let account = pull.login.clone();
         self.keep_github_login(profile, account, cx);
         files.then_some(pull)
+    }
+
+    /// Check its branch out beside the linked folder of its repository,
+    /// with its conflicts when it has any, and open that in the editor.
+    fn open_in_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(w) = self.review_workspace() else {
+            return;
+        };
+        let Some(page) = self.review.as_ref().filter(|p| !p.opening) else {
+            return;
+        };
+        let Some(pull) = &page.pull else {
+            return;
+        };
+        let repo = format!("{}/{}", pull.place.owner, pull.place.repo);
+        let Some((folder, remote)) = checkout::folder_for(&w.code, &repo) else {
+            self.toast(
+                false,
+                format!(
+                    "No linked folder of {w} is a clone of {repo}. Link one with Link Code on                      the workspace's page, and the pull request opens beside it.",
+                    w = w.name
+                ),
+            );
+            cx.notify();
+            return;
+        };
+        let editor = w
+            .code
+            .iter()
+            .find(|l| std::path::Path::new(&l.path) == folder)
+            .map_or_else(crate::workspaces::Editor::preferred, |l| l.editor);
+        let ask = checkout::Ask {
+            folder,
+            remote,
+            number: pull.place.number,
+            branch: pull.branch.clone(),
+            base: pull.base.clone(),
+            conflicts: pull.conflicts(),
+        };
+        let id = page.id.clone();
+        if let Some(page) = &mut self.review {
+            page.opening = true;
+        }
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let done = checkout::checkout(&ask)?;
+                    let link = crate::workspaces::CodeLink {
+                        path: done.path.to_string_lossy().to_string(),
+                        editor,
+                    };
+                    link.open_in(editor)?;
+                    Ok::<_, String>(done)
+                })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                if let Some(page) = this.review.as_mut().filter(|p| p.id == id) {
+                    page.opening = false;
+                }
+                match done {
+                    Ok(done) => this.toast(done.conflicted.is_empty(), done.said),
+                    Err(why) => this.toast(false, why),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Remember which account a login is, and the login itself when it was
@@ -1392,6 +1464,38 @@ impl ThumbiApp {
                             .text_color(muted)
                             .child(place.to_string()),
                     )
+                }),
+        )
+        .children(
+            page.pull
+                .as_ref()
+                .filter(|p| matches!(p.state, State::Open | State::Draft))
+                .map(|pull| {
+                    let (label, tip) = match pull.conflicts() {
+                        true => (
+                            "Fix Conflicts in Editor",
+                            format!(
+                                "Check its branch out beside your linked folder, with {} merged \
+                                 in, and open the conflicts in your editor",
+                                pull.base
+                            ),
+                        ),
+                        false => (
+                            "Open in Editor",
+                            "Check its branch out beside your linked folder, and open it in \
+                             your editor"
+                                .to_string(),
+                        ),
+                    };
+                    Button::new("review-editor")
+                        .toolbar()
+                        .outline()
+                        .icon(Icon::new(IconName::Code).size(px(14.)))
+                        .label(label)
+                        .tooltip(tip)
+                        .loading(page.opening)
+                        .disabled(page.opening)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_in_editor(cx)))
                 }),
         )
         .child(if page.loading {

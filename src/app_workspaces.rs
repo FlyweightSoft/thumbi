@@ -1310,35 +1310,32 @@ impl ThumbiApp {
                     // opens from the workspace's own page.)
                     // (A tile with none of them says what opening it is for,
                     // so every tile has the same two lines.)
-                    .when(!extras, |d| {
-                        d.child(
-                            div()
-                                .h(px(24.))
-                                .flex()
-                                .items_center()
-                                .truncate()
-                                .text_size(zrem(12.))
-                                .font_family(ui.clone())
-                                .text_color(muted.opacity(0.8))
-                                .child("Open to add connections"),
-                        )
-                    })
-                    .when(extras, |d| {
-                        d.child(
-                            div()
-                                .h(px(24.))
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .children(last.map(|(_, button)| button))
+                    // (What waits in its pull requests sits at the line's end.)
+                    .child({
+                        let line = div().h(px(24.)).flex().items_center().gap_1p5();
+                        let line = if extras {
+                            line.children(last.map(|(_, button)| button))
                                 .children(
                                     engines
                                         .into_iter()
                                         .take(shown)
                                         .map(|engine| crate::icons::engine_badge(engine, 20.)),
                                 )
-                                .children(terminal.map(|t| div().flex_none().child(t))),
-                        )
+                                .children(terminal.map(|t| div().flex_none().child(t)))
+                                .child(div().flex_1())
+                        } else {
+                            line.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(zrem(12.))
+                                    .font_family(ui.clone())
+                                    .text_color(muted.opacity(0.8))
+                                    .child("Open to add connections"),
+                            )
+                        };
+                        line.children(self.pull_badges(w, cx))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_collection(name.clone(), cx);
