@@ -54,10 +54,16 @@ pub fn folder_for(links: &[CodeLink], repo: &str) -> Option<(PathBuf, String)> {
 
 /// Run git in `dir`; its output, or what it said went wrong.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_as(dir, args, &[])
+}
+
+/// The same, with these in its environment.
+fn git_as(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(env.iter().copied())
         // Never wait for a password or an editor nobody sees.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
@@ -179,13 +185,32 @@ pub fn checkout(ask: &Ask) -> Result<Done, String> {
             ));
         }
     }
-    let mut merged = false;
+    let (mut merged, mut refused) = (false, None);
     if ask.conflicts
         && !merging
         && git(&path, &["status", "--porcelain"]).is_ok_and(|s| s.is_empty())
     {
         let theirs = format!("{remote}/{base}");
-        merged = git(&path, &["merge", "--no-ff", "--no-commit", &theirs]).is_ok();
+        // git wants to know who merges, even when nothing is committed.
+        // Where nobody was ever named, a stand-in does: the commit made
+        // later is the user's own.
+        let stand_in: &[(&str, &str)] = match git(&path, &["var", "GIT_COMMITTER_IDENT"]) {
+            Ok(_) => &[],
+            Err(_) => &[
+                ("GIT_COMMITTER_NAME", "Thumbi"),
+                ("GIT_COMMITTER_EMAIL", "thumbi@localhost"),
+                ("GIT_AUTHOR_NAME", "Thumbi"),
+                ("GIT_AUTHOR_EMAIL", "thumbi@localhost"),
+            ],
+        };
+        match git_as(
+            &path,
+            &["merge", "--no-ff", "--no-commit", &theirs],
+            stand_in,
+        ) {
+            Ok(_) => merged = true,
+            Err(why) => refused = Some(why),
+        }
     }
     let conflicted: Vec<String> = git(&path, &["diff", "--name-only", "--diff-filter=U"])
         .unwrap_or_default()
@@ -206,6 +231,10 @@ pub fn checkout(ask: &Ask) -> Result<Done, String> {
         }
     };
     said.insert(0, lead);
+    // A merge that stopped short of its conflicts: why, in git's words.
+    if let Some(why) = refused.filter(|_| conflicted.is_empty()) {
+        said.push(format!("{base} couldn't be merged in: {why}"));
+    }
     if fork && !conflicted.is_empty() {
         said.push(format!(
             "The branch is in a fork ({}): pushing to it needs its owner to allow edits.",
@@ -285,7 +314,7 @@ mod tests {
         let (root, clone) = setup("conflict");
         let done = checkout(&ask(&clone, "fix", true)).unwrap();
         assert_eq!(done.path, root.join("app-pr-1"));
-        assert_eq!(done.conflicted, ["a.txt"]);
+        assert_eq!(done.conflicted, ["a.txt"], "{}", done.said);
         assert!(
             done.said.starts_with("1 file conflicts with main."),
             "{}",
