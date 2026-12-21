@@ -71,6 +71,8 @@ mod nested_view;
 mod objects_menu;
 #[path = "app_panels.rs"]
 mod panels;
+#[path = "app_pulls.rs"]
+mod pulls_view;
 #[path = "app_review.rs"]
 mod review_view;
 #[path = "app_rowdetail.rs"]
@@ -496,6 +498,8 @@ pub struct ThumbiApp {
     board: Option<board_view::BoardPage>,
     /// A pull request of the open workspace, while its page shows.
     review: Option<review_view::ReviewPage>,
+    /// The open workspace's open pull requests, while their page shows.
+    pulls: Option<pulls_view::PullsPage>,
     home: home_view::HomeState,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,
@@ -631,6 +635,7 @@ impl ThumbiApp {
             env_edit: None,
             board: None,
             review: None,
+            pulls: None,
             home: Default::default(),
             servers: servers_view::ServersState::load(),
             installed: Default::default(),
@@ -3752,7 +3757,7 @@ impl ThumbiApp {
             cx.notify();
         } else if self.filter.read(cx).focus_handle(cx).is_focused(w) {
             self.close_sidebar_filter(w, cx);
-        } else if self.step_back_from_review(w, cx) || self.close_card(cx) {
+        } else if self.step_back_from_review(w, cx) || self.close_card(cx) || self.leave_pulls(cx) {
         } else if self.cancel_editors(cx) {
             // The editor held focus; without this ⌘S etc. go nowhere.
             self.focus_active_table(w, cx);

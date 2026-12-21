@@ -465,6 +465,18 @@ impl ThumbiApp {
             return;
         };
         let profile = w.board.as_ref().map(|b| b.profile.clone());
+        self.review_with(place, profile, window, cx);
+    }
+
+    /// Review a pull request with this login (a profile's id, or empty for
+    /// this computer's).
+    pub(super) fn review_with(
+        &mut self,
+        place: Place,
+        profile: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_review(profile, window, cx);
         if let Some(page) = &mut self.review {
             page.place = Some(place);

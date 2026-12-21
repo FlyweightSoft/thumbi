@@ -172,6 +172,10 @@ pub struct Workspace {
     /// client, anything); `None`: no group.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Repositories whose pull requests it lists, beside the ones its
+    /// linked code comes from ("owner/name").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
     /// The GitHub project it shows as a board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub board: Option<crate::github::Board>,

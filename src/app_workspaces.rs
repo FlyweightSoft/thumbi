@@ -407,6 +407,7 @@ impl ThumbiApp {
         self.env_edit = None;
         self.board = None;
         self.review = None;
+        self.pulls = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.reload_scripts(cx);
@@ -419,6 +420,7 @@ impl ThumbiApp {
         self.env_edit = None;
         self.board = None;
         self.review = None;
+        self.pulls = None;
         self.collection_edit = None;
         self.collection_notice = None;
         self.clear_conn_search = true;
@@ -1664,6 +1666,9 @@ impl ThumbiApp {
         }
         if self.review.is_some() {
             return self.render_review(wix, cx);
+        }
+        if self.pulls.is_some() {
+            return self.render_pulls(wix, cx);
         }
         if self.board.is_some() {
             return self.render_board(wix, cx);

@@ -1004,9 +1004,18 @@ impl ThumbiApp {
                     .items_center()
                     .gap_1()
                     .child(
-                        Button::new("ws-pull-open")
+                        Button::new("ws-pulls")
                             .toolbar_icon(IconName::GitPullRequest)
-                            .label("Open Pull Request")
+                            .label("Pull Requests")
+                            .tooltip("The open pull requests of this workspace's repositories")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_pulls(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("ws-pull-open")
+                            .toolbar_icon(IconName::Link)
+                            .label("Open by Link")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.ask_for_pull(window, cx)),
                             ),

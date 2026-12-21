@@ -1,0 +1,442 @@
+//! A workspace's open pull requests: those of its repositories, read with
+//! one search of GitHub. Like all of [`super`], this only reads.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use super::{Gh, Label, Problem, Source, nodes, text, web};
+
+/// Repositories asked about in one search (GitHub's search takes no more
+/// than five ORs, and a short query).
+const BATCH: usize = 5;
+/// The most pull requests one search gives.
+const MOST: usize = 100;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    /// Who is signed in.
+    pub login: String,
+    pub pulls: Vec<Item>,
+    /// Repositories that this login can't see, or that are gone.
+    pub unseen: Vec<String>,
+    /// Some repository has more open pull requests than were read.
+    pub more: bool,
+}
+
+/// How far its checks are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checks {
+    Passed,
+    Failed,
+    Running,
+}
+
+/// What its reviews decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Review {
+    Approved,
+    Changes,
+    Required,
+}
+
+impl Review {
+    pub fn label(self) -> &'static str {
+        match self {
+            Review::Approved => "Approved",
+            Review::Changes => "Changes requested",
+            Review::Required => "Review required",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    /// "owner/name".
+    pub repo: String,
+    pub number: u32,
+    pub title: String,
+    pub url: Option<String>,
+    pub draft: bool,
+    pub author: String,
+    pub updated: String,
+    /// "main ← fix".
+    pub branch: String,
+    pub review: Option<Review>,
+    pub checks: Option<Checks>,
+    pub comments: u64,
+    pub labels: Vec<Label>,
+    pub people: Vec<String>,
+    /// Who is asked to review it (people and teams).
+    pub reviewers: Vec<String>,
+    pub added: u64,
+    pub removed: u64,
+}
+
+impl Item {
+    /// Every word is found in it ("#12" finds its number).
+    pub fn matches(&self, words: &str) -> bool {
+        let mut hay = vec![
+            self.title.clone(),
+            self.repo.clone(),
+            format!("#{}", self.number),
+            format!("@{}", self.author),
+            self.branch.clone(),
+        ];
+        hay.extend(self.labels.iter().map(|l| l.name.clone()));
+        let hay = hay.join("\n").to_lowercase();
+        words.split_whitespace().all(|word| hay.contains(word))
+    }
+
+    /// `login` is asked to review it.
+    pub fn asks(&self, login: &str) -> bool {
+        self.reviewers.iter().any(|r| r == login)
+    }
+
+    /// `login` opened it or is assigned to it.
+    pub fn is_of(&self, login: &str) -> bool {
+        self.author == login || self.people.iter().any(|p| p == login)
+    }
+}
+
+/// "owner/name" from what names a repository on github.com: that, its
+/// address, or a remote's (`git@github.com:owner/name.git`).
+pub fn repo_of(text: &str) -> Option<String> {
+    let text = text.trim();
+    let path = match [
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|start| text.strip_prefix(start))
+    {
+        Some(rest) => rest,
+        None => match text.strip_prefix("git@github.com:") {
+            Some(rest) => rest,
+            None if text.contains("://") || text.contains('@') => return None,
+            None => text.strip_prefix("github.com/").unwrap_or(text),
+        },
+    };
+    let path = path.split(['?', '#']).next()?;
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let fine = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s != "."
+            && s != ".."
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    // ("owner/name/pull/12" is still the repository; a third part of a
+    // bare name is not.)
+    let more = parts.next();
+    let address = path != text || text.starts_with("github.com/");
+    (fine(owner) && fine(name) && (more.is_none() || address)).then(|| format!("{owner}/{name}"))
+}
+
+/// The GitHub repositories a folder's git remotes point at.
+pub fn remotes(folder: &Path) -> Vec<String> {
+    let git = folder.join(".git");
+    // A worktree's `.git` is a file that says where its repository is.
+    let config = match std::fs::read_to_string(&git) {
+        Ok(file) => {
+            let Some(dir) = file.trim().strip_prefix("gitdir:").map(str::trim) else {
+                return Vec::new();
+            };
+            let dir = folder.join(dir);
+            let common = std::fs::read_to_string(dir.join("commondir"))
+                .map(|c| dir.join(c.trim()))
+                .unwrap_or(dir);
+            common.join("config")
+        }
+        Err(_) => git.join("config"),
+    };
+    let Ok(config) = std::fs::read_to_string(config) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in config.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "url"
+            && let Some(repo) = repo_of(value)
+            && !out.contains(&repo)
+        {
+            out.push(repo);
+        }
+    }
+    out
+}
+
+/// The open pull requests of these repositories, the last updated first.
+pub fn open(source: &Source, repos: &[String]) -> Result<Open, Problem> {
+    let gh = Gh::new(source)?;
+    let mut out = Open {
+        login: String::new(),
+        pulls: Vec::new(),
+        unseen: Vec::new(),
+        more: false,
+    };
+    for batch in repos.chunks(BATCH) {
+        let (query, given) = question(batch);
+        let texts: Vec<(&str, &str)> = given
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (data, _) = gh.ask(&query, &texts, &[])?;
+        read_batch(&data, batch, &mut out);
+    }
+    out.pulls.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(out)
+}
+
+/// One search for these repositories, and whether each is there.
+fn question(batch: &[String]) -> (String, Vec<(String, String)>) {
+    let repos: Vec<String> = batch.iter().map(|r| format!("repo:{r}")).collect();
+    let mut given = vec![(
+        "q".to_string(),
+        format!(
+            "is:pr is:open archived:false sort:updated-desc {}",
+            repos.join(" ")
+        ),
+    )];
+    let mut vars = vec!["$q:String!".to_string()];
+    let mut asks = String::new();
+    for (ix, repo) in batch.iter().enumerate() {
+        let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+        given.push((format!("o{ix}"), owner.to_string()));
+        given.push((format!("n{ix}"), name.to_string()));
+        vars.push(format!("$o{ix}:String!,$n{ix}:String!"));
+        asks.push_str(&format!(
+            " r{ix}:repository(owner:$o{ix},name:$n{ix}){{nameWithOwner}}"
+        ));
+    }
+    let query = format!(
+        "query({}){{viewer{{login}}{asks}
+ search(query:$q,type:ISSUE,first:{MOST}){{issueCount nodes{{... on PullRequest{{
+  number title url isDraft updatedAt author{{login}} repository{{nameWithOwner}}
+  baseRefName headRefName reviewDecision additions deletions comments{{totalCount}}
+  labels(first:10){{nodes{{name color}}}} assignees(first:5){{nodes{{login}}}}
+  reviewRequests(first:10){{nodes{{requestedReviewer{{... on User{{login}} ... on Team{{name}}}}}}}}
+  commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}}}",
+        vars.join(",")
+    );
+    (query, given)
+}
+
+fn read_batch(data: &Value, batch: &[String], out: &mut Open) {
+    if out.login.is_empty() {
+        out.login = text(&data["viewer"]["login"]);
+    }
+    for (ix, repo) in batch.iter().enumerate() {
+        if data[format!("r{ix}")].is_null() {
+            out.unseen.push(repo.clone());
+        }
+    }
+    let search = &data["search"];
+    let pulls: Vec<Item> = nodes(search).filter_map(item).collect();
+    if search["issueCount"].as_u64().unwrap_or(0) > pulls.len() as u64 {
+        out.more = true;
+    }
+    out.pulls.extend(pulls);
+}
+
+fn item(v: &Value) -> Option<Item> {
+    let checks = nodes(&v["commits"])
+        .next()
+        .and_then(|c| c["commit"]["statusCheckRollup"]["state"].as_str())
+        .map(|s| match s {
+            "SUCCESS" => Checks::Passed,
+            "FAILURE" | "ERROR" => Checks::Failed,
+            _ => Checks::Running,
+        });
+    Some(Item {
+        repo: text(&v["repository"]["nameWithOwner"]),
+        number: v["number"].as_u64()?.try_into().ok()?,
+        title: text(&v["title"]),
+        url: web(&v["url"]),
+        draft: v["isDraft"] == true,
+        // (A deleted account's pull requests have no author.)
+        author: v["author"]["login"].as_str().unwrap_or("ghost").to_string(),
+        updated: text(&v["updatedAt"]),
+        branch: format!("{} ← {}", text(&v["baseRefName"]), text(&v["headRefName"])),
+        review: match v["reviewDecision"].as_str() {
+            Some("APPROVED") => Some(Review::Approved),
+            Some("CHANGES_REQUESTED") => Some(Review::Changes),
+            Some("REVIEW_REQUIRED") => Some(Review::Required),
+            _ => None,
+        },
+        checks,
+        comments: v["comments"]["totalCount"].as_u64().unwrap_or(0),
+        labels: nodes(&v["labels"])
+            .map(|l| Label {
+                name: text(&l["name"]),
+                color: l["color"]
+                    .as_str()
+                    .and_then(|c| u32::from_str_radix(c, 16).ok())
+                    .unwrap_or(0x8e8e93),
+            })
+            .collect(),
+        people: nodes(&v["assignees"]).map(|p| text(&p["login"])).collect(),
+        reviewers: nodes(&v["reviewRequests"])
+            .filter_map(|r| {
+                let who = &r["requestedReviewer"];
+                who["login"]
+                    .as_str()
+                    .or(who["name"].as_str())
+                    .map(String::from)
+            })
+            .collect(),
+        added: v["additions"].as_u64().unwrap_or(0),
+        removed: v["deletions"].as_u64().unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Run by hand, with the repositories to read in `THUMBI_REPOS`
+    /// ("owner/repo owner/repo").
+    #[test]
+    #[ignore = "reads GitHub"]
+    fn reads_real_ones() {
+        let source = Source {
+            workspace: Default::default(),
+            profile: String::new(),
+        };
+        let repos: Vec<String> = std::env::var("THUMBI_REPOS")
+            .unwrap()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let found = open(&source, &repos).unwrap();
+        println!(
+            "as {}: {} open, unseen {:?}, more {}",
+            found.login,
+            found.pulls.len(),
+            found.unseen,
+            found.more
+        );
+        for p in found.pulls.iter().take(5) {
+            println!(
+                "{} #{} {:?} {:?} {}",
+                p.repo, p.number, p.review, p.checks, p.title
+            );
+        }
+        assert!(!found.login.is_empty());
+    }
+
+    #[test]
+    fn a_repository_is_found_by_its_name_or_any_address() {
+        let found = |t: &str| repo_of(t);
+        let acme = Some("acme/web".to_string());
+        for t in [
+            "acme/web",
+            " acme/web.git ",
+            "https://github.com/acme/web",
+            "https://github.com/acme/web.git",
+            "https://github.com/acme/web/pull/12",
+            "github.com/acme/web?tab=x",
+            "git@github.com:acme/web.git",
+            "ssh://git@github.com/acme/web.git",
+        ] {
+            assert_eq!(found(t), acme, "{t}");
+        }
+        for wrong in [
+            "",
+            "acme",
+            "acme/web/extra",
+            "https://gitlab.com/acme/web",
+            "git@gitlab.com:acme/web.git",
+            "acme/../x",
+            "a b/c",
+        ] {
+            assert_eq!(found(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn remotes_are_read_from_the_folders_git() {
+        let dir = std::env::temp_dir().join(format!("thumbi-remotes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("main/.git")).unwrap();
+        std::fs::write(
+            dir.join("main/.git/config"),
+            "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:acme/web.git\n\
+             [remote \"up\"]\n\turl = https://github.com/acme/web\n\
+             [remote \"other\"]\n\turl = https://gitlab.com/x/y\n\
+             [remote \"fork\"]\n\turl = https://github.com/me/web.git\n",
+        )
+        .unwrap();
+        assert_eq!(remotes(&dir.join("main")), ["acme/web", "me/web"]);
+        // A worktree finds its repository's settings.
+        std::fs::create_dir_all(dir.join("main/.git/worktrees/wt")).unwrap();
+        std::fs::write(dir.join("main/.git/worktrees/wt/commondir"), "../..\n").unwrap();
+        std::fs::create_dir_all(dir.join("wt")).unwrap();
+        std::fs::write(dir.join("wt/.git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
+        assert_eq!(remotes(&dir.join("wt")), ["acme/web", "me/web"]);
+        assert!(remotes(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_search_asks_about_each_repository() {
+        let repos = ["acme/web".to_string(), "acme/api".to_string()];
+        let (query, given) = question(&repos);
+        assert!(query.contains("r1:repository(owner:$o1,name:$n1)"));
+        assert_eq!(
+            given[0].1,
+            "is:pr is:open archived:false sort:updated-desc repo:acme/web repo:acme/api"
+        );
+        assert!(given.contains(&("n1".into(), "api".into())));
+    }
+
+    #[test]
+    fn says_what_each_pull_request_waits_for() {
+        let data = json!({"viewer": {"login": "ann"}, "r0": {"nameWithOwner": "acme/web"},
+        "r1": null,
+        "search": {"issueCount": 3, "nodes": [
+            {"number": 12, "title": "Fix login", "url": "https://github.com/acme/web/pull/12",
+             "isDraft": false, "updatedAt": "2026-12-20T00:00:00Z", "author": {"login": "bob"},
+             "repository": {"nameWithOwner": "acme/web"}, "baseRefName": "main",
+             "headRefName": "fix", "reviewDecision": "CHANGES_REQUESTED", "additions": 4,
+             "deletions": 1, "comments": {"totalCount": 2},
+             "labels": {"nodes": [{"name": "bug", "color": "d73a4a"}]},
+             "assignees": {"nodes": [{"login": "cara"}]},
+             "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "ann"}},
+                 {"requestedReviewer": {"name": "core"}}]},
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}},
+            {"number": 13, "title": "Draft", "isDraft": true, "author": null,
+             "url": "javascript:x", "repository": {"nameWithOwner": "acme/web"}},
+            {}
+        ]}});
+        let mut out = Open {
+            login: String::new(),
+            pulls: Vec::new(),
+            unseen: Vec::new(),
+            more: false,
+        };
+        read_batch(&data, &["acme/web".into(), "acme/gone".into()], &mut out);
+        assert_eq!(out.login, "ann");
+        assert_eq!(out.unseen, ["acme/gone"]);
+        assert!(out.more);
+        let (a, b) = (&out.pulls[0], &out.pulls[1]);
+        assert_eq!(a.branch, "main ← fix");
+        assert_eq!(
+            (a.review, a.checks),
+            (Some(Review::Changes), Some(Checks::Failed))
+        );
+        assert_eq!(a.reviewers, ["ann", "core"]);
+        assert!(a.asks("ann") && !a.asks("bob"));
+        assert!(a.is_of("bob") && a.is_of("cara") && !a.is_of("ann"));
+        assert!(a.matches("#12 bug") && a.matches("@bob fix") && !a.matches("draft"));
+        assert!(b.draft && b.url.is_none() && b.author == "ghost");
+        assert_eq!((b.review, b.checks), (None, None));
+    }
+}
