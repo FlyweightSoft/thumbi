@@ -18,6 +18,8 @@ use crate::github::review::{self as said_back, Event};
 use gpui_kit::component::input::TextareaState;
 use write::Writing;
 
+#[path = "app_review_tend.rs"]
+mod tending;
 #[path = "app_review_write.rs"]
 mod write;
 use super::*;
@@ -153,6 +155,8 @@ pub(super) struct ReviewPage {
     /// How wide the open file's part of the page is.
     width: Rc<std::cell::Cell<f32>>,
     focus: FocusHandle,
+    /// Logs, reviewers, labels and the rest being looked after.
+    tending: tending::Tending,
 }
 
 impl ReviewPage {
@@ -623,6 +627,7 @@ impl ThumbiApp {
             drawn: Default::default(),
             width: Rc::default(),
             focus,
+            tending: Default::default(),
         });
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -1944,6 +1949,7 @@ impl ThumbiApp {
         let finish = self.finish_panel(page, pull, cx);
         let auto = self.auto_merge_line(page, pull, cx);
         let review_button = self.review_button(page, cx);
+        let tend_line = self.tend_line(page, pull, cx);
         let t = cx.theme();
         let (muted, border, red) = (t.muted_foreground, t.border, t.red);
         let (icon, color) = state_look(Kind::Pull, pull.state, t);
@@ -2045,14 +2051,7 @@ impl ThumbiApp {
             .children(auto)
             .children(panel)
             .children(finish);
-        if !pull.waiting.is_empty() {
-            head = head.child(
-                div()
-                    .text_size(zrem(12.))
-                    .text_color(muted)
-                    .child(format!("Review asked of {}", pull.waiting.join(", "))),
-            );
-        }
+        head = head.child(tend_line);
         for note in &pull.notes {
             head = head.child(
                 div()
@@ -2148,7 +2147,7 @@ impl ThumbiApp {
         let body = match page.tab {
             Tab::Changes => self.review_changes(page, cx),
             Tab::Talk => self.review_talk(page, pull, cx),
-            Tab::Checks => review_checks(pull, cx),
+            Tab::Checks => self.review_checks(page, pull, cx),
         };
         div()
             .flex_1()
@@ -3183,77 +3182,6 @@ fn line_row(line: &Line, ix: usize, look: Look, app: &Entity<ThumbiApp>, cx: &Ap
                 }
             })
         })
-        .into_any_element()
-}
-
-fn review_checks(pull: &Pull, cx: &App) -> AnyElement {
-    let t = cx.theme();
-    let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
-    let mut list = div().flex().flex_col();
-    if pull.checks.is_empty() {
-        list = list.child(
-            div()
-                .px(px(16.))
-                .py(px(20.))
-                .text_size(zrem(13.))
-                .text_color(muted)
-                .child("No checks ran for the newest commit, as far as this login can see."),
-        );
-    }
-    for (ix, check) in pull.checks.iter().enumerate() {
-        let (icon, color) = match check.went {
-            Went::Failed => (IconName::CircleX, t.red),
-            Went::Missing => (IconName::CircleDashed, t.yellow),
-            Went::Running => (IconName::CircleDot, t.yellow),
-            Went::Passed => (IconName::CircleCheck, t.green),
-            Went::Skipped => (IconName::CircleSlash, muted),
-        };
-        let name = match check.group.is_empty() {
-            true => check.name.clone(),
-            false => format!("{} / {}", check.group, check.name),
-        };
-        list = list.child(
-            div()
-                .id(("review-check", ix))
-                .flex()
-                .items_center()
-                .gap_3()
-                .px(px(16.))
-                .h(zrem(36.))
-                .border_b_1()
-                .border_color(border.opacity(0.5))
-                .text_size(zrem(13.))
-                .child(Icon::new(icon).size(px(15.)).text_color(color))
-                .child(div().flex_none().w(zrem(130.)).truncate().child(check.said))
-                .child(div().min_w_0().truncate().child(name))
-                .when(check.required, |d| d.child(pill("Must pass", t.blue, fg)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(zrem(12.))
-                        .text_color(muted)
-                        .child(check.about.clone()),
-                )
-                .when_some(check.url.clone(), |d, url| {
-                    d.cursor_pointer()
-                        .hover(|d| d.bg(muted.opacity(0.08)))
-                        .child(
-                            Icon::new(IconName::ExternalLink)
-                                .size(px(13.))
-                                .text_color(muted),
-                        )
-                        .on_click(move |_, _, cx| cx.open_url(&url))
-                }),
-        );
-    }
-    div()
-        .id("review-checks")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .child(list)
         .into_any_element()
 }
 

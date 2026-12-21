@@ -21,6 +21,7 @@ pub mod open;
 pub mod patch;
 pub mod pull;
 pub mod review;
+pub mod tend;
 
 /// GitHub hands out cards a hundred at a time; a project with more than
 /// this many pages is shown in part, and the board says so.
@@ -963,6 +964,17 @@ fn field(v: &Value) -> Option<Field> {
 }
 
 /// 3.0 as "3", 2.5 as "2.5".
+/// A label as GitHub gives it (`name color`).
+fn label(l: &Value) -> Label {
+    Label {
+        name: text(&l["name"]),
+        color: l["color"]
+            .as_str()
+            .and_then(|c| u32::from_str_radix(c, 16).ok())
+            .unwrap_or(0x8e8e93),
+    }
+}
+
 fn number(v: &Value) -> Option<String> {
     v.as_f64().map(|n| n.to_string())
 }
@@ -1008,15 +1020,7 @@ fn card(v: &Value) -> Option<Card> {
         },
         created: text(&c["createdAt"]),
         updated: text(&c["updatedAt"]),
-        labels: nodes(&c["labels"])
-            .map(|l| Label {
-                name: text(&l["name"]),
-                color: l["color"]
-                    .as_str()
-                    .and_then(|c| u32::from_str_radix(c, 16).ok())
-                    .unwrap_or(0x8e8e93),
-            })
-            .collect(),
+        labels: nodes(&c["labels"]).map(label).collect(),
         people: nodes(&c["assignees"]).map(|p| text(&p["login"])).collect(),
         milestone: c["milestone"]["title"].as_str().map(String::from),
         comments: c["comments"]["totalCount"].as_u64().unwrap_or(0),
@@ -1338,6 +1342,34 @@ impl Gh {
     /// Read one of GitHub's addresses (`repos/…`).
     fn get(&self, path: &str) -> Result<Value, Problem> {
         let (ok, out, err) = self.run(&["api", "--method", "GET", "--hostname", HOST, path], "")?;
+        read_page(ok, &out, &err, self.access.token.as_deref())
+    }
+
+    /// Read one of GitHub's addresses that answers with text, not JSON
+    /// (a job's log).
+    fn get_text(&self, path: &str) -> Result<String, Problem> {
+        let (ok, out, err) = self.run(&["api", "--method", "GET", "--hostname", HOST, path], "")?;
+        match ok {
+            true => Ok(out),
+            false => Err(read_page(ok, &out, &err, self.access.token.as_deref())
+                .err()
+                .unwrap_or_else(|| failure(ok, &out, &err, None))),
+        }
+    }
+
+    /// Change something at one of GitHub's addresses (`POST`, `DELETE`),
+    /// with these fields (`name[]` for each of a list).
+    fn send(&self, method: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value, Problem> {
+        let mut args = vec!["api", "--method", method, "--hostname", HOST, path];
+        let fields: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        for field in &fields {
+            args.extend(["-f", field.as_str()]);
+        }
+        let (ok, out, err) = self.run(&args, "")?;
+        // (Some answer with nothing at all.)
+        if ok && out.trim().is_empty() {
+            return Ok(Value::Null);
+        }
         read_page(ok, &out, &err, self.access.token.as_deref())
     }
 

@@ -151,6 +151,18 @@ pub struct Check {
     /// Merging waits for it.
     pub required: bool,
     pub url: Option<String>,
+    /// The Actions job it is, to read its log.
+    pub job: Option<u64>,
+    /// The workflow run it is of, to run again.
+    pub run: Option<u64>,
+}
+
+/// Someone asked for a review who hasn't given one yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    /// A login, or a team's slug.
+    pub who: String,
+    pub team: bool,
 }
 
 /// What GitHub says about merging it.
@@ -195,8 +207,18 @@ pub struct Pull {
     pub all_checks: bool,
     /// What isn't shown, and why.
     pub notes: Vec<String>,
-    approved: Vec<String>,
-    against: Vec<String>,
+    /// Who has approved it, and who asked for changes, as their latest
+    /// reviews say.
+    pub approved: Vec<String>,
+    pub against: Vec<String>,
+    /// The same asked for a review as `waiting`, to take back.
+    pub asked: Vec<Asked>,
+    pub labels: Vec<super::Label>,
+    /// The login may change it: ask for reviews, make it ready.
+    pub can_change: bool,
+    pub can_label: bool,
+    pub can_close: bool,
+    pub can_reopen: bool,
     merging: Merging,
     /// GitHub's id of it, to merge it.
     pub id: String,
@@ -492,6 +514,7 @@ repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebase
  deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed pullRequest(number:$number){
  id headRef{id} viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge
  viewerCanEditFiles headRepository{nameWithOwner}
+ viewerCanUpdate viewerCanClose viewerCanReopen viewerCanLabel labels(first:50){nodes{name color}}
  autoMergeRequest{mergeMethod enabledBy{login}} title url state isDraft body createdAt author{login}
  baseRefName headRefName headRefOid isCrossRepository headRepositoryOwner{login}
  additions deletions changedFiles mergeable mergeStateStatus reviewDecision
@@ -512,13 +535,13 @@ repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebase
 
 /// The end of both questions that ask for checks.
 const CHECK: &str = "totalCount pageInfo{hasNextPage endCursor} nodes{__typename
- ... on CheckRun{name status conclusion detailsUrl title isRequired(pullRequestNumber:$number)
+ ... on CheckRun{databaseId name status conclusion detailsUrl title isRequired(pullRequestNumber:$number)
   checkSuite{workflowRun{databaseId event workflow{databaseId name}}}}
  ... on StatusContext{context state description targetUrl
   isRequired(pullRequestNumber:$number)}";
 
 /// What a token without `read:org` may not ask for.
-const TEAM: &str = " ... on Team{name}";
+const TEAM: &str = " ... on Team{name slug}";
 
 /// What closes them.
 const END: &str = "}}}}}}}}}";
@@ -822,6 +845,8 @@ fn check(v: &Value) -> Option<Check> {
             about: text(&v["description"]),
             required,
             url: web(&v["targetUrl"]),
+            job: None,
+            run: None,
         });
     }
     let (went, said) = match (v["status"].as_str(), v["conclusion"].as_str()) {
@@ -839,6 +864,7 @@ fn check(v: &Value) -> Option<Check> {
         (Some("IN_PROGRESS"), _) => (Went::Running, "Running"),
         _ => (Went::Running, "Waiting to run"),
     };
+    let run = v["checkSuite"]["workflowRun"]["databaseId"].as_u64();
     Some(Check {
         went,
         said,
@@ -847,6 +873,9 @@ fn check(v: &Value) -> Option<Check> {
         about: text(&v["title"]),
         required,
         url: web(&v["detailsUrl"]),
+        // (Only an Actions job has a log here.)
+        job: run.is_some().then(|| v["databaseId"].as_u64()).flatten(),
+        run,
     })
 }
 
@@ -984,6 +1013,8 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
                     about: String::new(),
                     required: true,
                     url: None,
+                    job: None,
+                    run: None,
                 });
             }
         }
@@ -1012,6 +1043,8 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
                 about: "Waits for a maintainer to let it run".into(),
                 required: false,
                 url: web(&run["url"]),
+                job: None,
+                run: None,
             });
         }
     }
@@ -1078,6 +1111,19 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         checks,
         all_checks: read_all,
         notes,
+        asked: nodes(&v["reviewRequests"])
+            .filter_map(|r| {
+                let who = &r["requestedReviewer"];
+                let team = who["__typename"] == "Team";
+                let who = text_of(&who[if team { "slug" } else { "login" }])?;
+                Some(Asked { who, team })
+            })
+            .collect(),
+        labels: nodes(&v["labels"]).map(super::label).collect(),
+        can_change: v["viewerCanUpdate"] == true,
+        can_label: v["viewerCanLabel"] == true,
+        can_close: v["viewerCanClose"] == true,
+        can_reopen: v["viewerCanReopen"] == true,
         approved: opinions("APPROVED"),
         against: opinions("CHANGES_REQUESTED"),
         auto_merge: v["autoMergeRequest"]["mergeMethod"]
