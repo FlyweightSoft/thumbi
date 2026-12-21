@@ -42,7 +42,11 @@ pub struct Board {
     /// The profile (by id) whose `gh` login reads it; empty: this
     /// computer's own.
     pub profile: String,
-    pub table: bool,
+    /// Shown as cards in columns; else (the default) as a table. (A
+    /// `table` kept by older versions is let go: every board starts as a
+    /// table.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cards: bool,
     /// What the board's columns stand for ([`By::key`]; empty: the
     /// project's status field).
     pub columns: String,

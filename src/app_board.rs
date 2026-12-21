@@ -143,7 +143,7 @@ impl BoardPage {
             })
             .collect();
         self.shown = cards.len();
-        let key = if board.table {
+        let key = if !board.cards {
             self.sort_cards(&project, &mut cards);
             &board.groups
         } else {
@@ -151,10 +151,10 @@ impl BoardPage {
         };
         let by = match project.by(key) {
             // (Columns of nothing would be one long list.)
-            By::Nothing if !board.table => project.by(""),
+            By::Nothing if board.cards => project.by(""),
             by => by,
         };
-        self.groups = Rc::new(project.groups(&by, &cards, !board.table));
+        self.groups = Rc::new(project.groups(&by, &cards, board.cards));
     }
 
     fn sort_cards(&self, project: &Project, cards: &mut [usize]) {
@@ -860,49 +860,14 @@ impl ThumbiApp {
     /// The menu that changes a card's status.
     fn status_menu(&self, page: &BoardPage, card: &Card, muted: Hsla) -> Option<AnyElement> {
         let project = page.project.as_ref()?;
-        let field = project.changeable().filter(|_| card.kind != Kind::Hidden)?;
-        let current = card.value(&field.name).map(String::from);
-        let none = By::Field(field.name.clone()).none();
-        let color = current
-            .as_ref()
-            .and_then(|c| field.options.iter().flatten().find(|(name, _)| name == c))
-            .map_or(muted, |(_, c)| rgb(*c).into());
         let saving = page.saving.contains(&card.id);
-        let mut choices: Vec<(String, Option<String>)> = field
-            .ids
-            .iter()
-            .map(|(name, _)| (name.clone(), Some(name.clone())))
-            .collect();
-        choices.push((none.clone(), None));
-        let id = card.id.clone();
-        Some(
-            Button::new("board-card-status")
-                .outline()
-                .min_w(px(150.))
-                .tooltip("Change its status on GitHub")
-                .child(match saving {
-                    true => Spinner::new().small().into_any_element(),
-                    false => dot(color).into_any_element(),
-                })
-                .child(current.clone().unwrap_or(none))
-                .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (label, to) in &choices {
-                        let (id, to) = (id.clone(), to.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(to == current)
-                                .on_click(move |_, window, cx| {
-                                    let (id, to) = (id.clone(), to.clone());
-                                    with_app(app_of(window, cx), cx, |this, cx| {
-                                        this.set_card_status(id, to, cx)
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
+        status_picker(
+            project,
+            card,
+            saving,
+            "board-card-status".into(),
+            muted,
+            |b| b.outline().min_w(px(150.)),
         )
     }
 
@@ -1525,7 +1490,7 @@ impl ThumbiApp {
             }
             .into_any_element();
         };
-        let cards = if board.table {
+        let cards = if !board.cards {
             self.render_table(&project, page, cx)
         } else {
             self.render_columns(&project, page, cx)
@@ -1630,25 +1595,25 @@ impl ThumbiApp {
         let (muted, primary) = (t.muted_foreground, t.primary);
         let mut views = crate::ui::segmented(cx);
         for (id, label, table) in [
-            ("board-view", "Board", false),
             ("board-view-table", "Table", true),
+            ("board-view", "Cards", false),
         ] {
             views = views.child(
-                crate::ui::segment(id, label, board.table == table, cx).on_click(
-                    cx.listener(move |this, _, _, cx| this.set_board(|b| b.table = table, cx)),
+                crate::ui::segment(id, label, !board.cards == table, cx).on_click(
+                    cx.listener(move |this, _, _, cx| this.set_board(|b| b.cards = !table, cx)),
                 ),
             );
         }
-        let by = project.by(if board.table {
+        let by = project.by(if !board.cards {
             &board.groups
         } else {
             &board.columns
         });
         let mut choices = project.choices();
-        if board.table {
+        if !board.cards {
             choices.push(By::Nothing);
         }
-        let (current, table) = (by.clone(), board.table);
+        let (current, table) = (by.clone(), !board.cards);
         let by = Button::new("board-by")
             .toolbar()
             .outline()
@@ -1761,21 +1726,33 @@ impl ThumbiApp {
         if let Some(at) = page.read_at {
             said.push_str(&format!(" · read {}", at.format("%H:%M")));
         }
-        // How a status is changed, while the columns are the statuses.
-        let hint = (!board.table
-            && project
-                .changeable()
-                .is_some_and(|f| project.by(&board.columns) == By::Field(f.name.clone())))
-        .then(|| {
-            div()
+        // How a status is changed: dragging, while the columns are the
+        // statuses; else a way back to them.
+        let status = project.changeable().map(|f| f.name.clone());
+        let hint = status.filter(|_| board.cards).map(|name| {
+            let line = div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap_1()
                 .text_size(zrem(12.))
-                .text_color(muted)
-                .child(Icon::new(IconName::Move).size(px(13.)))
-                .child("Drag a card to change its status")
+                .text_color(muted);
+            if project.by(&board.columns) == By::Field(name.clone()) {
+                line.child(Icon::new(IconName::Move).size(px(13.)))
+                    .child("Drag a card to another column to change its status")
+                    .into_any_element()
+            } else {
+                Button::new("board-status-columns")
+                    .toolbar()
+                    .outline()
+                    .icon(Icon::new(IconName::Move).size(px(13.)))
+                    .label(format!("Columns by {name}, to drag cards"))
+                    .tooltip(format!("Dragging a card changes its {name}"))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_board(|b| b.columns.clear(), cx)),
+                    )
+                    .into_any_element()
+            }
         });
         div()
             .flex_none()
@@ -1994,6 +1971,7 @@ impl ThumbiApp {
         let list = {
             let (project, groups) = (project.clone(), page.groups.clone());
             let (open, app) = (page.card.clone(), cx.entity());
+            let saving = page.saving.clone();
             let mut list = uniform_list("board-table", rows.len(), move |range, _, cx| {
                 range
                     .map(|row| match rows[row] {
@@ -2025,7 +2003,8 @@ impl ThumbiApp {
                         (_, Some(ix)) => {
                             let card = &project.cards[ix];
                             let selected = open.as_ref() == Some(&card.id);
-                            table_row(&project, card, row, selected, &app, cx)
+                            let saving = saving.contains(&card.id);
+                            table_row(&project, card, row, selected, saving, &app, cx)
                         }
                     })
                     .collect::<Vec<_>>()
@@ -2388,6 +2367,60 @@ fn table_width() -> Pixels {
 }
 
 /// A table cell of this width, or of what is left.
+/// A card's status, as a button whose menu changes it on GitHub: its
+/// colour's dot (a spinner while it is saved), the status, a caret. None
+/// where it can't be changed here.
+fn status_picker(
+    project: &Project,
+    card: &Card,
+    saving: bool,
+    id: ElementId,
+    muted: Hsla,
+    style: fn(Button) -> Button,
+) -> Option<AnyElement> {
+    let field = project.changeable().filter(|_| card.kind != Kind::Hidden)?;
+    let current = card.value(&field.name).map(String::from);
+    let none = By::Field(field.name.clone()).none();
+    let color = current
+        .as_ref()
+        .and_then(|c| field.options.iter().flatten().find(|(name, _)| name == c))
+        .map_or(muted, |(_, c)| rgb(*c).into());
+    let mut choices: Vec<(String, Option<String>)> = field
+        .ids
+        .iter()
+        .map(|(name, _)| (name.clone(), Some(name.clone())))
+        .collect();
+    choices.push((none.clone(), None));
+    let card = card.id.clone();
+    Some(
+        style(Button::new(id))
+            .tooltip("Change its status on GitHub")
+            .child(match saving {
+                true => Spinner::new().small().into_any_element(),
+                false => dot(color).into_any_element(),
+            })
+            .child(current.clone().unwrap_or(none))
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (label, to) in &choices {
+                    let (id, to) = (card.clone(), to.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .checked(to == current)
+                            .on_click(move |_, window, cx| {
+                                let (id, to) = (id.clone(), to.clone());
+                                with_app(app_of(window, cx), cx, |this, cx| {
+                                    this.set_card_status(id, to, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element(),
+    )
+}
+
 fn cell(width: f32) -> Div {
     let d = div().truncate();
     match width {
@@ -2550,6 +2583,7 @@ fn table_row(
     card: &Card,
     row: usize,
     selected: bool,
+    saving: bool,
     app: &Entity<ThumbiApp>,
     cx: &App,
 ) -> AnyElement {
@@ -2594,18 +2628,35 @@ fn table_row(
                 .text_size(zrem(14.))
                 .text_color(fg)
                 .child(card.title.clone()),
-            Column::Status => cell
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .children(status.clone().map(|(name, color)| {
+            // (A menu to change it, where it can be; its click isn't the
+            // row's.)
+            Column::Status => match status_picker(
+                project,
+                card,
+                saving,
+                ElementId::from(("board-row-status", row)),
+                muted,
+                |b| b.ghost().small(),
+            ) {
+                Some(picker) => cell.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(dot(color))
-                        .child(name)
-                })),
+                        .id(("board-row-status-cell", row))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(picker),
+                ),
+                None => cell
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(status.clone().map(|(name, color)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(dot(color))
+                            .child(name)
+                    })),
+            },
             Column::Priority => cell.flex().children(
                 project
                     .priority(card)
