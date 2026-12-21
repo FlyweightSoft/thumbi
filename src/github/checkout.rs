@@ -131,6 +131,8 @@ pub struct Branch {
     /// Of those, the ones not pushed yet; all of them with no upstream.
     pub unpushed: u32,
     pub upstream: bool,
+    /// Commits on its upstream it hasn't got, as last fetched.
+    pub behind: u32,
     /// Changes not committed (a pull request leaves them out).
     pub changes: bool,
     /// What its commits say, the newest first: the title and the rest.
@@ -226,9 +228,9 @@ pub fn branch(folder: &Path) -> Option<Branch> {
             .unwrap_or(0)
     };
     let ahead = count(&format!("{remote}/{base}..HEAD"));
-    let unpushed = match &upstream {
-        Some(_) => count("@{upstream}..HEAD"),
-        None => ahead,
+    let (unpushed, behind) = match &upstream {
+        Some(_) => (count("@{upstream}..HEAD"), count("HEAD..@{upstream}")),
+        None => (ahead, 0),
     };
     let log = git(
         folder,
@@ -257,7 +259,55 @@ pub fn branch(folder: &Path) -> Option<Branch> {
         ahead,
         unpushed,
         upstream: upstream.is_some(),
+        behind,
         commits,
+    })
+}
+
+impl Branch {
+    /// It has commits to push and its upstream none it lacks (or it has no
+    /// upstream yet, and isn't the base).
+    pub fn can_push(&self) -> bool {
+        self.unpushed > 0 && self.behind == 0 && (self.upstream || self.name != self.base)
+    }
+
+    /// Its upstream has new commits and it has none of its own to push, so
+    /// they come in without a merge.
+    pub fn can_pull(&self) -> bool {
+        self.upstream && self.behind > 0 && self.unpushed == 0
+    }
+
+    /// Both: that is for a merge or a rebase, in a terminal.
+    pub fn diverged(&self) -> bool {
+        self.upstream && self.behind > 0 && self.unpushed > 0
+    }
+}
+
+/// Ask the remote what is new, without changing the branch. Nothing waits
+/// for a password; a remote that is slow or asks gives up.
+pub fn fetch(folder: &Path, remote: &str) -> Result<(), String> {
+    git_as(
+        folder,
+        &["fetch", "--quiet", "--no-tags", "--prune", remote],
+        &[
+            (
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=10",
+            ),
+            ("GIT_HTTP_LOW_SPEED_LIMIT", "1000"),
+            ("GIT_HTTP_LOW_SPEED_TIME", "20"),
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Bring in the upstream's new commits, only where no merge is needed.
+pub fn pull(folder: &Path, branch: &Branch) -> Result<String, String> {
+    git(folder, &["pull", "--ff-only", "--no-rebase", "--quiet"])
+        .map_err(|why| format!("{} wasn't pulled: {why}", branch.name))?;
+    Ok(match branch.behind {
+        1 => format!("1 new commit is pulled into {}.", branch.name),
+        n => format!("{n} new commits are pulled into {}.", branch.name),
     })
 }
 
@@ -609,6 +659,45 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_behind_its_upstream_is_pulled_and_one_ahead_pushed() {
+        let (root, clone) = setup("behind");
+        let other = root.join("other");
+        let hub = root.join("hub.git");
+        run(&root, &["clone", "-q", hub.to_str().unwrap(), "other"]);
+        let github = "git@github.com:acme/app.git";
+        let alias = format!("url.{}.insteadOf", hub.display());
+        run(&clone, &["config", &alias, github]);
+        run(&clone, &["remote", "set-url", "origin", github]);
+        // Someone else pushes to main: once fetched, it is behind.
+        commit(&other, "e.txt", "5\n", "Elsewhere");
+        run(&other, &["push", "-q", "origin", "main"]);
+        assert_eq!(branch(&clone).unwrap().behind, 0);
+        fetch(&clone, "origin").unwrap();
+        let b = branch(&clone).unwrap();
+        assert_eq!((b.behind, b.unpushed), (1, 0));
+        assert!(b.can_pull() && !b.can_push() && !b.diverged());
+        assert_eq!(
+            pull(&clone, &b).unwrap(),
+            "1 new commit is pulled into main."
+        );
+        let b = branch(&clone).unwrap();
+        assert_eq!((b.behind, b.unpushed), (0, 0));
+        // One of its own: to push.
+        commit(&clone, "f.txt", "6\n", "Here");
+        let b = branch(&clone).unwrap();
+        assert!(b.can_push() && !b.can_pull());
+        // And one more elsewhere: both ways, for a terminal.
+        commit(&other, "g.txt", "7\n", "There");
+        run(&other, &["pull", "-q", "--no-rebase", "origin", "main"]);
+        run(&other, &["push", "-q", "origin", "main"]);
+        fetch(&clone, "origin").unwrap();
+        let b = branch(&clone).unwrap();
+        assert!(b.diverged() && !b.can_pull() && !b.can_push());
+        assert!(pull(&clone, &b).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn one_commit_gives_its_title_and_message() {
         let b = Branch {
             name: "fix/login".into(),
@@ -618,6 +707,7 @@ mod tests {
             ahead: 1,
             unpushed: 0,
             upstream: true,
+            behind: 0,
             changes: false,
             commits: vec![("Fix the login loop".into(), "On Safari.".into())],
         };

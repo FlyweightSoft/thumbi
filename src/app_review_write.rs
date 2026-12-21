@@ -103,6 +103,14 @@ impl ThumbiApp {
         else {
             return;
         };
+        if page.scope != super::Scope::All {
+            self.toast(
+                false,
+                "Comments go on all the changes: pick All Changes to comment on these lines.",
+            );
+            cx.notify();
+            return;
+        }
         let Some(patch) = &file.lines else {
             self.toast(false, "GitHub sent no changes of this file to comment on.");
             cx.notify();

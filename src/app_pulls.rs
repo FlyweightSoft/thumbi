@@ -400,6 +400,28 @@ impl ThumbiApp {
             return;
         };
         let links = w.code.clone();
+        // (What is new on GitHub, now and then: "3 behind" needs it.)
+        let now = std::time::Instant::now();
+        let stale = |path: &str| {
+            self.fetched
+                .get(path)
+                .is_none_or(|at| now.duration_since(*at) > FETCH_EVERY)
+        };
+        let mut fetch: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for link in &links {
+            for folder in link.folders() {
+                let path = folder.to_string_lossy().to_string();
+                if stale(&path) {
+                    fetch.insert(path);
+                }
+            }
+            if stale(&link.path) {
+                fetch.insert(link.path.clone());
+            }
+        }
+        for path in &fetch {
+            self.fetched.insert(path.clone(), now);
+        }
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let (read, listed) = cx
                 .background_executor()
@@ -423,7 +445,14 @@ impl ThumbiApp {
                     let read = paths
                         .into_iter()
                         .map(|p| {
-                            let branch = checkout::branch(std::path::Path::new(&p));
+                            let folder = std::path::Path::new(&p);
+                            if fetch.contains(&p)
+                                && let Some(b) = checkout::branch(folder)
+                            {
+                                // (Offline or refused: what was known stays.)
+                                let _ = checkout::fetch(folder, &b.remote);
+                            }
+                            let branch = checkout::branch(folder);
                             (p, branch)
                         })
                         .collect::<Vec<_>>();
@@ -465,6 +494,11 @@ impl ThumbiApp {
         if branch.unpushed > 0 && branch.upstream {
             said.push_str(&format!(" · {} not pushed", branch.unpushed));
         }
+        if branch.behind > 0 {
+            said.push_str(&format!(" · {} behind", branch.behind));
+        }
+        let syncing = self.syncing.contains(path);
+        let (pull_at, push_at) = (path.to_string(), path.to_string());
         let asking = self.pr_form.as_ref().is_some_and(|f| f.path == path);
         let at = path.to_string();
         Some(
@@ -524,6 +558,64 @@ impl ThumbiApp {
                         }))
                     },
                 )
+                .when(branch.can_pull(), |d| {
+                    d.child(
+                        Button::new(("ws-code-git-pull", ix))
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::ArrowDown).size(px(13.)))
+                            .label("Pull")
+                            .tooltip(format!(
+                                "Bring in {} from GitHub (no merge needed)",
+                                count_of(branch.behind, "new commit")
+                            ))
+                            .loading(syncing)
+                            .disabled(syncing)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.sync_branch(&pull_at, true, cx)
+                            })),
+                    )
+                })
+                .when(branch.can_push(), |d| {
+                    d.child(
+                        Button::new(("ws-code-git-push", ix))
+                            .small()
+                            .outline()
+                            .icon(Icon::new(IconName::ArrowUp).size(px(13.)))
+                            .label("Push")
+                            .tooltip(format!(
+                                "Send {} to GitHub",
+                                count_of(branch.unpushed, "commit")
+                            ))
+                            .loading(syncing)
+                            .disabled(syncing)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.sync_branch(&push_at, false, cx)
+                            })),
+                    )
+                })
+                .when(branch.diverged(), |d| {
+                    d.child(
+                        div()
+                            .id(("ws-code-diverged", ix))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(zrem(12.))
+                            .text_color(cx.theme().warning)
+                            .child(Icon::new(IconName::TriangleAlert).size(px(13.)))
+                            .child("Both changed")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "It has commits of its own and GitHub has new ones: \
+                                     merge or rebase them in a terminal or your editor.",
+                                )
+                                .build(window, cx)
+                            }),
+                    )
+                })
                 .when(
                     branch.offers_pull() && !asking && self.pull_of(branch).is_none(),
                     |d| {
@@ -545,6 +637,45 @@ impl ThumbiApp {
                     },
                 ),
         )
+    }
+
+    /// Pull a linked folder's branch from GitHub, or push it there.
+    fn sync_branch(&mut self, path: &str, pull: bool, cx: &mut Context<Self>) {
+        let Some(branch) = self.branches.get(path).cloned().flatten() else {
+            return;
+        };
+        if !self.syncing.insert(path.to_string()) {
+            return;
+        }
+        cx.notify();
+        let at = path.to_string();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let folder = std::path::PathBuf::from(&at);
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    match pull {
+                        true => checkout::pull(&folder, &branch),
+                        false => checkout::push(&folder, &branch).map(|()| {
+                            format!(
+                                "{} is pushed to GitHub.",
+                                count_of(branch.unpushed, "commit")
+                            )
+                        }),
+                    }
+                })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                this.syncing.remove(&at);
+                match done {
+                    Ok(said) => this.toast(true, said),
+                    Err(why) => this.toast(false, why),
+                }
+                this.load_branches(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Ask what the pull request is to say.
@@ -2216,6 +2347,17 @@ fn pull_row(
             })
         })
         .into_any_element()
+}
+
+/// How often a linked folder's remote is asked what is new.
+const FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// "1 commit", "3 commits".
+fn count_of(n: u32, one: &str) -> String {
+    match n {
+        1 => format!("1 {one}"),
+        n => format!("{n} {one}s"),
+    }
 }
 
 #[cfg(test)]

@@ -165,6 +165,16 @@ pub struct Asked {
     pub team: bool,
 }
 
+/// One of its commits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub oid: String,
+    pub short: String,
+    pub title: String,
+    pub author: String,
+    pub when: String,
+}
+
 /// What GitHub says about merging it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Merging {
@@ -248,6 +258,10 @@ pub struct Pull {
     /// name there.
     pub head_repo: Option<String>,
     pub head_branch: String,
+    /// Its commits, the oldest first (the first hundred).
+    pub history: Vec<Commit>,
+    /// The commit the login's last review was of, if it reviewed it.
+    pub reviewed_at: Option<String>,
 }
 
 /// A way to merge a pull request.
@@ -524,7 +538,9 @@ repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebase
  reviewRequests(first:20){nodes{requestedReviewer{__typename
   ... on User{login} ... on Team{name} ... on Bot{login} ... on Mannequin{login}}}}
  comments(last:100){totalCount nodes{author{login} body createdAt}}
- reviews(last:100){totalCount nodes{author{login} body createdAt state}}
+ reviews(last:100){totalCount nodes{author{login} body createdAt state commit{oid}}}
+ history:commits(first:100){totalCount nodes{commit{oid abbreviatedOid messageHeadline
+  committedDate author{name user{login}}}}}
  reviewThreads(first:100){totalCount nodes{id viewerCanReply viewerCanResolve viewerCanUnresolve
   path line startLine originalLine originalStartLine
   diffSide subjectType isResolved isOutdated
@@ -793,6 +809,38 @@ pub fn files(source: &Source, pull: &Pull) -> Result<Option<Files>, Problem> {
 }
 
 /// The whole of one file, in the version listed.
+/// The changes of one commit (`from` none), or from one commit to
+/// another, as GitHub compares them.
+pub fn files_between(
+    source: &Source,
+    place: &Place,
+    from: Option<&str>,
+    to: &str,
+) -> Result<Files, Problem> {
+    // (Only a name that fits in the address as it is.)
+    let id = |oid: &str| !oid.is_empty() && oid.chars().all(|c| c.is_ascii_alphanumeric());
+    if !id(to) || from.is_some_and(|f| !id(f)) {
+        return Err(Problem::Other(
+            "GitHub doesn't say which commit it is.".into(),
+        ));
+    }
+    let Place { owner, repo, .. } = place;
+    let found = Gh::new(source)?.get(&match from {
+        None => format!("repos/{owner}/{repo}/commits/{to}"),
+        Some(from) => format!("repos/{owner}/{repo}/compare/{from}...{to}"),
+    })?;
+    let files: Vec<File> = found["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(file)
+        .collect();
+    Ok(Files {
+        total: files.len() as u64,
+        files,
+    })
+}
+
 pub fn whole_file(source: &Source, place: &Place, file: &File) -> Result<String, Problem> {
     if file.sha.is_empty() || !file.sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(Problem::Other(
@@ -952,7 +1000,15 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
             comment: comment(c),
         })
         .collect();
+    let mut reviewed_at = None;
     for review in nodes(&v["reviews"]) {
+        if review["state"] != "PENDING"
+            && review["author"]["login"].as_str() == Some(login.as_str())
+            && let Some(oid) = text_of(&review["commit"]["oid"])
+        {
+            // (The last one: they come oldest first.)
+            reviewed_at = Some(oid);
+        }
         let verdict = match review["state"].as_str() {
             Some("APPROVED") => Verdict::Approved,
             Some("CHANGES_REQUESTED") => Verdict::Changes,
@@ -1136,6 +1192,21 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         can_edit: v["viewerCanEditFiles"] == true,
         head_repo: text_of(&v["headRepository"]["nameWithOwner"]),
         head_branch: text(&v["headRefName"]),
+        history: nodes(&v["history"])
+            .filter_map(|n| {
+                let c = &n["commit"];
+                Some(Commit {
+                    oid: text_of(&c["oid"])?,
+                    short: text(&c["abbreviatedOid"]),
+                    title: text(&c["messageHeadline"]),
+                    author: text_of(&c["author"]["user"]["login"])
+                        .or_else(|| text_of(&c["author"]["name"]))
+                        .unwrap_or_else(|| "someone".into()),
+                    when: text(&c["committedDate"]),
+                })
+            })
+            .collect(),
+        reviewed_at,
         merging: Merging {
             conflicts: v["mergeable"] == "CONFLICTING" || v["mergeStateStatus"] == "DIRTY",
             status: text(&v["mergeStateStatus"]),
@@ -1215,9 +1286,45 @@ fn read_blob(v: &Value) -> Result<String, Problem> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A pull request with these commits, the oldest first, and the
+    /// login's last review of the first.
+    pub(crate) fn sample_with_commits(oids: &[&str]) -> Pull {
+        let nodes: Vec<Value> = oids
+            .iter()
+            .map(|oid| {
+                json!({"commit": {"oid": oid, "abbreviatedOid": oid,
+                    "messageHeadline": format!("Commit {oid}"),
+                    "committedDate": "2026-12-01T00:00:00Z",
+                    "author": {"name": "Ann", "user": null}}})
+            })
+            .collect();
+        let first = oids.first().copied().unwrap_or_default();
+        sample(|v| {
+            v["history"] = json!({"totalCount": oids.len(), "nodes": nodes});
+            v["reviews"]["nodes"].as_array_mut().unwrap().push(
+                json!({"author": {"login": "me"}, "body": "", "state": "COMMENTED",
+                    "createdAt": "2026-12-04T00:00:00Z", "commit": {"oid": first}}),
+            );
+        })
+    }
+
+    #[test]
+    fn reads_its_commits_and_what_the_login_reviewed_last() {
+        let p = sample_with_commits(&["a1", "b2"]);
+        let read: Vec<_> = p
+            .history
+            .iter()
+            .map(|c| (c.oid.as_str(), c.author.as_str()))
+            .collect();
+        assert_eq!(read, [("a1", "Ann"), ("b2", "Ann")]);
+        assert_eq!(p.reviewed_at.as_deref(), Some("a1"));
+        // (Someone else's, or one not sent, isn't the login's review.)
+        assert_eq!(sample(|_| {}).reviewed_at, None);
+    }
 
     #[test]
     fn merging_is_offered_as_the_repository_allows() {

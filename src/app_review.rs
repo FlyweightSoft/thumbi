@@ -18,8 +18,11 @@ use crate::github::review::{self as said_back, Event};
 use gpui_kit::component::input::TextareaState;
 use write::Writing;
 
+#[path = "app_review_commits.rs"]
+mod commits;
 #[path = "app_review_tend.rs"]
 mod tending;
+use commits::Scope;
 #[path = "app_review_write.rs"]
 mod write;
 use super::*;
@@ -161,6 +164,12 @@ pub(super) struct ReviewPage {
     open_only: bool,
     /// The discussion last jumped to.
     at_thread: Option<usize>,
+    /// Which of the changes show: all, one commit's, or since a review.
+    scope: Scope,
+    /// All of its changes, as last read, while others show.
+    pr_files: Option<Arc<Files>>,
+    /// The changes picked are being read.
+    scope_loading: bool,
 }
 
 impl ReviewPage {
@@ -198,6 +207,7 @@ impl ReviewPage {
             let threads = self
                 .pull
                 .iter()
+                .filter(|p| commits::threads_fit(&self.scope, p))
                 .flat_map(|p| p.threads.iter().enumerate())
                 .filter(|(_, t)| t.path == file.path && !t.outdated)
                 .filter_map(|(tix, t)| Some((line_of(&lines, t)?, tix)))
@@ -238,7 +248,25 @@ impl ReviewPage {
     /// Take what was read as what is shown.
     fn show(&mut self, read: Read, cx: &App) {
         let (pull, files) = read;
+        let same_head = self.pull.as_ref().is_some_and(|p| p.head == pull.head);
         self.take_pull(pull);
+        self.newer = None;
+        self.pr_files = Some(files.clone());
+        // (One commit's, or since a review, stay while nothing new came.)
+        let files = match (&self.scope, self.files.clone()) {
+            (Scope::All, _) => files,
+            (_, Some(shown)) if same_head => shown,
+            _ => {
+                self.scope = Scope::All;
+                self.scope_loading = false;
+                files
+            }
+        };
+        self.put_files(files, cx);
+    }
+
+    /// Show these changes: the open file stays open if it is among them.
+    fn put_files(&mut self, files: Arc<Files>, cx: &App) {
         // (A file read whole was of the version before.)
         let same = |path: &String| {
             let sha = |files: &Files| {
@@ -251,7 +279,6 @@ impl ReviewPage {
         self.whole.retain(|path, _| kept.contains(path));
         self.unfolded.retain(|path| kept.contains(path));
         self.files = Some(files);
-        self.newer = None;
         self.list(cx);
         if self.file().is_none() {
             self.file = None;
@@ -509,13 +536,14 @@ fn copied(lines: &[Line], picked: (usize, usize)) -> Vec<&str> {
         .collect()
 }
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 11] = [
     ("J / K", "Next / previous file"),
     (
         "N / P",
         "Next / previous change (in Conversation: discussion)",
     ),
     ("D / ⇧D", "Next / previous open discussion"),
+    ("] / [", "Next / previous commit, alone"),
     ("/", "Find a file or text in the changes"),
     ("W", "Whole file, or only its changes"),
     ("1 2 3", "Changes, Conversation, Checks"),
@@ -670,6 +698,9 @@ impl ThumbiApp {
             tending: Default::default(),
             open_only: false,
             at_thread: None,
+            scope: Scope::All,
+            pr_files: None,
+            scope_loading: false,
         });
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -1599,6 +1630,10 @@ impl ThumbiApp {
     }
 
     fn show_thread(&mut self, tix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // (Its lines are among all the changes.)
+        if self.review.as_ref().is_some_and(|p| p.scope != Scope::All) {
+            self.set_scope(Scope::All, cx);
+        }
         let Some(page) = &mut self.review else {
             return;
         };
@@ -1643,7 +1678,7 @@ impl ThumbiApp {
             return;
         }
         let typed = ks.key_char.as_deref().unwrap_or(&ks.key);
-        if !"jJkKnNpPdDwWcC/?123".contains(typed) {
+        if !"jJkKnNpPdDwWcC/?123[]".contains(typed) {
             return;
         }
         // (The comment that has the focus may go with what is shown next.)
@@ -1659,6 +1694,8 @@ impl ThumbiApp {
             "p" | "P" if page.tab == Tab::Talk => self.step_discussion(false, window, cx),
             "n" | "N" => self.step_change(true, cx),
             "p" | "P" => self.step_change(false, cx),
+            "]" => self.step_commit(true, cx),
+            "[" => self.step_commit(false, cx),
             "d" => self.step_discussion(true, window, cx),
             "D" => self.step_discussion(false, window, cx),
             "w" | "W" => self.unfold_file(cx),
@@ -2250,6 +2287,17 @@ impl ThumbiApp {
             format!("Read {read} of {}", count(f.files.len(), "file"))
         });
         let unread = page.unread_only;
+        let all = page.scope == Scope::All;
+        // (A commit's own, when one shows.)
+        let (added, removed) = match files.filter(|_| !all) {
+            Some(f) => f
+                .files
+                .iter()
+                .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed)),
+            None => (pull.added, pull.removed),
+        };
+        let read = read.filter(|_| all);
+        let menu = self.scope_menu(page, pull, cx);
         div()
             .flex_1()
             .min_w_0()
@@ -2257,17 +2305,18 @@ impl ThumbiApp {
             .items_center()
             .gap_2()
             .text_size(zrem(12.))
+            .child(menu)
             .child(
                 div()
                     .flex_none()
                     .text_color(green)
-                    .child(format!("+{}", pull.added)),
+                    .child(format!("+{added}")),
             )
             .child(
                 div()
                     .flex_none()
                     .text_color(red)
-                    .child(format!("−{}", pull.removed)),
+                    .child(format!("−{removed}")),
             )
             .child(div().flex_1())
             .children(read.map(|read| {
@@ -2389,7 +2438,11 @@ impl ThumbiApp {
         };
         let left_out = files.total.saturating_sub(files.files.len() as u64);
         let mut comments: HashMap<&str, usize> = HashMap::new();
-        for thread in page.pull.iter().flat_map(|p| &p.threads) {
+        let fit = page
+            .pull
+            .iter()
+            .filter(|p| commits::threads_fit(&page.scope, p));
+        for thread in fit.flat_map(|p| &p.threads) {
             *comments.entry(&thread.path).or_default() += thread.total.max(1) as usize;
         }
         let comments: Rc<Vec<usize>> = Rc::new(
@@ -2570,6 +2623,7 @@ impl ThumbiApp {
                 .when(
                     picked > 0
                         && file.lines.is_some()
+                        && page.scope == Scope::All
                         && !matches!(page.writing, Some((Writing::Line { .. }, _))),
                     |d| {
                         d.child(
@@ -2680,6 +2734,7 @@ impl ThumbiApp {
         let threads: Vec<(usize, &Thread)> = page
             .pull
             .iter()
+            .filter(|p| commits::threads_fit(&page.scope, p))
             .flat_map(|p| p.threads.iter().enumerate())
             .filter(|(_, t)| t.path == file.path && !t.outdated)
             .collect();

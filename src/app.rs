@@ -514,6 +514,10 @@ pub struct ThumbiApp {
     counting_pulls: bool,
     /// The branches of the open workspace's linked folders, by path.
     branches: std::collections::HashMap<String, Option<crate::github::checkout::Branch>>,
+    /// When each linked folder's remote was last fetched, by path.
+    fetched: std::collections::HashMap<String, std::time::Instant>,
+    /// Linked folders being pulled or pushed, by path.
+    syncing: std::collections::HashSet<String>,
     /// The folders each linked workspace file lists, by its path: as last
     /// read with the branches.
     listed_folders: std::collections::HashMap<String, Vec<String>>,
@@ -668,6 +672,8 @@ impl ThumbiApp {
             pull_counts: Default::default(),
             counting_pulls: false,
             branches: Default::default(),
+            fetched: Default::default(),
+            syncing: Default::default(),
             listed_folders: Default::default(),
             pr_form: None,
             review_drafts: Default::default(),
