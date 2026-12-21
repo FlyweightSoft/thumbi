@@ -66,7 +66,7 @@ struct Shown {
 }
 
 /// A part of the conversation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Item {
     Description,
     Said(usize),
@@ -157,6 +157,10 @@ pub(super) struct ReviewPage {
     focus: FocusHandle,
     /// Logs, reviewers, labels and the rest being looked after.
     tending: tending::Tending,
+    /// The conversation shows only discussions that aren't resolved.
+    open_only: bool,
+    /// The discussion last jumped to.
+    at_thread: Option<usize>,
 }
 
 impl ReviewPage {
@@ -268,7 +272,7 @@ impl ReviewPage {
     }
 
     fn take_pull(&mut self, pull: Arc<Pull>) {
-        let now = items(&pull);
+        let now = items(&pull, self.open_only);
         // What is at the top stays there, wherever it is in the list now.
         let at = self.talk.logical_scroll_top();
         let top = self.pull.as_ref().and_then(|old| {
@@ -396,9 +400,12 @@ fn line_of(lines: &[Line], thread: &Thread) -> Option<usize> {
 }
 
 /// The conversation from top to bottom.
-fn items(pull: &Pull) -> Vec<Item> {
-    let mut out = vec![Item::Description];
-    out.extend((0..pull.said.len()).map(Item::Said));
+fn items(pull: &Pull, open_only: bool) -> Vec<Item> {
+    let mut out = Vec::new();
+    if !open_only {
+        out.push(Item::Description);
+        out.extend((0..pull.said.len()).map(Item::Said));
+    }
     let group = |heading: &'static str, keep: fn(&Thread) -> bool| {
         let found: Vec<Item> = (0..pull.threads.len())
             .filter(|&ix| keep(&pull.threads[ix]))
@@ -411,9 +418,38 @@ fn items(pull: &Pull) -> Vec<Item> {
     };
     out.extend(group("Open discussions", |t| !t.resolved && !t.outdated));
     out.extend(group("On older code", |t| !t.resolved && t.outdated));
-    out.extend(group("Resolved", |t| t.resolved));
+    if !open_only {
+        out.extend(group("Resolved", |t| t.resolved));
+    }
     out.push(Item::Write);
     out
+}
+
+/// The discussions not resolved yet, in the order the conversation shows
+/// them: those on the code as it is, then those on older code.
+fn open_threads(pull: &Pull) -> Vec<usize> {
+    let open = |outdated: bool| {
+        (0..pull.threads.len())
+            .filter(move |&ix| !pull.threads[ix].resolved && pull.threads[ix].outdated == outdated)
+    };
+    open(false).chain(open(true)).collect()
+}
+
+/// The one after `at` (or before it), round to the start again. With none
+/// jumped to yet, the first (or the last).
+fn next_thread(order: &[usize], at: Option<usize>, forward: bool) -> Option<usize> {
+    let n = order.len();
+    if n == 0 {
+        return None;
+    }
+    let here = at.and_then(|at| order.iter().position(|&t| t == at));
+    let ix = match (here, forward) {
+        (Some(i), true) => (i + 1) % n,
+        (Some(i), false) => (i + n - 1) % n,
+        (None, true) => 0,
+        (None, false) => n - 1,
+    };
+    Some(order[ix])
 }
 
 /// What a part of the conversation is, wherever it stands.
@@ -473,9 +509,13 @@ fn copied(lines: &[Line], picked: (usize, usize)) -> Vec<&str> {
         .collect()
 }
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 10] = [
     ("J / K", "Next / previous file"),
-    ("N / P", "Next / previous change"),
+    (
+        "N / P",
+        "Next / previous change (in Conversation: discussion)",
+    ),
+    ("D / ⇧D", "Next / previous open discussion"),
     ("/", "Find a file or text in the changes"),
     ("W", "Whole file, or only its changes"),
     ("1 2 3", "Changes, Conversation, Checks"),
@@ -628,6 +668,8 @@ impl ThumbiApp {
             width: Rc::default(),
             focus,
             tending: Default::default(),
+            open_only: false,
+            at_thread: None,
         });
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -1526,6 +1568,36 @@ impl ThumbiApp {
         cx.notify();
     }
 
+    /// Go to the next open discussion (or the one before): on the
+    /// Changes tab at its lines, where it has them, otherwise in the
+    /// conversation.
+    fn step_discussion(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.review else {
+            return;
+        };
+        let Some(pull) = page.pull.clone() else {
+            return;
+        };
+        let Some(tix) = next_thread(&open_threads(&pull), page.at_thread, forward) else {
+            self.toast_info("No discussion is open: all are resolved.");
+            cx.notify();
+            return;
+        };
+        page.at_thread = Some(tix);
+        if page.tab == Tab::Changes && !pull.threads[tix].outdated {
+            self.show_thread(tix, window, cx);
+            return;
+        }
+        page.tab = Tab::Talk;
+        if let Some(ix) = page.items.iter().position(|i| *i == Item::Thread(tix)) {
+            page.talk.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
     fn show_thread(&mut self, tix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.review else {
             return;
@@ -1571,7 +1643,7 @@ impl ThumbiApp {
             return;
         }
         let typed = ks.key_char.as_deref().unwrap_or(&ks.key);
-        if !"jJkKnNpPwWcC/?123".contains(typed) {
+        if !"jJkKnNpPdDwWcC/?123".contains(typed) {
             return;
         }
         // (The comment that has the focus may go with what is shown next.)
@@ -1583,8 +1655,12 @@ impl ThumbiApp {
             "k" | "K" => {
                 self.step_file(false, cx);
             }
+            "n" | "N" if page.tab == Tab::Talk => self.step_discussion(true, window, cx),
+            "p" | "P" if page.tab == Tab::Talk => self.step_discussion(false, window, cx),
             "n" | "N" => self.step_change(true, cx),
             "p" | "P" => self.step_change(false, cx),
+            "d" => self.step_discussion(true, window, cx),
+            "D" => self.step_discussion(false, window, cx),
             "w" | "W" => self.unfold_file(cx),
             "c" | "C" => {
                 if page.tab == Tab::Changes && page.picked.is_some() {
@@ -2143,6 +2219,9 @@ impl ThumbiApp {
             .child(tabs)
             .when(page.tab == Tab::Changes, |d| {
                 d.child(self.review_tools(page, pull, cx))
+            })
+            .when(page.tab == Tab::Talk, |d| {
+                d.child(self.talk_tools(page, pull, cx))
             });
         let body = match page.tab {
             Tab::Changes => self.review_changes(page, cx),
@@ -2224,6 +2303,68 @@ impl ThumbiApp {
             .child(
                 crate::ui::icon_button("review-next", IconName::ArrowDown, "Next Change (N)")
                     .on_click(cx.listener(|this, _, _, cx| this.step_change(true, cx))),
+            )
+    }
+
+    /// What is done with the conversation, beside the tabs.
+    fn talk_tools(&self, page: &ReviewPage, pull: &Pull, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let order = open_threads(pull);
+        let at = page
+            .at_thread
+            .and_then(|at| order.iter().position(|&t| t == at));
+        let said = match (order.len(), at) {
+            (0, _) => "All discussions are resolved".to_string(),
+            (n, Some(i)) => format!("Open discussion {} of {n}", i + 1),
+            (n, None) => count(n, "open discussion"),
+        };
+        let none = order.is_empty();
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(zrem(12.))
+            .child(div().flex_1())
+            .child(div().min_w_0().truncate().text_color(muted).child(said))
+            .child(
+                Button::new("review-open-only")
+                    .toolbar()
+                    .label("Open Only")
+                    .tooltip("Show only the discussions not resolved yet")
+                    .selected(page.open_only)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.review {
+                            page.open_only = !page.open_only;
+                            if let Some(pull) = page.pull.clone() {
+                                page.take_pull(pull);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                crate::ui::icon_button(
+                    "review-prev-talk",
+                    IconName::ArrowUp,
+                    "Previous Open Discussion (P)",
+                )
+                .disabled(none)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.step_discussion(false, window, cx)),
+                ),
+            )
+            .child(
+                crate::ui::icon_button(
+                    "review-next-talk",
+                    IconName::ArrowDown,
+                    "Next Open Discussion (N)",
+                )
+                .disabled(none)
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.step_discussion(true, window, cx)),
+                ),
             )
     }
 
@@ -2765,6 +2906,11 @@ impl ThumbiApp {
         if thread.resolved {
             head = head.child(pill("Resolved", t.green, t.foreground));
         }
+        let here = !beside
+            && self
+                .review
+                .as_ref()
+                .is_some_and(|p| p.at_thread == Some(tix));
         let mut card = div()
             .flex()
             .flex_col()
@@ -2772,6 +2918,12 @@ impl ThumbiApp {
             .p(px(10.))
             .rounded(crate::theme::RADIUS_MD)
             .bg(muted.opacity(0.07))
+            .border_1()
+            .border_color(if here {
+                t.blue
+            } else {
+                gpui::transparent_black()
+            })
             .child(head);
         if !beside && !thread.about.is_empty() {
             card = card.child(write::code_of(&thread.about, cx));
@@ -3187,7 +3339,20 @@ fn line_row(line: &Line, ix: usize, look: Look, app: &Entity<ThumbiApp>, cx: &Ap
 
 #[cfg(test)]
 mod tests {
-    use super::{copied, next_stop, patch};
+    use super::{copied, next_stop, next_thread, patch};
+
+    #[test]
+    fn jumps_round_the_open_discussions() {
+        let order = [4, 1, 7];
+        assert_eq!(next_thread(&order, None, true), Some(4));
+        assert_eq!(next_thread(&order, None, false), Some(7));
+        assert_eq!(next_thread(&order, Some(4), true), Some(1));
+        assert_eq!(next_thread(&order, Some(7), true), Some(4));
+        assert_eq!(next_thread(&order, Some(4), false), Some(7));
+        // (One resolved since: from the start again.)
+        assert_eq!(next_thread(&order, Some(2), true), Some(4));
+        assert_eq!(next_thread(&[], None, true), None);
+    }
 
     #[test]
     fn jumps_from_one_change_to_the_next() {
