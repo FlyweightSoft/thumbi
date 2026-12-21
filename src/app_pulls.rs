@@ -11,7 +11,7 @@ use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, own_gh, tag};
 use super::*;
-use crate::github::open::{self, Checks, Item, Open, Review};
+use crate::github::open::{self, Checks, Item, Need, Open};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
 use crate::workspaces::Workspace;
@@ -28,30 +28,55 @@ const ROW_H: f32 = 64.;
 const COUNT_TICK: Duration = Duration::from_secs(30);
 const RECOUNT: Duration = Duration::from_secs(5 * 60);
 
-/// What waits for you in a workspace's pull requests.
+/// What waits for you in a workspace's pull requests: how many pull
+/// requests need each thing done (in [`Need::ALL`]'s order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Counts {
-    /// Asked to review.
-    pub review: usize,
-    /// Your own, with failing checks.
-    pub failing: usize,
-}
+pub(super) struct Counts([usize; 5]);
 
 impl Counts {
     fn of(open: &Open) -> Counts {
-        let (review, failing) = open.waiting();
-        Counts { review, failing }
+        let mut by = [0; 5];
+        for need in open.needs() {
+            if let Some(ix) = Need::ALL.iter().position(|n| *n == need) {
+                by[ix] += 1;
+            }
+        }
+        Counts(by)
+    }
+
+    fn total(self) -> usize {
+        self.0.iter().sum()
+    }
+
+    /// "2 to review, 1 with failing checks".
+    fn said(self) -> String {
+        Need::ALL
+            .iter()
+            .zip(self.0)
+            .filter(|(_, n)| *n > 0)
+            .map(|(need, n)| need.counted(n))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
-/// Which of them show.
+/// The parts of the list.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Show {
-    All,
-    /// The ones the login is asked to review.
-    Asked,
-    /// The ones it opened or is assigned to.
-    Mine,
+enum Section {
+    /// Something waits for you to do it.
+    Yours,
+    /// Waiting for someone else, or for checks.
+    Others,
+    Drafts,
+}
+
+/// One row of the list.
+#[derive(Clone, Copy)]
+enum Row {
+    Head(Section, usize),
+    /// What a section says when nothing is in it.
+    Nothing(&'static str),
+    Pull(usize),
 }
 
 /// The page, while it is open.
@@ -70,7 +95,6 @@ pub(super) struct PullsPage {
     turn: u64,
     asked: Instant,
     read_at: Option<chrono::DateTime<chrono::Local>>,
-    show: Show,
     search: Entity<InputState>,
     _search: Subscription,
     add: Entity<InputState>,
@@ -145,7 +169,6 @@ impl ThumbiApp {
             turn: 0,
             asked: Instant::now(),
             read_at: None,
-            show: Show::All,
             search,
             _search: search_sub,
             add,
@@ -337,91 +360,47 @@ impl ThumbiApp {
         .detach();
     }
 
-    /// What waits for you in a workspace, as small badges that open its
-    /// pull requests; none when nothing does.
+    /// What waits for you in a workspace, as one badge that opens its pull
+    /// requests; none when nothing does.
     pub(super) fn pull_badges(&self, w: &Workspace, cx: &mut Context<Self>) -> Option<Div> {
         let counts = self.pull_counts.get(&w.id)?.1?;
-        if counts == Counts::default() {
+        let total = counts.total();
+        if total == 0 {
             return None;
         }
         let t = cx.theme();
-        let dark = t.is_dark();
-        let badge = |id: &str,
-                     icon: IconName,
-                     n: usize,
-                     color: Hsla,
-                     tip: String,
-                     cx: &mut Context<Self>| {
-            let name = w.name.clone();
-            div()
-                .id(SharedString::from(format!("{id}-{}", w.id)))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .h(zrem(22.))
-                .px(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(color.opacity(0.45))
-                .bg(color.opacity(if dark { 0.2 } else { 0.1 }))
-                .text_size(zrem(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(super::board_view::readable(color, dark))
-                .cursor_pointer()
-                .child(Icon::new(icon).size(px(13.)))
-                .child(n.to_string())
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    if this.collection.as_ref() != Some(&name) {
-                        this.open_collection(name.clone(), cx);
-                    }
-                    this.open_pulls(window, cx);
-                }))
-        };
-        let many =
-            |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
-        let (primary, red) = (t.primary, t.red);
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_1()
-                .when(counts.review > 0, |d| {
-                    d.child(badge(
-                        "ws-pulls-review",
-                        IconName::GitPullRequest,
-                        counts.review,
-                        primary,
-                        format!(
-                            "{} for your review",
-                            many(counts.review, "pull request waits", "pull requests wait")
-                        ),
-                        cx,
-                    ))
-                })
-                .when(counts.failing > 0, |d| {
-                    d.child(badge(
-                        "ws-pulls-failing",
-                        IconName::CircleX,
-                        counts.failing,
-                        red,
-                        format!(
-                            "{} failing checks",
-                            many(
-                                counts.failing,
-                                "of your pull requests has",
-                                "of your pull requests have"
-                            )
-                        ),
-                        cx,
-                    ))
-                }),
-        )
+        let (dark, color) = (t.is_dark(), t.warning);
+        let tip = format!("Needs you: {}. Click to see them.", counts.said());
+        let name = w.name.clone();
+        let badge = div()
+            .id(SharedString::from(format!("ws-pulls-need-{}", w.id)))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(zrem(22.))
+            .px(px(8.))
+            .rounded_full()
+            .border_1()
+            .border_color(color.opacity(0.55))
+            .bg(color.opacity(if dark { 0.22 } else { 0.14 }))
+            .text_size(zrem(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(super::board_view::readable(color, dark))
+            .cursor_pointer()
+            .child(Icon::new(IconName::GitPullRequest).size(px(13.)))
+            .child(format!("{total} need you"))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if this.collection.as_ref() != Some(&name) {
+                    this.open_collection(name.clone(), cx);
+                }
+                this.open_pulls(window, cx);
+            }));
+        Some(div().flex_none().child(badge))
     }
 
     /// Return in the box: add the repository typed.
@@ -783,100 +762,65 @@ impl ThumbiApp {
             Some(Ok(open)) => open,
         };
         let words = page.search.read(cx).value().trim().to_lowercase();
-        let found = |show: Show| -> Vec<usize> {
-            (0..open.pulls.len())
-                .filter(|&ix| {
-                    let p = &open.pulls[ix];
-                    p.matches(&words)
-                        && match show {
-                            Show::All => true,
-                            Show::Asked => p.asks(&open.login),
-                            Show::Mine => p.is_of(&open.login),
-                        }
-                })
-                .collect()
-        };
-        let mut views = crate::ui::segmented(cx);
-        for (ix, (show, label)) in [
-            (Show::All, "All"),
-            (Show::Asked, "Waiting for My Review"),
-            (Show::Mine, "Mine"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let label = format!("{label} ({})", found(show).len());
-            views = views.child(
-                crate::ui::segment(("pulls-show", ix), label, page.show == show, cx).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.pulls {
-                            page.show = show;
-                        }
-                        cx.notify();
-                    }),
-                ),
-            );
+        let login = open.login.as_str();
+        let found: Vec<usize> = (0..open.pulls.len())
+            .filter(|&ix| open.pulls[ix].matches(&words))
+            .collect();
+        // Yours first, the most pressing first; then the rest by when
+        // they were updated, as GitHub gave them.
+        let mut yours: Vec<usize> = found
+            .iter()
+            .copied()
+            .filter(|&ix| open.pulls[ix].need(login).is_some())
+            .collect();
+        yours.sort_by_key(|&ix| open.pulls[ix].need(login));
+        let others: Vec<usize> = found
+            .iter()
+            .copied()
+            .filter(|&ix| !open.pulls[ix].draft && open.pulls[ix].need(login).is_none())
+            .collect();
+        let drafts: Vec<usize> = found
+            .iter()
+            .copied()
+            .filter(|&ix| open.pulls[ix].draft)
+            .collect();
+        let mut rows = vec![Row::Head(Section::Yours, yours.len())];
+        if yours.is_empty() {
+            rows.push(Row::Nothing(
+                match (words.is_empty(), open.pulls.is_empty()) {
+                    (_, true) => "No open pull requests in these repositories.",
+                    (true, false) => "Nothing needs you right now.",
+                    (false, false) => "None of yours matches.",
+                },
+            ));
+        }
+        rows.extend(yours.into_iter().map(Row::Pull));
+        if !others.is_empty() {
+            rows.push(Row::Head(Section::Others, others.len()));
+            rows.extend(others.into_iter().map(Row::Pull));
+        }
+        if !drafts.is_empty() {
+            rows.push(Row::Head(Section::Drafts, drafts.len()));
+            rows.extend(drafts.into_iter().map(Row::Pull));
         }
         let mut said = Vec::new();
         if open.more {
             said.push("The 100 updated last of a repository are shown".to_string());
         }
         if let Some(at) = page.read_at {
-            said.push(format!("read {}", at.format("%H:%M")));
-        }
-        let shown = Rc::new(found(page.show));
-        let filters = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px(px(16.))
-            .h(px(48.))
-            .child(views)
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(zrem(12.))
-                    .text_color(muted)
-                    .child(said.join(" · ")),
-            );
-        if shown.is_empty() {
-            let why = match (page.show, words.is_empty(), open.pulls.is_empty()) {
-                (_, _, true) => "No open pull requests in these repositories.",
-                (_, false, _) => "No pull request matches.",
-                (Show::Asked, _, _) => "Nobody is waiting for your review.",
-                _ => "None of them is yours.",
-            };
-            return div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(filters)
-                .child(centered(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Icon::new(IconName::CircleCheck)
-                                .size(px(28.))
-                                .text_color(muted),
-                        )
-                        .child(div().text_size(zrem(14.)).text_color(muted).child(why))
-                        .into_any_element(),
-                ))
-                .into_any_element();
+            said.push(format!("Read at {}", at.format("%H:%M")));
         }
         let list = {
             let pulls = Rc::new(open.pulls.clone());
             let (login, app, profile) = (open.login.clone(), cx.entity(), page.profile.clone());
-            let shown = shown.clone();
-            let mut list = uniform_list("pulls-list", shown.len(), move |range, _, cx| {
+            let rows = Rc::new(rows);
+            let mut list = uniform_list("pulls-list", rows.len(), move |range, _, cx| {
                 range
-                    .map(|row| pull_row(&pulls[shown[row]], row, &login, &profile, &app, cx))
+                    .map(|ix| match rows[ix] {
+                        Row::Head(section, n) => section_row(section, n, cx),
+                        Row::Nothing(text) => nothing_row(text, cx),
+                        Row::Pull(p) => pull_row(&pulls[p], ix, &login, &profile, &app, cx),
+                    })
                     .collect::<Vec<_>>()
             })
             .size_full();
@@ -888,10 +832,110 @@ impl ThumbiApp {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(filters)
             .child(div().flex_1().min_h_0().child(list))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .text_size(zrem(12.))
+                    .text_color(muted)
+                    .child(said.join(" · ")),
+            )
             .into_any_element()
     }
+}
+
+/// A section's heading: what is in it, and what that means for you.
+fn section_row(section: Section, n: usize, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    let (icon, color, title, about) = match section {
+        Section::Yours => (
+            IconName::User,
+            t.warning,
+            "Needs you",
+            "Your turn: each says what to do.",
+        ),
+        Section::Others => (
+            IconName::Clock,
+            t.muted_foreground,
+            "Waiting on others",
+            "Nothing for you to do: each says what it waits for.",
+        ),
+        Section::Drafts => (
+            IconName::GitPullRequestDraft,
+            t.muted_foreground,
+            "Drafts",
+            "Still being written.",
+        ),
+    };
+    let readable = super::board_view::readable(color, t.is_dark());
+    div()
+        .w_full()
+        .h(zrem(ROW_H))
+        .flex()
+        .items_end()
+        .gap_2()
+        .px(px(18.))
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(t.border)
+        .child(Icon::new(icon).size(px(16.)).text_color(readable))
+        .child(
+            div()
+                .text_size(zrem(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if section == Section::Yours {
+                    readable
+                } else {
+                    t.foreground
+                })
+                .child(title),
+        )
+        .child(
+            div()
+                .px(px(7.))
+                .rounded_full()
+                .bg(color.opacity(0.16))
+                .text_size(zrem(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(readable)
+                .child(n.to_string()),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(zrem(12.))
+                .text_color(t.muted_foreground)
+                .child(about),
+        )
+        .into_any_element()
+}
+
+/// The row of a section with nothing in it.
+fn nothing_row(text: &'static str, cx: &App) -> AnyElement {
+    let t = cx.theme();
+    div()
+        .w_full()
+        .h(zrem(ROW_H))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(18.))
+        .border_b_1()
+        .border_color(t.border.opacity(0.6))
+        .text_size(zrem(13.))
+        .text_color(t.muted_foreground)
+        .child(
+            Icon::new(IconName::CircleCheck)
+                .size(px(16.))
+                .text_color(t.green),
+        )
+        .child(text)
+        .into_any_element()
 }
 
 /// One pull request: what it is, and what it waits for.
@@ -922,23 +966,36 @@ fn pull_row(
     }
     meta.push(item.branch.clone());
     let mut tags = div().flex_none().flex().items_center().gap_1();
-    if item.draft {
-        tags = tags.child(tag("Draft", muted, t));
-    }
-    if item.asks(login) {
-        tags = tags.child(tag("Your review", t.primary, t).font_weight(FontWeight::SEMIBOLD));
-    }
     for label in item.labels.iter().take(2) {
         tags = tags.child(tag(label.name.clone(), rgb(label.color).into(), t));
     }
-    let review = item.review.map(|r| {
-        let color = match r {
-            Review::Approved => t.green,
-            Review::Changes => t.red,
-            Review::Required => t.warning,
-        };
-        tag(r.label(), color, t)
-    });
+    // What happens next: yours to do, in words and colour, or what it
+    // waits for, quietly.
+    let next = match (item.draft, item.need(login)) {
+        (true, _) => div().text_size(zrem(12.)).text_color(muted).child("Draft"),
+        (false, Some(need)) => {
+            let color = match need {
+                Need::Review => t.primary,
+                Need::Conflicts | Need::Failing => t.red,
+                Need::Changes => t.warning,
+                Need::Merge => t.green,
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(tag(need.action(), color, t).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(14.))
+                        .text_color(muted),
+                )
+        }
+        (false, None) => div()
+            .text_size(zrem(12.))
+            .text_color(muted)
+            .child(item.waits_for()),
+    };
     let checks = item.checks.map(|c| {
         let (icon, color, said) = match c {
             Checks::Passed => (IconName::CircleCheck, t.green, "Passed"),
@@ -1006,10 +1063,10 @@ fn pull_row(
         .child(
             div()
                 .flex_none()
-                .w(px(150.))
+                .w(px(210.))
                 .flex()
                 .justify_end()
-                .children(review),
+                .child(next),
         )
         .child(
             div()

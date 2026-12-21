@@ -25,20 +25,62 @@ pub struct Open {
 }
 
 impl Open {
-    /// How many wait for the login's review, and how many of its own have
-    /// failing checks.
-    pub fn waiting(&self) -> (usize, usize) {
-        let review = self
-            .pulls
+    /// What the pull requests need the login to do, one need each.
+    pub fn needs(&self) -> Vec<Need> {
+        self.pulls
             .iter()
-            .filter(|p| !p.draft && p.asks(&self.login))
-            .count();
-        let failing = self
-            .pulls
-            .iter()
-            .filter(|p| p.author == self.login && p.checks == Some(Checks::Failed))
-            .count();
-        (review, failing)
+            .filter_map(|p| p.need(&self.login))
+            .collect()
+    }
+}
+
+/// What a pull request waits for you to do. Only one, the first that
+/// stands in its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Need {
+    /// Someone asked you to review it.
+    Review,
+    /// Yours conflicts with its base.
+    Conflicts,
+    /// Yours has failing checks.
+    Failing,
+    /// Changes were asked for on yours.
+    Changes,
+    /// Yours is approved and its checks passed: only merging is left.
+    Merge,
+}
+
+impl Need {
+    /// All of them, the most pressing first.
+    pub const ALL: [Need; 5] = [
+        Need::Review,
+        Need::Conflicts,
+        Need::Failing,
+        Need::Changes,
+        Need::Merge,
+    ];
+
+    /// What to do, as a button would say it.
+    pub fn action(self) -> &'static str {
+        match self {
+            Need::Review => "Review it",
+            Need::Conflicts => "Fix conflicts",
+            Need::Failing => "Fix failing checks",
+            Need::Changes => "Answer requested changes",
+            Need::Merge => "Ready to merge",
+        }
+    }
+
+    /// The same, for a count: "2 to review".
+    pub fn counted(self, n: usize) -> String {
+        let what = match self {
+            Need::Review => "to review",
+            Need::Conflicts => "with conflicts",
+            Need::Failing => "with failing checks",
+            Need::Changes => "with changes requested",
+            Need::Merge => "ready to merge",
+        };
+        format!("{n} {what}")
     }
 }
 
@@ -58,16 +100,6 @@ pub enum Review {
     Required,
 }
 
-impl Review {
-    pub fn label(self) -> &'static str {
-        match self {
-            Review::Approved => "Approved",
-            Review::Changes => "Changes requested",
-            Review::Required => "Review required",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     /// "owner/name".
@@ -82,6 +114,8 @@ pub struct Item {
     pub branch: String,
     pub review: Option<Review>,
     pub checks: Option<Checks>,
+    /// GitHub can't merge it into its base as it is.
+    pub conflicts: bool,
     pub comments: u64,
     pub labels: Vec<Label>,
     pub people: Vec<String>,
@@ -114,6 +148,44 @@ impl Item {
     /// `login` opened it or is assigned to it.
     pub fn is_of(&self, login: &str) -> bool {
         self.author == login || self.people.iter().any(|p| p == login)
+    }
+
+    /// What it waits for `login` to do, if anything. A draft is still
+    /// being written: nothing is asked of anyone yet.
+    pub fn need(&self, login: &str) -> Option<Need> {
+        if self.draft || login.is_empty() {
+            return None;
+        }
+        if self.asks(login) {
+            return Some(Need::Review);
+        }
+        if !self.is_of(login) {
+            return None;
+        }
+        if self.conflicts {
+            Some(Need::Conflicts)
+        } else if self.checks == Some(Checks::Failed) {
+            Some(Need::Failing)
+        } else if self.review == Some(Review::Changes) {
+            Some(Need::Changes)
+        } else if self.review == Some(Review::Approved) && self.checks != Some(Checks::Running) {
+            Some(Need::Merge)
+        } else {
+            None
+        }
+    }
+
+    /// What it waits for from others, in a few words.
+    pub fn waits_for(&self) -> &'static str {
+        if self.checks == Some(Checks::Running) {
+            "Checks running"
+        } else {
+            match self.review {
+                Some(Review::Required) | None => "Waiting for review",
+                Some(Review::Changes) => "Changes requested",
+                Some(Review::Approved) => "Approved",
+            }
+        }
     }
 }
 
@@ -261,7 +333,7 @@ fn question(batch: &[String]) -> (String, Vec<(String, String)>) {
         "query({}){{viewer{{login}}{asks}
  search(query:$q,type:ISSUE,first:{MOST}){{issueCount nodes{{... on PullRequest{{
   number title url isDraft updatedAt author{{login}} repository{{nameWithOwner}}
-  baseRefName headRefName reviewDecision additions deletions comments{{totalCount}}
+  baseRefName headRefName reviewDecision mergeable additions deletions comments{{totalCount}}
   labels(first:10){{nodes{{name color}}}} assignees(first:5){{nodes{{login}}}}
   reviewRequests(first:10){{nodes{{requestedReviewer{{... on User{{login}} ... on Team{{name}}}}}}}}
   commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}}}",
@@ -313,6 +385,7 @@ fn item(v: &Value) -> Option<Item> {
             _ => None,
         },
         checks,
+        conflicts: v["mergeable"] == "CONFLICTING",
         comments: v["comments"]["totalCount"].as_u64().unwrap_or(0),
         labels: nodes(&v["labels"])
             .map(|l| Label {
@@ -436,6 +509,75 @@ mod tests {
     }
 
     #[test]
+    fn says_what_waits_for_you_first() {
+        let item = |f: &dyn Fn(&mut Item)| {
+            let mut it = Item {
+                repo: "acme/web".into(),
+                number: 1,
+                title: "T".into(),
+                url: None,
+                draft: false,
+                author: "me".into(),
+                updated: String::new(),
+                branch: String::new(),
+                review: Some(Review::Required),
+                checks: Some(Checks::Passed),
+                conflicts: false,
+                comments: 0,
+                labels: Vec::new(),
+                people: Vec::new(),
+                reviewers: Vec::new(),
+                added: 0,
+                removed: 0,
+            };
+            f(&mut it);
+            it
+        };
+        // Mine, waiting for a review: nothing for me to do.
+        let waiting = item(&|_| {});
+        assert_eq!(waiting.need("me"), None);
+        assert_eq!(waiting.waits_for(), "Waiting for review");
+        // Conflicts come before failing checks and asked-for changes.
+        let all = item(&|i| {
+            i.conflicts = true;
+            i.checks = Some(Checks::Failed);
+            i.review = Some(Review::Changes);
+        });
+        assert_eq!(all.need("me"), Some(Need::Conflicts));
+        let failing = item(&|i| {
+            i.checks = Some(Checks::Failed);
+            i.review = Some(Review::Changes);
+        });
+        assert_eq!(failing.need("me"), Some(Need::Failing));
+        let approved = item(&|i| i.review = Some(Review::Approved));
+        assert_eq!(approved.need("me"), Some(Need::Merge));
+        let running = item(&|i| {
+            i.review = Some(Review::Approved);
+            i.checks = Some(Checks::Running);
+        });
+        assert_eq!(running.need("me"), None);
+        assert_eq!(running.waits_for(), "Checks running");
+        // Someone else's: only a review asked of me is mine to do.
+        assert_eq!(all.need("you"), None);
+        let asked = item(&|i| i.reviewers = vec!["you".into()]);
+        assert_eq!(asked.need("you"), Some(Need::Review));
+        // Assigned to me counts as mine.
+        let assigned = item(&|i| {
+            i.author = "bob".into();
+            i.people = vec!["me".into()];
+            i.conflicts = true;
+        });
+        assert_eq!(assigned.need("me"), Some(Need::Conflicts));
+        // A draft asks nothing yet.
+        let draft = item(&|i| {
+            i.draft = true;
+            i.conflicts = true;
+        });
+        assert_eq!(draft.need("me"), None);
+        assert_eq!(Need::Review.counted(2), "2 to review");
+    }
+
+    #[test]
     fn one_search_asks_about_each_repository() {
         let repos = ["acme/web".to_string(), "acme/api".to_string()];
         let (query, given) = question(&repos);
@@ -456,6 +598,7 @@ mod tests {
              "isDraft": false, "updatedAt": "2026-12-20T00:00:00Z", "author": {"login": "bob"},
              "repository": {"nameWithOwner": "acme/web"}, "baseRefName": "main",
              "headRefName": "fix", "reviewDecision": "CHANGES_REQUESTED", "additions": 4,
+             "mergeable": "CONFLICTING",
              "deletions": 1, "comments": {"totalCount": 2},
              "labels": {"nodes": [{"name": "bug", "color": "d73a4a"}]},
              "assignees": {"nodes": [{"login": "cara"}]},
@@ -487,10 +630,12 @@ mod tests {
         assert!(a.is_of("bob") && a.is_of("cara") && !a.is_of("ann"));
         assert!(a.matches("#12 bug") && a.matches("@bob fix") && !a.matches("draft"));
         assert!(b.draft && b.url.is_none() && b.author == "ghost");
-        // (#12 asks ann, but bob's failing checks aren't hers.)
-        assert_eq!(out.waiting(), (1, 0));
+        // (#12 asks ann to review it; for bob, its author, it conflicts.)
+        assert_eq!(out.needs(), [Need::Review]);
         out.login = "bob".into();
-        assert_eq!(out.waiting(), (0, 1));
+        assert_eq!(out.needs(), [Need::Conflicts]);
+        // The draft asks nothing of anyone.
+        assert_eq!(out.pulls[1].need("ghost"), None);
         assert_eq!((b.review, b.checks), (None, None));
     }
 }
