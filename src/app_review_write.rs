@@ -16,6 +16,9 @@ pub(super) enum Writing {
         path: String,
         spot: Spot,
         about: Vec<Line>,
+        /// A suggestion block of the lines picked, to start a suggested
+        /// change from; empty for lines of the file as it was.
+        suggest: String,
     },
     /// A reply in a discussion, by its id.
     Reply(String),
@@ -115,14 +118,93 @@ impl ThumbiApp {
                     .filter(|l| l.kind != patch::Kind::Place)
                     .cloned()
                     .collect();
+                let suggest = match spot.old_side {
+                    true => String::new(),
+                    false => review::suggestion_of(&about),
+                };
                 about.drain(..about.len().saturating_sub(ABOUT));
                 let text = words(window, cx, "Your comment on these lines");
                 if let Some(page) = &mut self.review {
-                    page.writing = Some((Writing::Line { path, spot, about }, text));
+                    let writing = Writing::Line {
+                        path,
+                        spot,
+                        about,
+                        suggest,
+                    };
+                    page.writing = Some((writing, text));
                 }
             }
         }
         cx.notify();
+    }
+
+    /// Put a suggested change of the lines picked into the comment, to
+    /// edit into what they should be.
+    fn suggest_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((Writing::Line { suggest, .. }, text)) =
+            self.review.as_ref().and_then(|p| p.writing.clone())
+        else {
+            return;
+        };
+        if suggest.is_empty() {
+            return;
+        }
+        text.update(cx, |st, cx| {
+            let now = st.value().to_string();
+            let joined = match now.trim_end().is_empty() {
+                true => suggest.clone(),
+                false => format!("{}\n\n{suggest}", now.trim_end()),
+            };
+            st.set_value(joined, window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Commit what a comment in this discussion suggests.
+    fn apply_suggestion(&mut self, tix: usize, cx: &mut Context<Self>) {
+        let Some(workspace) = self.review_workspace().cloned() else {
+            return;
+        };
+        let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
+            return;
+        };
+        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+            return;
+        };
+        let Some(thread) = pull.threads.get(tix).cloned() else {
+            return;
+        };
+        let Some((with, by)) = suggested_in(&thread) else {
+            return;
+        };
+        page.sending = true;
+        let id = page.id.clone();
+        let source = Source { workspace, profile };
+        cx.notify();
+        cx.spawn(async move |weak, cx: &mut AsyncApp| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { review::apply(&source, &pull, &thread, &with, &by) })
+                .await;
+            let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                let Some(page) = this.review.as_mut().filter(|p| p.id == id) else {
+                    return;
+                };
+                page.sending = false;
+                page.show_next = done.is_ok();
+                match done {
+                    Ok(said) => this.toast(true, said),
+                    Err(problem) => this.toast(
+                        false,
+                        format!("The suggestion wasn't committed. {}", problem.explain()),
+                    ),
+                }
+                this.load_review(true, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn reply_in(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,8 +247,15 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let (Some((Writing::Line { path, spot, about }, _)), Some(place)) =
-            (page.writing.take(), page.place.clone())
+        let (
+            Some((
+                Writing::Line {
+                    path, spot, about, ..
+                },
+                _,
+            )),
+            Some(place),
+        ) = (page.writing.take(), page.place.clone())
         else {
             return;
         };
@@ -227,7 +316,9 @@ impl ThumbiApp {
                 .background_executor()
                 .spawn(async move {
                     match writing {
-                        Writing::Line { path, spot, about } => {
+                        Writing::Line {
+                            path, spot, about, ..
+                        } => {
                             let draft = Draft {
                                 path,
                                 spot,
@@ -400,6 +491,23 @@ impl ThumbiApp {
         let busy = page.sending;
         let line = matches!(page.writing, Some((Writing::Line { .. }, _)));
         let mut row = div().flex().flex_wrap().items_center().gap_2();
+        if let Some((Writing::Line { suggest, .. }, _)) = &page.writing
+            && !suggest.is_empty()
+        {
+            row = row.child(
+                Button::new("review-write-suggest")
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::Pencil).size(px(13.)))
+                    .label("Suggest Change")
+                    .tooltip(
+                        "Put these lines into the comment as a suggestion: change them to what \
+                         they should be, and the author can apply it with one click",
+                    )
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.suggest_change(window, cx))),
+            );
+        }
         if line {
             row = row
                 .child(
@@ -461,6 +569,7 @@ impl ThumbiApp {
                 path: of,
                 spot,
                 about,
+                ..
             },
             text,
         ) = page.writing.as_ref()?
@@ -551,12 +660,37 @@ impl ThumbiApp {
                     .child(buttons),
             );
         }
-        if thread.id.is_empty() || !(thread.can_reply || thread.can_resolve || thread.can_unresolve)
+        let can_apply = pull.can_edit
+            && pull.state == State::Open
+            && !thread.outdated
+            && !thread.old_side
+            && suggested_in(thread).is_some();
+        if thread.id.is_empty()
+            || !(thread.can_reply || thread.can_resolve || thread.can_unresolve || can_apply)
         {
             return None;
         }
         let busy = page.sending;
         let mut row = div().flex().items_center().gap_1();
+        if can_apply {
+            row = row.child(
+                Button::new(("review-apply", tix))
+                    .small()
+                    .outline()
+                    .icon(Icon::new(IconName::Check).size(px(13.)))
+                    .label("Apply Suggestion")
+                    .tooltip(format!(
+                        "Commit the suggested change to {} on GitHub",
+                        pull.branch
+                    ))
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.apply_suggestion(tix, cx)
+                    })),
+            );
+        }
         if thread.can_reply {
             let id = thread.id.clone();
             row = row.child(
@@ -764,6 +898,15 @@ impl ThumbiApp {
 }
 
 /// The code a comment is about, as it shows with it.
+/// The newest suggestion in a discussion, and who made it.
+fn suggested_in(thread: &Thread) -> Option<(String, String)> {
+    thread
+        .comments
+        .iter()
+        .rev()
+        .find_map(|c| review::suggestion(&c.body).map(|with| (with, c.author.clone())))
+}
+
 pub(super) fn code_of(lines: &[Line], cx: &App) -> Div {
     let t = cx.theme();
     let mut code = div()

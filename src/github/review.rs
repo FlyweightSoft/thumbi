@@ -225,6 +225,138 @@ pub fn resolve(source: &Source, thread: &str, resolved: bool) -> Result<(), Prob
     }
 }
 
+/// The change a comment suggests: what its last ```suggestion block says
+/// the lines should be instead (nothing: they go).
+pub fn suggestion(body: &str) -> Option<String> {
+    let mut found = None;
+    let mut lines = body.lines();
+    while let Some(line) = lines.next() {
+        let opening = line.trim();
+        let ticks = opening.len() - opening.trim_start_matches('`').len();
+        if ticks < 3 || opening[ticks..].trim() != "suggestion" {
+            continue;
+        }
+        let fence = &opening[..ticks];
+        let mut kept: Vec<&str> = Vec::new();
+        let mut closed = false;
+        for line in lines.by_ref() {
+            if line.trim() == fence {
+                closed = true;
+                break;
+            }
+            kept.push(line.trim_end_matches('\r'));
+        }
+        if closed {
+            found = Some(kept.join("\n"));
+        }
+    }
+    found
+}
+
+/// A block of code to suggest in place of these lines, to start from.
+pub fn suggestion_of(lines: &[Line]) -> String {
+    let code: Vec<&str> = lines
+        .iter()
+        .filter(|l| matches!(l.kind, Kind::Same | Kind::Added))
+        .map(|l| l.text.as_str())
+        .collect();
+    // A fence longer than any run of ticks in the code.
+    let longest = code
+        .iter()
+        .flat_map(|l| l.split(|c| c != '`'))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}suggestion\n{}\n{fence}", code.join("\n"))
+}
+
+/// `text` with its lines `from` to `to` (counted from 1) put as `with`
+/// says. `None`: it hasn't those lines.
+pub fn suggested(text: &str, from: u32, to: u32, with: &str) -> Option<String> {
+    let crlf = text.contains("\r\n");
+    let ending = if crlf { "\r\n" } else { "\n" };
+    let last_newline = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.lines().collect();
+    let (from, to) = (from as usize, to as usize);
+    if from == 0 || from > to || to > lines.len() {
+        return None;
+    }
+    let new: Vec<&str> = match with.is_empty() {
+        true => Vec::new(),
+        false => with.lines().collect(),
+    };
+    lines.splice(from - 1..to, new);
+    let mut out = lines.join(ending);
+    if last_newline && !lines.is_empty() {
+        out.push_str(ending);
+    }
+    Some(out)
+}
+
+const BLOB: &str = "query($owner:String!,$repo:String!,$at:String!){
+repository(owner:$owner,name:$repo){object(expression:$at){... on Blob{text isBinary isTruncated}}}}";
+
+const COMMIT: &str = "mutation($input:CreateCommitOnBranchInput!){
+made:createCommitOnBranch(input:$input){commit{oid}}}";
+
+/// Commit what a comment in `thread` suggests to the pull request's branch.
+/// Refused if the branch moved on since `pull` was read.
+pub fn apply(
+    source: &Source,
+    pull: &Pull,
+    thread: &super::pull::Thread,
+    with: &str,
+    by: &str,
+) -> Result<String, Problem> {
+    let not = |why: &str| Problem::Other(why.to_string());
+    let repo = pull
+        .head_repo
+        .as_deref()
+        .ok_or_else(|| not("Its branch is gone."))?;
+    let (owner, name) = repo
+        .split_once('/')
+        .ok_or_else(|| not("Its branch is gone."))?;
+    let to = thread.line.ok_or_else(|| not("It isn't about lines."))?;
+    let from = thread.start.unwrap_or(to);
+    let gh = Gh::new(source)?;
+    let at = format!("{}:{}", pull.head, thread.path);
+    let (found, refused) = gh.ask(BLOB, &[("owner", owner), ("repo", name), ("at", &at)], &[])?;
+    let blob = &found["repository"]["object"];
+    if blob["isBinary"] == true || blob["isTruncated"] == true {
+        return Err(not("The file is too big to change here."));
+    }
+    let Some(text) = blob["text"].as_str() else {
+        return Err(missing(refused, format!("{} wasn't found.", thread.path)));
+    };
+    let changed = suggested(text, from, to, with)
+        .ok_or_else(|| not("The file no longer has those lines."))?;
+    let headline = match by.is_empty() {
+        true => "Apply suggestion".to_string(),
+        false => format!("Apply suggestion from @{by}"),
+    };
+    use base64::Engine as _;
+    let (made, refused) = gh.ask_raw(
+        COMMIT,
+        json!({ "input": {
+            "branch": { "repositoryNameWithOwner": repo, "branchName": pull.head_branch },
+            "expectedHeadOid": pull.head,
+            "message": { "headline": headline },
+            "fileChanges": { "additions": [{
+                "path": thread.path,
+                "contents": base64::engine::general_purpose::STANDARD.encode(changed),
+            }]},
+        }}),
+    )?;
+    match made["made"]["commit"]["oid"].as_str() {
+        Some(_) => Ok(format!(
+            "The suggestion is committed to {}. Its checks run again.",
+            pull.branch
+        )),
+        None => Err(missing(refused, "GitHub didn't commit it.".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +425,39 @@ mod tests {
         assert_eq!(t["startLine"], 3);
         assert_eq!(t["side"], "RIGHT");
         assert_eq!(d.spot.lines(), "lines 3–7");
+    }
+
+    #[test]
+    fn a_suggestion_is_read_from_its_block() {
+        let body = "Better:\r\n```suggestion\r\nlet a = 1;\r\nlet b = 2;\r\n```\r\nok?";
+        assert_eq!(suggestion(body).as_deref(), Some("let a = 1;\nlet b = 2;"));
+        assert_eq!(suggestion("```suggestion\n```").as_deref(), Some(""));
+        assert_eq!(suggestion("```rust\nx\n```"), None);
+        assert_eq!(suggestion("```suggestion\nnever closed"), None);
+        // The last one counts; a longer fence holds ``` inside.
+        let two = "```suggestion\na\n```\n````suggestion\n```\nb\n````";
+        assert_eq!(suggestion(two).as_deref(), Some("```\nb"));
+    }
+
+    #[test]
+    fn a_suggestion_starts_from_the_lines_as_they_are_now() {
+        let l = lines();
+        assert_eq!(suggestion_of(&l[1..4]), "```suggestion\na\nB\n```");
+        let ticks = patch::parse("@@ -1 +1 @@\n+x = ```").0;
+        assert_eq!(suggestion_of(&ticks), "````suggestion\nx = ```\n````");
+    }
+
+    #[test]
+    fn a_suggestion_takes_the_place_of_its_lines() {
+        let text = "a\nb\nc\n";
+        assert_eq!(suggested(text, 2, 2, "B").as_deref(), Some("a\nB\nc\n"));
+        assert_eq!(
+            suggested(text, 1, 2, "x\ny\nz").as_deref(),
+            Some("x\ny\nz\nc\n")
+        );
+        assert_eq!(suggested(text, 3, 3, "").as_deref(), Some("a\nb\n"));
+        assert_eq!(suggested("a\r\nb", 2, 2, "B").as_deref(), Some("a\r\nB"));
+        assert_eq!(suggested(text, 3, 4, "x"), None);
+        assert_eq!(suggested(text, 0, 1, "x"), None);
     }
 }

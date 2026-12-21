@@ -524,7 +524,10 @@ pub struct ThumbiApp {
     review_drafts: std::collections::HashMap<String, Vec<crate::github::review::Draft>>,
     /// The open pull requests of branches, by repository ("owner/name",
     /// lowercase) then branch: as last read.
-    open_branches: std::collections::HashMap<String, std::collections::HashMap<String, u32>>,
+    open_branches: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, pulls_view::BranchPull>,
+    >,
     home: home_view::HomeState,
     /// The local terminals (they keep running while another screen shows).
     local: Option<Entity<crate::local::LocalView>>,

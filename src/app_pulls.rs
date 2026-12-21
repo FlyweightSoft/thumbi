@@ -14,7 +14,7 @@ use super::board_view::{cure, face, own_gh, tag};
 use super::*;
 use crate::github::checkout::{self, Branch, Folder};
 use crate::github::create::{self, Made};
-use crate::github::open::{self, Checks, Item, Need, Open};
+use crate::github::open::{self, Checks, Item, Need, Open, Review};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
 use crate::workspaces::Workspace;
@@ -288,26 +288,110 @@ pub(super) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
     });
 }
 
+/// A branch's open pull request, as last read: what its line shows.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BranchPull {
+    pub number: u32,
+    pub draft: bool,
+    pub checks: Option<Checks>,
+    pub review: Option<Review>,
+    pub conflicts: bool,
+}
+
+impl BranchPull {
+    fn of(item: &Item) -> Self {
+        BranchPull {
+            number: item.number,
+            draft: item.draft,
+            checks: item.checks,
+            review: item.review,
+            conflicts: item.conflicts,
+        }
+    }
+
+    /// Only its number known yet (it was just made).
+    fn made(number: u32) -> Self {
+        BranchPull {
+            number,
+            draft: false,
+            checks: None,
+            review: None,
+            conflicts: false,
+        }
+    }
+
+    /// Where it stands, in a few words, and the colour to show it in: the
+    /// most pressing first. `None`: nothing to say yet.
+    fn standing(
+        &self,
+        t: &gpui_kit::component::theme::Theme,
+    ) -> Option<(IconName, Hsla, &'static str)> {
+        let warn = t.warning;
+        Some(if self.conflicts {
+            (IconName::TriangleAlert, t.red, "Conflicts")
+        } else if self.checks == Some(Checks::Failed) {
+            (IconName::CircleX, t.red, "Checks failed")
+        } else if self.review == Some(Review::Changes) {
+            (IconName::CircleX, t.red, "Changes asked")
+        } else if self.checks == Some(Checks::Running) {
+            (IconName::Clock, warn, "Checks running")
+        } else if self.draft {
+            (IconName::Clock, t.muted_foreground, "Draft")
+        } else if self.review == Some(Review::Required) {
+            (IconName::Clock, warn, "Needs a review")
+        } else if self.review == Some(Review::Approved) {
+            (IconName::CircleCheck, t.green, "Approved")
+        } else if self.checks == Some(Checks::Passed) {
+            (IconName::CircleCheck, t.green, "Checks passed")
+        } else {
+            return None;
+        })
+    }
+
+    /// All of it, for the tooltip.
+    fn told(&self) -> String {
+        let mut said = vec![format!("Its pull request #{}", self.number)];
+        if self.draft {
+            said.push("a draft".into());
+        }
+        if self.conflicts {
+            said.push("conflicts with its base".into());
+        }
+        match self.checks {
+            Some(Checks::Passed) => said.push("checks passed".into()),
+            Some(Checks::Failed) => said.push("checks failed".into()),
+            Some(Checks::Running) => said.push("checks running".into()),
+            None => {}
+        }
+        match self.review {
+            Some(Review::Approved) => said.push("approved".into()),
+            Some(Review::Changes) => said.push("changes asked".into()),
+            Some(Review::Required) => said.push("needs a review".into()),
+            None => {}
+        }
+        format!("{}. Open it.", said.join(", "))
+    }
+}
+
 impl ThumbiApp {
     /// Which branches of these repositories have an open pull request.
     fn learn_branches(&mut self, repos: &[String], open: &Open) {
         for repo in repos {
-            let of: std::collections::HashMap<String, u32> = open
+            let of: std::collections::HashMap<String, BranchPull> = open
                 .pulls
                 .iter()
                 .filter(|p| p.repo.eq_ignore_ascii_case(repo))
-                .map(|p| (p.head().to_string(), p.number))
+                .map(|p| (p.head().to_string(), BranchPull::of(p)))
                 .collect();
             self.open_branches.insert(repo.to_lowercase(), of);
         }
     }
 
     /// The open pull request of a branch, as last read.
-    fn pull_of(&self, branch: &Branch) -> Option<u32> {
+    fn pull_of(&self, branch: &Branch) -> Option<&BranchPull> {
         self.open_branches
             .get(&branch.repo.to_lowercase())?
             .get(&branch.name)
-            .copied()
     }
 
     /// Read the branches of the open workspace's linked folders.
@@ -399,8 +483,12 @@ impl ThumbiApp {
                         .child(said),
                 )
                 .when_some(
-                    self.pull_of(branch).filter(|_| branch.offers_pull()),
-                    |d, n| {
+                    self.pull_of(branch)
+                        .filter(|_| branch.offers_pull())
+                        .cloned(),
+                    |d, pull| {
+                        let n = pull.number;
+                        let standing = pull.standing(cx.theme());
                         let place = branch.repo.split_once('/').map(|(owner, repo)| Place {
                             owner: owner.to_string(),
                             repo: repo.to_string(),
@@ -416,7 +504,7 @@ impl ThumbiApp {
                                 .ghost()
                                 .icon(Icon::new(IconName::GitPullRequest).size(px(13.)))
                                 .label(format!("#{n}"))
-                                .tooltip(format!("Its pull request #{n}: open it"))
+                                .tooltip(pull.told())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     if let Some(place) = place.clone() {
@@ -424,6 +512,16 @@ impl ThumbiApp {
                                     }
                                 })),
                         )
+                        .children(standing.map(|(icon, color, said)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(zrem(12.))
+                                .text_color(color)
+                                .child(Icon::new(icon).size(px(13.)))
+                                .child(said)
+                        }))
                     },
                 )
                 .when(
@@ -544,7 +642,7 @@ impl ThumbiApp {
                 this.open_branches
                     .entry(repo_name.to_lowercase())
                     .or_default()
-                    .insert(branch_name.clone(), number);
+                    .insert(branch_name.clone(), BranchPull::made(number));
                 this.toast(true, said);
                 let (owner, repo) = repo_name.split_once('/')?;
                 let place = Place {

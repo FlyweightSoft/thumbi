@@ -220,6 +220,12 @@ pub struct Pull {
     /// Its base has commits its branch lacks, and the login may bring them
     /// in.
     pub can_update: bool,
+    /// The login may commit to its branch (to apply a suggestion).
+    pub can_edit: bool,
+    /// The repository its branch is in ("owner/name"), and the branch's own
+    /// name there.
+    pub head_repo: Option<String>,
+    pub head_branch: String,
 }
 
 /// A way to merge a pull request.
@@ -485,6 +491,7 @@ viewer{login}
 repository(owner:$owner,name:$repo){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
  deleteBranchOnMerge viewerDefaultMergeMethod autoMergeAllowed pullRequest(number:$number){
  id headRef{id} viewerCanUpdateBranch viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+ viewerCanEditFiles headRepository{nameWithOwner}
  autoMergeRequest{mergeMethod enabledBy{login}} title url state isDraft body createdAt author{login}
  baseRefName headRefName headRefOid isCrossRepository headRepositoryOwner{login}
  additions deletions changedFiles mergeable mergeStateStatus reviewDecision
@@ -1080,6 +1087,9 @@ fn read_pull(v: &Value, login: String, place: Place, refused: Option<String>) ->
         can_auto_merge: v["viewerCanEnableAutoMerge"] == true,
         can_stop_auto_merge: v["viewerCanDisableAutoMerge"] == true,
         can_update: v["viewerCanUpdateBranch"] == true,
+        can_edit: v["viewerCanEditFiles"] == true,
+        head_repo: text_of(&v["headRepository"]["nameWithOwner"]),
+        head_branch: text(&v["headRefName"]),
         merging: Merging {
             conflicts: v["mergeable"] == "CONFLICTING" || v["mergeStateStatus"] == "DIRTY",
             status: text(&v["mergeStateStatus"]),
