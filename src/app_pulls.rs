@@ -1710,7 +1710,7 @@ impl ThumbiApp {
         .on_click(cx.listener(|this, _, _, cx| this.toggle_pull_notices(cx)))
     }
 
-    /// The board's Reviews view: the same list, under the board's bar.
+    /// The board's Reviews page: the same list, under the board's bar.
     pub(super) fn board_pulls(&self, w: &Workspace, cx: &mut Context<Self>) -> AnyElement {
         let Some(page) = &self.pulls else {
             return div().flex_1().into_any_element();
@@ -1729,7 +1729,6 @@ impl ThumbiApp {
                     .gap_3()
                     .px(px(16.))
                     .h(px(50.))
-                    .child(self.board_views(w, cx))
                     .child(
                         div()
                             .flex_1()

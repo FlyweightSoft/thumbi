@@ -236,54 +236,54 @@ impl ThumbiApp {
         Rc::new(on_cards(pulls, login))
     }
 
-    /// Table, Cards or Reviews.
-    pub(in crate::app) fn board_views(&self, w: &Workspace, cx: &mut Context<Self>) -> Div {
-        let reviews = self.board.as_ref().is_some_and(|p| p.reviews);
+    /// The two ways to see the board: Table or Cards.
+    pub(super) fn board_views(&self, w: &Workspace, cx: &mut Context<Self>) -> Div {
         let cards = w.board.as_ref().is_some_and(|b| b.cards);
-        let (pulls, login) = self.open_pull_items();
-        let waiting = pulls.iter().filter(|p| p.need(login).is_some()).count();
-        let label = match waiting {
-            0 => "Reviews".to_string(),
-            n => format!("Reviews · {n}"),
-        };
         let mut views = crate::ui::segmented(cx);
         for (id, label, table) in [
             ("board-view-table", "Table", true),
             ("board-view", "Cards", false),
         ] {
-            let on = !reviews && cards != table;
-            views = views.child(crate::ui::segment(id, label, on, cx).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.show_reviews(false, cx);
-                    this.set_board(|b| b.cards = !table, cx)
-                },
-            )));
+            views = views.child(crate::ui::segment(id, label, cards != table, cx).on_click(
+                cx.listener(move |this, _, _, cx| this.set_board(|b| b.cards = !table, cx)),
+            ));
         }
-        let tip = match waiting {
-            0 => "The open pull requests",
-            1 => "The open pull requests: one waits for you",
-            _ => "The open pull requests: these wait for you",
+        views
+    }
+
+    /// The way to the open pull requests, a page of their own, with how many
+    /// wait for the user.
+    pub(super) fn reviews_button(&self, cx: &mut Context<Self>) -> Button {
+        let (pulls, login) = self.open_pull_items();
+        let waiting = pulls.iter().filter(|p| p.need(login).is_some()).count();
+        let (label, tip) = match waiting {
+            0 => ("Reviews".to_string(), "The open pull requests"),
+            1 => (
+                "Reviews · 1".to_string(),
+                "The open pull requests: one waits for you",
+            ),
+            n => (
+                format!("Reviews · {n}"),
+                "The open pull requests: these wait for you",
+            ),
         };
-        views.child(
-            crate::ui::segment("board-view-reviews", label, reviews, cx)
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, _, cx| this.show_reviews(true, cx))),
-        )
+        Button::new("board-reviews")
+            .toolbar_icon(IconName::GitPullRequest)
+            .outline()
+            .label(label)
+            .tooltip(tip)
+            .on_click(cx.listener(|this, _, _, cx| this.show_reviews(true, cx)))
     }
 
     pub(in crate::app) fn reviews_shown(&self) -> bool {
         self.board.as_ref().is_some_and(|p| p.reviews)
     }
 
-    /// The view a review goes back to.
+    /// The page a review goes back to.
     pub(in crate::app) fn board_view_name(&self) -> &'static str {
-        let cards = self.board_workspace().and_then(|w| w.board.as_ref());
-        match &self.board {
-            Some(page) if page.reviews => "Reviews",
-            _ if cards.is_some_and(|b| b.cards) => "Cards",
-            _ => "Table",
+        match self.reviews_shown() {
+            true => "Reviews",
+            false => "Board",
         }
     }
 

@@ -1137,8 +1137,18 @@ impl ThumbiApp {
     /// The bar over the page: the way back, and what can be done here.
     fn board_bar(&self, w: &Workspace, page: &BoardPage, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let back = crate::ui::back_button("board-back", w.name.clone()).on_click(cx.listener(
-            |this, _, _, cx| {
+        // The pull requests are a page of their own: from there, back to the
+        // board.
+        let reviews = page.reviews && page.choosing.is_none();
+        let to = match reviews {
+            true => "Board".to_string(),
+            false => w.name.clone(),
+        };
+        let back = crate::ui::back_button("board-back", to).on_click(cx.listener(
+            move |this, _, _, cx| {
+                if reviews {
+                    return this.show_reviews(false, cx);
+                }
                 // From the choice of another project, back to the board.
                 let has = this.board_workspace().is_some_and(|w| w.board.is_some());
                 match &mut this.board {
@@ -1182,6 +1192,10 @@ impl ThumbiApp {
             Some(p) => format!("{} #{} · as {}", p.owner, p.number, p.login),
             None => format!("{} #{}", board.owner, board.number),
         };
+        let (title, place) = match reviews {
+            true => ("Reviews".into(), title),
+            false => (title, place),
+        };
         let bar = bar.child(
             div()
                 .flex_1()
@@ -1208,35 +1222,41 @@ impl ThumbiApp {
         );
         // Over a review: only where it is, and the way to the rest.
         if self.review.is_some() {
-            return bar.child(self.board_views(w, cx));
+            return bar.when(!reviews, |d| d.child(self.reviews_button(cx)));
         }
         let pulls = self.pulls.as_ref().filter(|_| page.reviews);
         let search = pulls.map_or(&page.search, |p| p.search());
         let loading = pulls.map_or(page.loading, |p| p.loading());
-        bar.child(
-            div()
-                .flex_none()
-                .w(px(220.))
-                .child(crate::ui::search_input(search, cx)),
-        )
-        .child(if loading {
-            div()
-                .flex_none()
-                .size(px(21.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new().small())
-                .into_any_element()
-        } else {
-            crate::ui::icon_button("board-refresh", IconName::RefreshCw, "Read Again")
-                .on_click(cx.listener(|this, _, _, cx| this.board_follows(cx)))
-                .into_any_element()
-        })
-        .children(url.map(|url| {
+        let bar = bar
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(220.))
+                    .child(crate::ui::search_input(search, cx)),
+            )
+            .child(if loading {
+                div()
+                    .flex_none()
+                    .size(px(21.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Spinner::new().small())
+                    .into_any_element()
+            } else {
+                crate::ui::icon_button("board-refresh", IconName::RefreshCw, "Read Again")
+                    .on_click(cx.listener(|this, _, _, cx| this.board_follows(cx)))
+                    .into_any_element()
+            });
+        // What is done with the board itself stays on the board.
+        if reviews {
+            return bar;
+        }
+        bar.children(url.map(|url| {
             crate::ui::icon_button("board-web", IconName::ExternalLink, "Open on GitHub")
                 .on_click(move |_, _, cx| cx.open_url(&url))
         }))
+        .child(self.reviews_button(cx))
         .child(
             Button::new("board-new-issue")
                 .small()
