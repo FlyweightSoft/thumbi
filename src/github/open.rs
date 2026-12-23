@@ -46,7 +46,8 @@ pub enum Need {
     Failing,
     /// Changes were asked for on yours.
     Changes,
-    /// Yours is approved and its checks passed: only merging is left.
+    /// Yours is approved, or needs nobody's review, and its checks passed:
+    /// only merging is left.
     Merge,
 }
 
@@ -197,11 +198,25 @@ impl Item {
             Some(Need::Failing)
         } else if self.review == Some(Review::Changes) {
             Some(Need::Changes)
-        } else if self.review == Some(Review::Approved) && self.checks != Some(Checks::Running) {
+        } else if self.checks != Some(Checks::Running)
+            && (self.review == Some(Review::Approved) || self.needs_nobody(login))
+        {
             Some(Need::Merge)
         } else {
             None
         }
+    }
+
+    /// `login`'s own, with no review required or asked for (working alone,
+    /// nobody else is coming).
+    fn needs_nobody(&self, login: &str) -> bool {
+        self.author == login && self.review.is_none() && self.reviewers.is_empty()
+    }
+
+    /// It can be merged only for want of anything to wait for: no review,
+    /// and no checks (or none yet).
+    pub fn waited_for_nothing(&self) -> bool {
+        self.review.is_none() && self.checks.is_none()
     }
 
     /// What it waits for from others, in a few words.
@@ -644,6 +659,26 @@ mod tests {
         });
         assert_eq!(running.need("me"), None);
         assert_eq!(running.waits_for(), "Checks running");
+        // Working alone, nobody's review is waited for: only the checks.
+        let alone = |checks| {
+            item(&|i| {
+                i.review = None;
+                i.checks = checks;
+            })
+        };
+        assert_eq!(alone(None).need("me"), Some(Need::Merge));
+        assert_eq!(alone(Some(Checks::Passed)).need("me"), Some(Need::Merge));
+        assert_eq!(alone(Some(Checks::Running)).need("me"), None);
+        assert_eq!(alone(Some(Checks::Failed)).need("me"), Some(Need::Failing));
+        // One I asked for is, though not required; and another's isn't mine
+        // to merge for being assigned to me.
+        let mut asked = alone(None);
+        asked.reviewers = vec!["you".into()];
+        assert_eq!(asked.need("me"), None);
+        let mut theirs = alone(None);
+        theirs.author = "bob".into();
+        theirs.people = vec!["me".into()];
+        assert_eq!(theirs.need("me"), None);
         // Someone else's: only a review asked of me is mine to do.
         assert_eq!(all.need("you"), None);
         let asked = item(&|i| i.reviewers = vec!["you".into()]);

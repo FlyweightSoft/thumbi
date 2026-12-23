@@ -72,6 +72,8 @@ fn news<'a>(
     };
     now.into_iter()
         .filter(|(_, _, k)| !before.contains(k))
+        // (You just opened it: that it can be merged is no news.)
+        .filter(|(p, need, _)| *need != Need::Merge || !p.waited_for_nothing())
         .map(|(p, need, _)| (p, need))
         .collect()
 }
@@ -153,7 +155,7 @@ impl Counts {
 enum Section {
     /// Something waits for you to do it.
     Yours,
-    /// Waiting for someone else, or for checks.
+    /// Nothing for you to do yet: a review by someone else, or checks.
     Others,
     Drafts,
 }
@@ -1825,7 +1827,7 @@ impl ThumbiApp {
                             .text_color(muted)
                             .child(match section {
                                 Section::Yours => "Needs you",
-                                Section::Others => "Waiting on others",
+                                Section::Others => "Nothing to do yet",
                                 Section::Drafts => "Drafts",
                             })
                             .into_any_element(),
@@ -2151,8 +2153,8 @@ fn section_row(section: Section, n: usize, cx: &App) -> AnyElement {
         Section::Others => (
             IconName::Clock,
             t.muted_foreground,
-            "Waiting on others",
-            "Nothing for you to do: each says what it waits for.",
+            "Nothing to do yet",
+            "Each says what it waits for.",
         ),
         Section::Drafts => (
             IconName::GitPullRequestDraft,
@@ -2686,7 +2688,7 @@ fn count_of(n: u32, one: &str) -> String {
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
     use super::{hours_since, in_order, login_of, news, open_notice_parts, repos_of, waited_for};
-    use crate::github::open::{Item, Need, Open, Review};
+    use crate::github::open::{Checks, Item, Need, Open, Review};
     use crate::workspaces::{CodeLink, Editor, Workspace};
 
     fn pull(number: u32, f: impl Fn(&mut Item)) -> Item {
@@ -2797,6 +2799,20 @@ mod tests {
             .map(|(_, n)| n)
             .collect();
         assert_eq!(new, [Need::Merge]);
+        // One you just opened can be merged, which you know; once its
+        // checks passed, it is told.
+        let mine = |checks| {
+            read(vec![pull(5, |p| {
+                p.author = "me".into();
+                p.reviewers.clear();
+                p.review = None;
+                p.checks = checks;
+            })])
+        };
+        assert!(news(&mut known, "w", &mine(None)).is_empty());
+        assert!(news(&mut known, "w", &mine(Some(Checks::Running))).is_empty());
+        let passed = mine(Some(Checks::Passed));
+        assert_eq!(news(&mut known, "w", &passed).len(), 1);
     }
 
     #[test]
