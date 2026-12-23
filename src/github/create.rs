@@ -65,3 +65,64 @@ pub fn create(source: &Source, ask: &Ask) -> Result<Made, Problem> {
         None => Err(missing(refused, "GitHub didn't make it.".into())),
     }
 }
+
+/// A branch's pull request that was merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub number: u32,
+    /// The branch's last commit that was in it.
+    pub head: String,
+    /// The branch it went into.
+    pub base: String,
+}
+
+const FIND_MERGED: &str = "query($owner:String!,$name:String!,$branch:String!){
+repository(owner:$owner,name:$name){
+merged:pullRequests(headRefName:$branch,states:MERGED,first:5,
+orderBy:{field:CREATED_AT,direction:DESC}){
+nodes{number headRefOid baseRefName isCrossRepository}}}}";
+
+/// The newest merged pull request of a repository's own branch.
+pub fn merged(source: &Source, repo: &str, branch: &str) -> Result<Option<Merged>, Problem> {
+    let gh = Gh::new(source)?;
+    let (owner, name) = repo.split_once('/').unwrap_or((repo, ""));
+    let (found, _) = gh.ask(
+        FIND_MERGED,
+        &[("owner", owner), ("name", name), ("branch", branch)],
+        &[],
+    )?;
+    Ok(read_merged(&found))
+}
+
+/// (A fork's branch may have the same name: that isn't this one.)
+fn read_merged(found: &serde_json::Value) -> Option<Merged> {
+    let text = |v: &serde_json::Value| v.as_str().map(String::from);
+    nodes(&found["repository"]["merged"])
+        .filter(|p| p["isCrossRepository"] == false)
+        .find_map(|p| {
+            Some(Merged {
+                number: p["number"].as_u64()? as u32,
+                head: text(&p["headRefOid"])?,
+                base: text(&p["baseRefName"])?,
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forks_branch_is_not_this_one() {
+        let pull = |n: u32, fork: bool| {
+            serde_json::json!({"number": n, "headRefOid": "abc", "baseRefName": "main",
+                "isCrossRepository": fork})
+        };
+        let of = |all: Vec<serde_json::Value>| {
+            read_merged(&serde_json::json!({"repository": {"merged": {"nodes": all}}}))
+        };
+        assert_eq!(of(vec![pull(9, true), pull(7, false)]).unwrap().number, 7);
+        assert_eq!(of(vec![pull(9, true)]), None);
+        assert_eq!(read_merged(&serde_json::json!({"repository": null})), None);
+    }
+}

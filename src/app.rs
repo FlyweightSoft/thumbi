@@ -77,6 +77,8 @@ pub(crate) fn open_notice(id: String, may_open_window: bool, cx: &mut App) {
     pulls_view::open_notice(id, may_open_window, cx)
 }
 
+#[path = "app_commit.rs"]
+mod commit_view;
 #[path = "app_issue.rs"]
 mod issue_view;
 #[path = "app_pulls.rs"]
@@ -530,6 +532,11 @@ pub struct ThumbiApp {
     listed_folders: std::collections::HashMap<String, Vec<String>>,
     /// A pull request being made of a linked folder's branch.
     pr_form: Option<pulls_view::PrForm>,
+    /// A commit being made in a linked folder.
+    commit_form: Option<commit_view::CommitForm>,
+    /// The merged pull request of the branch each linked folder is on, by
+    /// path.
+    merged: std::collections::HashMap<String, commit_view::Asked>,
     /// Comments on lines kept for a review not sent yet, by pull request
     /// ("owner/repo#n", lowercase). Kept on disk too.
     review_drafts: std::collections::HashMap<String, Vec<crate::github::review::Draft>>,
@@ -691,6 +698,8 @@ impl ThumbiApp {
             syncing: Default::default(),
             listed_folders: Default::default(),
             pr_form: None,
+            commit_form: None,
+            merged: Default::default(),
             review_drafts: review_view::read_kept().0,
             card_drafts: Default::default(),
             card_busy: Default::default(),

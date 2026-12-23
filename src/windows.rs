@@ -41,12 +41,13 @@ pub fn main_opened(window: &mut Window, app: &Entity<ThumbiApp>, cx: &mut App) {
     let mains = &mut cx.default_global::<Windows>().mains;
     mains.insert(0, (handle, app.downgrade()));
     app.update(cx, |_, cx| {
-        cx.observe_window_activation(window, move |_, window, cx| {
+        cx.observe_window_activation(window, move |this, window, cx| {
             if window.is_window_active() {
                 let mains = &mut cx.default_global::<Windows>().mains;
                 if let Some(at) = mains.iter().position(|(h, _)| *h == handle) {
                     mains[..=at].rotate_right(1);
                 }
+                this.back_in_front(cx);
             }
         })
         .detach();

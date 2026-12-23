@@ -137,9 +137,9 @@ impl ThumbiApp {
 
     /// ⌘L / the status-bar sparkles.
     pub(super) fn toggle_ai_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // (The chat is beside a database and a new issue; elsewhere, Home's
-        // sign-in.)
-        if self.screen == AppScreen::Connection && self.issue.is_none() {
+        // (The chat is beside a database, a new issue and a commit it words;
+        // elsewhere, Home's sign-in.)
+        if self.screen == AppScreen::Connection && !self.ai_beside() {
             self.open_ai_signin(window, cx);
             return;
         }
@@ -349,9 +349,11 @@ impl ThumbiApp {
             self.ai._subs.push(sub);
         }
         // (What to ask, for what the chat is beside.)
-        let hint = match self.issue.is_some() && self.screen == AppScreen::Connection {
-            true => "Ask for a change to the issue: \"shorter\", \"add a Safari note\"…",
-            false => "Ask about your data, or for a query…  (/ commands · @ tables)",
+        let home = self.screen == AppScreen::Connection;
+        let hint = match (home && self.issue.is_some(), home && self.commit_with_ai()) {
+            (true, _) => "Ask for a change to the issue: \"shorter\", \"add a Safari note\"…",
+            (_, true) => "Ask for a change to the message: \"shorter\", \"say why\"…",
+            _ => "Ask about your data, or for a query…  (/ commands · @ tables)",
         };
         if let Some(input) = &self.ai.input {
             input.update(cx, |i, cx| i.set_placeholder(hint, window, cx));
@@ -456,15 +458,21 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    /// A workspace's page with the AI chat beside it, while a new issue is
-    /// being written with it.
+    /// What the chat is beside on a workspace's page: a new issue, or a
+    /// commit it was asked to word.
+    fn ai_beside(&self) -> bool {
+        self.issue.is_some() || self.commit_with_ai()
+    }
+
+    /// A workspace's page with the AI chat beside it, while it is writing
+    /// something there.
     pub(super) fn with_ai_beside(
         &self,
         page: AnyElement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ai = (self.ai.open && self.issue.is_some()).then(|| {
+        let ai = (self.ai.open && self.ai_beside()).then(|| {
             super::side_panel_in(
                 "ai-panel-in",
                 self.ai_width(),
@@ -663,7 +671,7 @@ impl ThumbiApp {
                 div()
                     .text_caption()
                     .text_color(muted)
-                    .child("It runs on this Mac under its own account. The chat opens beside a database (⌘L) and when you write a new issue."),
+                    .child("It runs on this Mac under its own account. The chat opens beside a database (⌘L), when you write a new issue, and when it words a commit."),
             );
         let footer = crate::ui::footer(div(), cx)
             .when(can_retry, |f| {
@@ -761,7 +769,7 @@ impl ThumbiApp {
 
     /// The context sent with every prompt.
     fn ai_context(&self, cx: &App) -> Vec<Value> {
-        if let Some(text) = self.issue_brief(cx) {
+        if let Some(text) = self.issue_brief(cx).or_else(|| self.commit_brief()) {
             return vec![json!({
                 "type": "resource",
                 "resource": { "uri": crate::agent::CONTEXT_URI, "mimeType": "text/markdown", "text": text }
@@ -1041,6 +1049,11 @@ impl ThumbiApp {
             }
             "fill_issue_form" => {
                 let done = self.fill_issue_form(&args, window, cx);
+                let _ = reply.send(done);
+            }
+            "get_commit_form" => self.commit_form_said(reply, cx),
+            "fill_commit_message" => {
+                let done = self.fill_commit_message(&args, window, cx);
                 let _ = reply.send(done);
             }
             "get_active_query" => {
@@ -1454,6 +1467,8 @@ impl ThumbiApp {
                     .child(div().text_color(fg).child(format!("Chat with {agent_name}")))
                     .child(if self.screen == AppScreen::Workspace {
                         "It can read your database's structure and write queries into a tab. Running them stays with you."
+                    } else if self.issue.is_none() {
+                        "It writes the commit's message into the form beside it. Committing stays with you."
                     } else {
                         "It writes the issue into the form beside it. Creating it stays with you."
                     }),

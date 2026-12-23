@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::create::Merged;
 use super::open::named_remotes;
 use crate::workspaces::CodeLink;
 
@@ -121,6 +122,8 @@ pub fn folders(main: &Path) -> Vec<Folder> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Branch {
     pub name: String,
+    /// Its last commit.
+    pub head: String,
     /// The remote it goes to, and that remote's repository ("owner/name").
     pub remote: String,
     pub repo: String,
@@ -410,6 +413,7 @@ pub fn branch(folder: &Path) -> Option<Branch> {
         })
         .collect();
     Some(Branch {
+        head: git(folder, &["rev-parse", "HEAD"]).unwrap_or_default(),
         changes: git(folder, &["status", "--porcelain"]).is_ok_and(|s| !s.is_empty()),
         name,
         remote,
@@ -476,6 +480,101 @@ pub fn push(folder: &Path, branch: &Branch) -> Result<(), String> {
     git(folder, &["push", "-u", &branch.remote, &branch.name])
         .map(|_| ())
         .map_err(|why| format!("{} couldn't be pushed: {why}", branch.name))
+}
+
+/// Branches work goes on in after a pull request of theirs is merged.
+const STAYING: [&str; 7] = [
+    "main",
+    "master",
+    "dev",
+    "develop",
+    "staging",
+    "production",
+    "release",
+];
+
+/// Everything on the branch is in this merged pull request, so the branch
+/// isn't needed any more.
+pub fn is_finished(folder: &Path, branch: &Branch, pull: &Merged) -> bool {
+    branch.name != branch.base
+        && branch.name != pull.base
+        && !STAYING.contains(&branch.name.as_str())
+        && !branch.head.is_empty()
+        && holds(folder, &pull.head, &branch.head)
+}
+
+/// `commit` is `head`, or is in its history. (One this clone hasn't got
+/// can't be told: no.)
+fn holds(folder: &Path, head: &str, commit: &str) -> bool {
+    head == commit || git(folder, &["merge-base", "--is-ancestor", commit, head]).is_ok()
+}
+
+/// After its pull request is merged: go back to the branch it went into,
+/// get what is new there, and remove the finished branch from this folder.
+/// Changes not committed, or commits the pull request hasn't got, and
+/// nothing is done.
+pub fn finish(folder: &Path, seen: &Branch, pull: &Merged) -> Result<String, String> {
+    let (name, remote) = (seen.name.as_str(), seen.remote.as_str());
+    let now = branch(folder)
+        .filter(|b| b.name == name)
+        .ok_or_else(|| format!("The folder isn't on {name} any more, so nothing was changed."))?;
+    if !is_finished(folder, &now, pull) {
+        return Err(format!(
+            "{name} has commits that aren't in #{}, so it stays as it is.",
+            pull.number
+        ));
+    }
+    if !git(folder, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+        return Err(format!(
+            "{name} has changes not committed. Commit or stash them, then clean up again."
+        ));
+    }
+    let offline = fetch(folder, remote).is_err();
+    let known = |b: &str| {
+        let at = format!("refs/remotes/{remote}/{b}");
+        git(folder, &["rev-parse", "--verify", "-q", &at]).is_ok()
+    };
+    // (The branch it went into may be gone itself.)
+    let base = match known(&pull.base) {
+        true => pull.base.as_str(),
+        false => now.base.as_str(),
+    };
+    let theirs = format!("{remote}/{base}");
+    let list = git(folder, &["worktree", "list", "--porcelain"])?;
+    if let Some(path) = checked_out(&list, base) {
+        return Err(format!(
+            "{base} is checked out in another folder ({}), so this one can't go to it.",
+            path.display()
+        ));
+    }
+    let here = format!("refs/heads/{base}");
+    match git(folder, &["rev-parse", "--verify", "-q", &here]) {
+        Ok(_) => git(folder, &["switch", "--quiet", base])?,
+        Err(_) => git(
+            folder,
+            &["switch", "--quiet", "--track", "-c", base, &theirs],
+        )?,
+    };
+    let updated = git(folder, &["merge", "--ff-only", "--quiet", &theirs]);
+    let removed = git(folder, &["branch", "--quiet", "-D", name]);
+    let mut said = match (&updated, offline) {
+        (Ok(_), false) => format!("On {base}, with the latest from GitHub."),
+        (Ok(_), true) => {
+            format!("On {base}. GitHub couldn't be reached, so it may not be the latest.")
+        }
+        (Err(_), _) => {
+            format!("On {base}. It has commits of its own, so the latest wasn't brought in.")
+        }
+    };
+    said.push_str(&match removed {
+        // (Its last commit, to bring it back with.)
+        Ok(_) => format!(
+            " {name} is removed (it was at {}).",
+            now.head.get(..7).unwrap_or(&now.head)
+        ),
+        Err(why) => format!(" {name} wasn't removed: {why}"),
+    });
+    Ok(said)
 }
 
 /// A path as the system has it (/var is /private/var on macOS).
@@ -819,6 +918,64 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_branch_is_cleaned_up() {
+        let (root, clone) = setup("finish");
+        let github = "git@github.com:acme/app.git";
+        let hub = root.join("hub.git").display().to_string();
+        run(&clone, &["config", &format!("url.{hub}.insteadOf"), github]);
+        run(&clone, &["remote", "set-url", "origin", github]);
+        let on = || git(&clone, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        run(&clone, &["checkout", "-q", "-b", "dark"]);
+        commit(&clone, "dark.txt", "1\n", "Dark");
+        let b = branch(&clone).unwrap();
+        push(&clone, &b).unwrap();
+        let pull = Merged {
+            number: 7,
+            head: b.head.clone(),
+            base: "main".into(),
+        };
+        // Squashed into main on GitHub, and the branch deleted there.
+        let work = root.join("work");
+        commit(&work, "dark.txt", "1\n", "Dark (#7)");
+        run(&work, &["push", "-q", "origin", "main", ":dark"]);
+        let here = |file: &str| clone.join(file).exists();
+
+        // A commit made after: it isn't in the pull request.
+        commit(&clone, "more.txt", "1\n", "More");
+        let more = branch(&clone).unwrap();
+        assert!(!is_finished(&clone, &more, &pull));
+        let why = finish(&clone, &more, &pull).unwrap_err();
+        assert!(why.contains("aren't in #7"), "{why}");
+        assert!(on() == "dark" && here("more.txt"));
+        run(&clone, &["reset", "-q", "--hard", "HEAD~1"]);
+
+        // Work not committed: nothing is touched.
+        std::fs::write(clone.join("a.txt"), "mine\n").unwrap();
+        let why = finish(&clone, &b, &pull).unwrap_err();
+        assert!(why.contains("not committed"), "{why}");
+        assert_eq!(on(), "dark");
+        run(&clone, &["checkout", "-q", "a.txt"]);
+
+        // A new file git doesn't know goes along.
+        std::fs::write(clone.join("notes.txt"), "mine\n").unwrap();
+        assert!(is_finished(&clone, &b, &pull));
+        let said = finish(&clone, &b, &pull).unwrap();
+        assert!(said.starts_with("On main, with the latest"), "{said}");
+        assert!(said.contains(&format!("dark is removed (it was at {})", &b.head[..7])));
+        assert_eq!(on(), "main");
+        assert!(here("dark.txt") && here("notes.txt"));
+        assert!(git(&clone, &["rev-parse", "--verify", "-q", "refs/heads/dark"]).is_err());
+        // Main itself never is one to remove.
+        let main = branch(&clone).unwrap();
+        let pull = Merged {
+            head: main.head.clone(),
+            ..pull
+        };
+        assert!(!is_finished(&clone, &main, &pull));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn an_issue_is_started_on_a_branch_of_its_own() {
         let (root, clone) = setup("start");
         let ask = |title: &str| Start {
@@ -884,6 +1041,7 @@ mod tests {
     #[test]
     fn a_started_branch_closes_its_issue() {
         let mut b = Branch {
+            head: "abc".into(),
             name: "12-dark-mode".into(),
             remote: "origin".into(),
             repo: "acme/web".into(),
@@ -950,6 +1108,7 @@ mod tests {
     #[test]
     fn one_commit_gives_its_title_and_message() {
         let b = Branch {
+            head: "abc".into(),
             name: "fix/login".into(),
             remote: "origin".into(),
             repo: "acme/web".into(),

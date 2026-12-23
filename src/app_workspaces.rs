@@ -410,6 +410,7 @@ impl ThumbiApp {
         self.issue = None;
         self.pulls = None;
         self.pr_form = None;
+        self.close_commit(cx);
         self.load_branches(cx);
         self.collection_edit = None;
         self.collection_notice = None;
@@ -425,6 +426,7 @@ impl ThumbiApp {
         self.review = None;
         self.issue = None;
         self.pulls = None;
+        self.close_commit(cx);
         self.collection_edit = None;
         self.collection_notice = None;
         self.clear_conn_search = true;
@@ -2029,6 +2031,7 @@ impl ThumbiApp {
             if !editing {
                 let path = w.code[ix].path.clone();
                 body = body
+                    .children(self.commit_form_view(&path, cx))
                     .children(self.pr_form_view(&path, cx))
                     .children(self.listed_folder_rows(ix, cx));
             }

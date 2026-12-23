@@ -70,6 +70,24 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "get_commit_form",
+            "description": "The commit being made in Thumbi: the branch, the chosen files with \
+                their changes, the message so far, and the latest commits' wording.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "fill_commit_message",
+            "description": "Write the message into Thumbi's commit form for the user to check. \
+                Nothing is committed: the user presses Commit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": { "type": "string", "description": "A short first line; then, if it helps, an empty line and why." }
+                },
+                "required": ["message"]
+            }
+        },
+        {
             "name": "get_active_query",
             "description": "The SQL text of the query tab the user has open, and its selection.",
             "inputSchema": { "type": "object", "properties": {} }

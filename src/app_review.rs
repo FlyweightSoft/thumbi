@@ -985,6 +985,10 @@ impl ThumbiApp {
                         page.merge = None;
                         this.toast(true, said);
                         this.board_follows(cx);
+                        // (A linked folder may be on its branch.)
+                        this.fetched.clear();
+                        this.merged.clear();
+                        this.load_branches(cx);
                     }
                     Err(problem) => this.toast(
                         false,

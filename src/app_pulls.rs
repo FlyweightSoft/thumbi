@@ -249,7 +249,7 @@ fn repos_with(w: &Workspace, cards: Option<&Vec<String>>) -> Vec<(String, bool)>
 
 /// The login a workspace reads pull requests with: the one chosen for
 /// them, else its board's, else this computer's.
-fn login_of(w: &Workspace) -> String {
+pub(super) fn login_of(w: &Workspace) -> String {
     w.github
         .profile
         .clone()
@@ -486,6 +486,7 @@ impl ThumbiApp {
                 })
                 .await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
+                this.learn_merged(&read, cx);
                 let mut changed = false;
                 for (path, folders) in listed {
                     if this.listed_folders.get(&path) != Some(&folders) {
@@ -526,6 +527,10 @@ impl ThumbiApp {
         let syncing = self.syncing.contains(path);
         let (pull_at, push_at) = (path.to_string(), path.to_string());
         let asking = self.pr_form.as_ref().is_some_and(|f| f.path == path);
+        // (Merged: there is nothing to push or to ask for any more.)
+        let merged = self.merged_view(path, branch, ix, cx);
+        let done = merged.is_some();
+        let commit = self.commit_button(path, branch, ix, cx);
         let at = path.to_string();
         Some(
             div()
@@ -542,9 +547,11 @@ impl ThumbiApp {
                         .child(Icon::new(IconName::GitBranch).size(px(13.)))
                         .child(said),
                 )
+                .children(merged)
+                .children(commit)
                 .when_some(
                     self.pull_of(branch)
-                        .filter(|_| branch.offers_pull())
+                        .filter(|_| branch.offers_pull() && !done)
                         .cloned(),
                     |d, pull| {
                         let n = pull.number;
@@ -603,7 +610,7 @@ impl ThumbiApp {
                             })),
                     )
                 })
-                .when(branch.can_push(), |d| {
+                .when(branch.can_push() && !done, |d| {
                     d.child(
                         Button::new(("ws-code-git-push", ix))
                             .small()
@@ -643,7 +650,7 @@ impl ThumbiApp {
                     )
                 })
                 .when(
-                    branch.offers_pull() && !asking && self.pull_of(branch).is_none(),
+                    branch.offers_pull() && !done && !asking && self.pull_of(branch).is_none(),
                     |d| {
                         d.child(
                             Button::new(("ws-code-pull", ix))
@@ -723,6 +730,7 @@ impl ThumbiApp {
             st
         });
         title_input.update(cx, |st, cx| st.focus(window, cx));
+        self.close_commit(cx);
         self.pr_form = Some(PrForm {
             path: path.to_string(),
             branch,
@@ -861,6 +869,7 @@ impl ThumbiApp {
                     .child(div().flex_1())
                     .child(branch),
             );
+            out.extend(self.commit_form_view(folder, cx));
             out.extend(self.pr_form_view(folder, cx));
         }
         out
@@ -2687,7 +2696,7 @@ fn pull_row(
 const FETCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// "1 commit", "3 commits".
-fn count_of(n: u32, one: &str) -> String {
+pub(super) fn count_of(n: u32, one: &str) -> String {
     match n {
         1 => format!("1 {one}"),
         n => format!("{n} {one}s"),
