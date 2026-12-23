@@ -16,6 +16,9 @@ use super::*;
 use crate::github::Source;
 use crate::github::issue::{self, NewIssue, Setting};
 
+#[path = "app_speech.rs"]
+mod speaking;
+
 /// The form, while it is open.
 pub(super) struct IssueForm {
     /// The workspace, by id.
@@ -36,6 +39,7 @@ pub(super) struct IssueForm {
     reading: bool,
     creating: bool,
     preview: bool,
+    speech: speaking::Speech,
     _subs: Vec<Subscription>,
 }
 
@@ -128,7 +132,7 @@ impl ThumbiApp {
         };
         let ask = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("In a few words, what it is about: \"csv export for query results\"")
+                .placeholder("In a few words, in any language: \"csv export for query results\"")
         });
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let body = cx.new(|cx| {
@@ -181,12 +185,14 @@ impl ThumbiApp {
             reading: false,
             creating: false,
             preview: false,
+            speech: Default::default(),
             _subs: subs,
         });
         if !empty {
             self.toast_info("What you wrote before is back.");
         }
         self.read_issue_setting(cx);
+        self.read_languages(cx);
         cx.notify();
     }
 
@@ -415,7 +421,10 @@ impl ThumbiApp {
              fill_issue_form: a short, clear title; a description in Markdown with what it \
              is and why, what should happen, and acceptance criteria as a task list; and \
              fitting labels from the repository's own. If an open issue is the same thing, \
-             say so. The user reviews it and creates it: never create it yourself.",
+             say so. Write all of it in clear English, whatever language the words above \
+             are in (Tamil, or Tamil in English letters, and so on), keeping names and what \
+             is in quotes as they are. The user reviews it and creates it: never create it \
+             yourself.",
             match written {
                 true => "The form has some of it written already: keep what fits. ",
                 false => "",
@@ -496,6 +505,14 @@ impl ThumbiApp {
         };
         let mut done = Vec::new();
         let mut unknown = Vec::new();
+        if let Some(words) = text("words").filter(|w| !w.trim().is_empty()) {
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            form.ask.update(cx, |s, cx| s.set_value(words, window, cx));
+            done.push("what it is about".to_string());
+        }
+        let only_words = args
+            .as_object()
+            .is_some_and(|a| a.keys().all(|k| k == "words"));
         if let Some(title) = text("title") {
             let title: String = title
                 .lines()
@@ -536,7 +553,10 @@ impl ThumbiApp {
         }
         form.preview = false;
         self.keep_issue(cx);
-        self.toast_info("The AI filled in the issue. Check it, then Create Issue.");
+        self.toast_info(match only_words {
+            true => "It is in English now. Check it, then Write with AI.",
+            false => "The AI filled in the issue. Check it, then Create Issue.",
+        });
         cx.notify();
         let mut said = format!(
             "Filled in {}. It is NOT created: the user checks it and presses Create Issue.",
@@ -560,7 +580,8 @@ impl ThumbiApp {
              repository's labels, people and open issues, and fill_issue_form to write the \
              title, description and labels into it. Change only what the user asks for when \
              they ask for changes. You never create the issue: the user checks it and \
-             presses Create Issue. Keep replies short.\n\nThe form's title now: {}",
+             presses Create Issue. The issue is always in English, whatever language the user \
+             writes in; reply to the user in theirs. Keep replies short.\n\nThe form's title now: {}",
             form.repo,
             form.title.read(cx).value()
         ))
@@ -608,17 +629,13 @@ impl ThumbiApp {
             .flex()
             .items_center()
             .gap_2()
-            .p(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(t.primary.opacity(0.35))
-            .bg(t.primary.opacity(0.05))
             .child(
                 Icon::new(IconName::Sparkles)
                     .size(px(15.))
                     .text_color(t.primary),
             )
             .child(div().flex_1().child(Input::new(&form.ask)))
+            .children(self.speech_buttons(cx))
             .child(
                 Button::new("issue-ai-write")
                     .small()
@@ -929,7 +946,19 @@ impl ThumbiApp {
             .flex()
             .flex_col()
             .gap_3()
-            .child(ai_row)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.primary.opacity(0.35))
+                    .bg(t.primary.opacity(0.05))
+                    .child(ai_row)
+                    .children(self.speech_line(cx)),
+            )
             .child(place_row)
             .child(label("Title"))
             .child(Input::new(&form.title))

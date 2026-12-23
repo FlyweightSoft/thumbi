@@ -158,6 +158,8 @@ pub struct Prefs {
     // ---- AI panel ----
     /// The agent new chats start with (registry id or `custom:<name>`).
     pub agent: String,
+    /// The language spoken into the microphone ("ta_IN"); empty: English.
+    pub speech_language: String,
     /// Agents added by hand: name → command, args, env.
     pub agent_servers: std::collections::BTreeMap<String, crate::acp_registry::CustomAgent>,
     /// Per agent, the session options picked last (model, mode, …), applied
@@ -234,6 +236,7 @@ impl Default for Prefs {
             filter_default_enabled: true,
             default_table_sort: TABLE_SORTS[0].into(),
             agent: "claude-acp".into(),
+            speech_language: String::new(),
             agent_servers: Default::default(),
             agent_config: Default::default(),
         }

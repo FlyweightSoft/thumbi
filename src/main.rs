@@ -59,6 +59,7 @@ mod s3;
 mod server;
 mod servers;
 mod settings;
+mod speech;
 mod sql;
 mod ssh;
 mod structure;

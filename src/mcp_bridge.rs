@@ -62,6 +62,7 @@ pub fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "words": { "type": "string", "description": "The few words the issue is to be written from. Only when asked to put them in English." },
                     "title": { "type": "string", "description": "A short, clear title." },
                     "body": { "type": "string", "description": "The description, in GitHub Markdown." },
                     "labels": { "type": "array", "items": { "type": "string" } },

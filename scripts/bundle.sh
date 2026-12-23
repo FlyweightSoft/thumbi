@@ -32,6 +32,8 @@ if [ -z "${THUMBI_NO_LSP:-}" ]; then
   "$root/scripts/bundle-sqls.sh" "$app/Contents/Resources/bin" \
     || echo "bundle: left out sqls (MySQL completions); install Go to include it" >&2
 fi
+# Speech to text for New Issue, with macOS 26's own engine (macos/speech.swift).
+"$root/scripts/bundle-speech.sh" "$app/Contents/Resources/bin"
 # In-app updates (Sparkle), once the release signing key is set up
 # (scripts/setup-updates.sh writes its public half to
 # assets/sparkle-public-key.txt). Without it, or with THUMBI_NO_UPDATES=1, no
@@ -71,6 +73,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   ${icon_name_key}
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>To write down what you say in a new issue. It stays on this Mac.</string>
   <key>NSHumanReadableCopyright</key><string>© 2026 flyweightsoft.</string>
   ${update_keys}
 </dict></plist>
@@ -97,7 +100,13 @@ if [ -n "$dist" ]; then
     codesign --force --options runtime --timestamp --sign "$dist" "$f"
   done
   sign_sparkle --options runtime --timestamp --sign "$dist"
-  codesign --force --options runtime --timestamp --sign "$dist" \
+  # (The hardened runtime keeps the microphone from both without this.)
+  mic="$root/macos/microphone.entitlements"
+  if [ -e "$app/Contents/Resources/bin/thumbi-speech" ]; then
+    codesign --force --options runtime --timestamp --sign "$dist" --entitlements "$mic" \
+      "$app/Contents/Resources/bin/thumbi-speech"
+  fi
+  codesign --force --options runtime --timestamp --sign "$dist" --entitlements "$mic" \
     --identifier com.internal.thumbi "$app"
 else
   # No Developer ID: sign the whole bundle ad hoc (nested code first). A
