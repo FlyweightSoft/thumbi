@@ -1,5 +1,7 @@
-//! Make an issue, and put it on a workspace's board.
+//! Make an issue and put it on a workspace's board, and change one that
+//! is there: its words, who it is assigned to, and whether it is open.
 
+use super::pull::Place;
 use super::{Change, Gh, Label, Problem, Source, missing, nodes, text};
 
 /// What a repository offers a new issue.
@@ -42,10 +44,28 @@ issues(last:40,states:OPEN){nodes{number title}}}}";
 
 /// What `repo` ("owner/name") offers a new issue.
 pub fn setting(source: &Source, repo: &str) -> Result<Setting, Problem> {
+    let (r, refused) = ask_setting(source, repo)?;
+    read_setting(&r, refused)
+}
+
+/// Its labels and people, for one that is there (a pull request too, where
+/// issues are turned off).
+pub fn offers(source: &Source, repo: &str) -> Result<Setting, Problem> {
+    let (mut r, refused) = ask_setting(source, repo)?;
+    if !r.is_null() {
+        r["hasIssuesEnabled"] = true.into();
+    }
+    read_setting(&r, refused)
+}
+
+fn ask_setting(
+    source: &Source,
+    repo: &str,
+) -> Result<(serde_json::Value, Option<String>), Problem> {
     let (owner, name) = split(repo)?;
     let (data, refused) =
         Gh::new(source)?.ask(SETTING, &[("owner", owner), ("name", name)], &[])?;
-    read_setting(&data["repository"], refused)
+    Ok((data["repository"].clone(), refused))
 }
 
 fn read_setting(r: &serde_json::Value, refused: Option<String>) -> Result<Setting, Problem> {
@@ -146,6 +166,98 @@ pub fn create_on_board(
     Ok((made, None))
 }
 
+/// Give it another title or description. `was` is what they were when the
+/// editing began: when GitHub has something else by now, nothing is sent,
+/// and that is given back instead.
+pub fn edit(
+    source: &Source,
+    place: &Place,
+    was: &(String, String),
+    to: &(String, String),
+) -> Result<Option<(String, String)>, Problem> {
+    if to.0.trim().is_empty() {
+        return Err(Problem::Other("It needs a title.".into()));
+    }
+    let gh = Gh::new(source)?;
+    let path = at(place);
+    let now = gh.get(&path)?;
+    let now = (text(&now["title"]), text(&now["body"]));
+    if now != *was {
+        return Ok(Some(now));
+    }
+    let mut fields = Vec::new();
+    if to.0 != was.0 {
+        fields.push(("title", to.0.trim()));
+    }
+    if to.1 != was.1 {
+        fields.push(("body", to.1.as_str()));
+    }
+    if !fields.is_empty() {
+        gh.send("PATCH", &path, &fields)?;
+    }
+    Ok(None)
+}
+
+/// Assign it to someone, or take that back.
+pub fn assign(source: &Source, place: &Place, who: &str, on: bool) -> Result<(), Problem> {
+    let method = if on { "POST" } else { "DELETE" };
+    let path = format!("{}/assignees", at(place));
+    let said = Gh::new(source)?.send(method, &path, &[("assignees[]", who)])?;
+    // (GitHub leaves out, without a word, someone who can't be assigned.)
+    match assigned(&said, who) == on {
+        true => Ok(()),
+        false => Err(Problem::Other(match on {
+            true => format!("GitHub didn't assign it to {who}: they may not have access to it."),
+            false => format!("GitHub didn't take {who} off."),
+        })),
+    }
+}
+
+fn assigned(issue: &serde_json::Value, who: &str) -> bool {
+    (issue["assignees"].as_array().into_iter().flatten())
+        .any(|a| text(&a["login"]).eq_ignore_ascii_case(who))
+}
+
+/// What becomes of an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    Open,
+    Done,
+    NotPlanned,
+}
+
+/// Close it, as done or as not planned, or open it again.
+pub fn set_now(source: &Source, place: &Place, now: Now) -> Result<(), Problem> {
+    let fields: &[(&str, &str)] = match now {
+        Now::Open => &[("state", "open")],
+        Now::Done => &[("state", "closed"), ("state_reason", "completed")],
+        Now::NotPlanned => &[("state", "closed"), ("state_reason", "not_planned")],
+    };
+    let want = if now == Now::Open { "open" } else { "closed" };
+    let said = Gh::new(source)?.send("PATCH", &at(place), fields)?;
+    match said["state"] == want {
+        true => Ok(()),
+        false => Err(Problem::Other("GitHub didn't change it.".into())),
+    }
+}
+
+fn at(place: &Place) -> String {
+    format!(
+        "repos/{}/{}/issues/{}",
+        place.owner, place.repo, place.number
+    )
+}
+
+/// Which issue or pull request a card is of.
+pub fn place(repo: &str, number: u64) -> Option<Place> {
+    let (owner, name) = split(repo).ok()?;
+    Some(Place {
+        owner: owner.to_string(),
+        repo: name.to_string(),
+        number: number.try_into().ok()?,
+    })
+}
+
 fn split(repo: &str) -> Result<(&str, &str), Problem> {
     let ok = |s: &str| {
         !s.is_empty()
@@ -186,6 +298,19 @@ mod tests {
         .unwrap();
         assert_eq!((made.number, made.id.as_str()), (57, "I_1"));
         assert!(read_made(&json!({"message": "Not Found"})).is_err());
+    }
+
+    #[test]
+    fn says_who_an_issue_is_assigned_to() {
+        let issue = json!({"assignees": [{"login": "Ann"}]});
+        assert!(assigned(&issue, "ann"));
+        assert!(!assigned(&issue, "bob"));
+        assert!(!assigned(&serde_json::Value::Null, "ann"));
+        assert_eq!(
+            at(&place("acme/web", 7).unwrap()),
+            "repos/acme/web/issues/7"
+        );
+        assert!(place("", 7).is_none());
     }
 
     #[test]

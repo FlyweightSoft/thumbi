@@ -2,8 +2,8 @@
 //! its page, and the page that opens from there: choosing the project
 //! and the login to read it with, its cards as columns or as a table,
 //! and a card's details. A card's status can be changed, from its details
-//! or by dragging it to another column; all else only reads. See
-//! [`crate::github`].
+//! or by dragging it to another column; the rest of what can be done with
+//! one is in [`card`]. See [`crate::github`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
+
+#[path = "app_card.rs"]
+pub(super) mod card;
 
 use super::workspaces_view::{section_card, section_heading};
 use super::*;
@@ -115,6 +118,7 @@ pub(super) struct BoardPage {
     changes: u64,
     /// Why the last change wasn't made.
     unsaved: Option<Problem>,
+    tending: card::Tending,
 }
 
 impl BoardPage {
@@ -466,6 +470,7 @@ impl ThumbiApp {
             saving: HashSet::new(),
             changes: 0,
             unsaved: None,
+            tending: Default::default(),
         });
         if chosen {
             self.load_board(cx);
@@ -911,6 +916,7 @@ impl ThumbiApp {
     /// each reading of the cards: a pull request's checks finish without
     /// the card itself changing. What is shown stays until then.
     fn load_details(&mut self, cx: &mut Context<Self>) {
+        self.load_offers(cx);
         let Some(workspace) = self.board_workspace().cloned() else {
             return;
         };
@@ -2121,8 +2127,9 @@ impl ThumbiApp {
             };
             facts = facts.child(row("Opened by", said(opened)));
         }
-        if !card.people.is_empty() {
-            let mut people = div().flex().flex_wrap().gap_2();
+        let assign = self.card_people_menu(page, card);
+        if !card.people.is_empty() || assign.is_some() {
+            let mut people = div().flex().flex_wrap().items_center().gap_2();
             for login in &card.people {
                 people = people.child(
                     div()
@@ -2133,14 +2140,21 @@ impl ThumbiApp {
                         .child(login.clone()),
                 );
             }
-            facts = facts.child(row("Assigned to", people.into_any_element()));
+            facts = facts.child(row(
+                "Assigned to",
+                people.children(assign).into_any_element(),
+            ));
         }
-        if !card.labels.is_empty() {
-            let mut labels = div().flex().flex_wrap().gap_1();
+        let label_menu = self.card_labels_menu(page, card);
+        if !card.labels.is_empty() || label_menu.is_some() {
+            let mut labels = div().flex().flex_wrap().items_center().gap_1();
             for label in &card.labels {
                 labels = labels.child(tag(label.name.clone(), rgb(label.color).into(), t));
             }
-            facts = facts.child(row("Labels", labels.into_any_element()));
+            facts = facts.child(row(
+                "Labels",
+                labels.children(label_menu).into_any_element(),
+            ));
         }
         if let Some(milestone) = &card.milestone {
             facts = facts.child(row("Milestone", said(milestone.clone())));
@@ -2286,6 +2300,11 @@ impl ThumbiApp {
                 }
             }
         }
+        let editing = self.card_editing(card, cx);
+        let is_edited = editing.is_some();
+        let doing = self.card_doing(card, cx).filter(|_| !is_edited);
+        let edit = self.card_edit_button(card, cx);
+        let commenting = self.card_commenting(card, cx);
         div()
             .flex_none()
             .w(px(440.))
@@ -2358,15 +2377,28 @@ impl ThumbiApp {
                     .gap_4()
                     .px(px(18.))
                     .pb(px(24.))
-                    .child(
-                        div()
-                            .text_size(zrem(18.))
-                            .line_height(zrem(25.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(card.title.clone()),
-                    )
+                    .children(editing)
+                    .when(!is_edited, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(zrem(18.))
+                                        .line_height(zrem(25.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(card.title.clone()),
+                                )
+                                .children(edit),
+                        )
+                    })
+                    .children(doing)
                     .child(facts)
-                    .when(card.kind != Kind::Hidden, |d| {
+                    .when(card.kind != Kind::Hidden && !is_edited, |d| {
                         d.child(match card.body.is_empty() {
                             true => div()
                                 .text_size(zrem(13.))
@@ -2376,7 +2408,8 @@ impl ThumbiApp {
                             false => markdown(format!("board-body-{}", card.id), &card.body),
                         })
                     })
-                    .child(more),
+                    .child(more)
+                    .children(commenting),
             )
             .into_any_element()
     }

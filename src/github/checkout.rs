@@ -137,6 +137,8 @@ pub struct Branch {
     pub changes: bool,
     /// What its commits say, the newest first: the title and the rest.
     pub commits: Vec<(String, String)>,
+    /// The issue it was started for ("#12", or "owner/name#12").
+    pub issue: Option<String>,
 }
 
 impl Branch {
@@ -150,12 +152,13 @@ impl Branch {
         match self.commits.as_slice() {
             [(subject, _)] => subject.clone(),
             _ => {
-                let words = self
-                    .name
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&self.name)
-                    .replace(['-', '_'], " ");
+                let last = self.name.rsplit('/').next().unwrap_or(&self.name);
+                // ("57-dark-mode": the issue's number is in the description.)
+                let last = match (&self.issue, last.split_once('-')) {
+                    (Some(_), Some((n, rest))) if n.bytes().all(|b| b.is_ascii_digit()) => rest,
+                    _ => last,
+                };
+                let words = last.replace(['-', '_'], " ");
                 let mut chars = words.trim().chars();
                 match chars.next() {
                     Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -165,9 +168,10 @@ impl Branch {
         }
     }
 
-    /// Its description: its commit's message, or what each commit says.
+    /// Its description: its commit's message, or what each commit says, and
+    /// the issue it closes once it is merged.
     pub fn description(&self) -> String {
-        match self.commits.as_slice() {
+        let said = match self.commits.as_slice() {
             [(_, body)] => body.clone(),
             many => many
                 .iter()
@@ -175,8 +179,172 @@ impl Branch {
                 .map(|(subject, _)| format!("- {subject}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
+        };
+        match &self.issue {
+            Some(issue) if !mentions(&said, issue) => {
+                format!("{said}\n\nCloses {issue}").trim_start().to_string()
+            }
+            _ => said,
         }
     }
+}
+
+/// It names the issue ("#12", and not only "#123").
+fn mentions(text: &str, issue: &str) -> bool {
+    text.match_indices(issue)
+        .any(|(at, _)| !text[at + issue.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// A remote's main branch, as this clone knows it.
+fn base_of(folder: &Path, remote: &str) -> Option<String> {
+    git(
+        folder,
+        &[
+            "symbolic-ref",
+            "--short",
+            &format!("refs/remotes/{remote}/HEAD"),
+        ],
+    )
+    .ok()
+    .and_then(|b| b.split_once('/').map(|(_, b)| b.to_string()))
+    .or_else(|| {
+        ["main", "master"].into_iter().map(String::from).find(|b| {
+            git(
+                folder,
+                &["rev-parse", "--verify", "-q", &format!("{remote}/{b}")],
+            )
+            .is_ok()
+        })
+    })
+}
+
+/// The setting that says which issue a branch was started for.
+fn issue_key(branch: &str) -> String {
+    format!("branch.{branch}.thumbiissue")
+}
+
+/// The issue a branch was started for ("owner/name#12").
+fn issue_of(folder: &Path, branch: &str) -> Option<String> {
+    git(folder, &["config", "--get", &issue_key(branch)])
+        .ok()
+        .filter(|i| !i.is_empty())
+}
+
+/// The issue to start on, and where.
+#[derive(Clone, Debug)]
+pub struct Start {
+    /// The linked folder, a clone of the issue's repository.
+    pub folder: PathBuf,
+    /// Its remote for the repository.
+    pub remote: String,
+    /// "owner/name".
+    pub repo: String,
+    pub number: u32,
+    pub title: String,
+}
+
+/// "57-dark-mode-for-the-grid", as GitHub names an issue's branch.
+pub fn branch_name(number: u32, title: &str) -> String {
+    let mut words = String::new();
+    for word in title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        if !words.is_empty() && words.len() + word.len() > 48 {
+            break;
+        }
+        if !words.is_empty() {
+            words.push('-');
+        }
+        words.extend(word.chars().take(48).map(|c| c.to_ascii_lowercase()));
+    }
+    if words.is_empty() {
+        words.push_str("issue");
+    }
+    format!("{number}-{words}")
+}
+
+/// Put the folder on a branch for the issue: the one it has already, here
+/// or on the remote, or a new one from the newest main branch. Changes not
+/// committed are never carried along: then nothing is done.
+pub fn start(ask: &Start) -> Result<String, String> {
+    let (folder, remote, n) = (ask.folder.as_path(), ask.remote.as_str(), ask.number);
+    let mine = format!("{}#{n}", ask.repo);
+    let wanted = branch_name(n, &ask.title);
+    let named = |at: &str| -> Vec<String> {
+        git(
+            folder,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("{at}/{n}-*"),
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix(&format!("{at}/")).map(String::from))
+        .collect()
+    };
+    // (Its title may have changed since the branch was named.)
+    let here = named("refs/heads").into_iter().find(|b| {
+        *b == wanted || issue_of(folder, b).is_some_and(|i| i.eq_ignore_ascii_case(&mine))
+    });
+    let current = git(folder, &["symbolic-ref", "--short", "-q", "HEAD"]).ok();
+    let keep = |name: &str| {
+        git(folder, &["config", &issue_key(name), &mine])
+            .map(|_| ())
+            .map_err(|why| format!("{name} couldn't be linked to #{n}: {why}"))
+    };
+    if let Some(name) = here.as_ref().filter(|b| Some(*b) == current.as_ref()) {
+        keep(name)?;
+        return Ok(format!("{name} is already checked out."));
+    }
+    let list = git(folder, &["worktree", "list", "--porcelain"])?;
+    if let Some(path) = here.as_ref().and_then(|b| checked_out(&list, b)) {
+        return Err(format!(
+            "Its branch is checked out in another folder: {}.",
+            path.display()
+        ));
+    }
+    if !git(folder, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
+        let on = current.map_or_else(String::new, |b| format!(" on {b}"));
+        return Err(format!(
+            "{} has changes not committed{on}. Commit or stash them, then start again.",
+            folder.display()
+        ));
+    }
+    if let Some(name) = here {
+        git(folder, &["switch", "--quiet", &name])?;
+        keep(&name)?;
+        return Ok(format!("Back on {name}."));
+    }
+    let old = match fetch(folder, remote) {
+        Ok(()) => "",
+        Err(_) => " GitHub couldn't be reached, so it starts from what was fetched last.",
+    };
+    let there = named(&format!("refs/remotes/{remote}"));
+    let there = match there.as_slice() {
+        [one] => Some(one.clone()),
+        many => many.iter().find(|b| **b == wanted).cloned(),
+    };
+    if let Some(name) = there {
+        let from = format!("{remote}/{name}");
+        git(
+            folder,
+            &["switch", "--quiet", "--track", "-c", &name, &from],
+        )?;
+        keep(&name)?;
+        return Ok(format!("On {name}, its branch on GitHub.{old}"));
+    }
+    let base = base_of(folder, remote)
+        .ok_or_else(|| format!("The main branch of {remote} isn't known in this folder."))?;
+    let from = format!("{remote}/{base}");
+    git(
+        folder,
+        &["switch", "--quiet", "--no-track", "-c", &wanted, &from],
+    )?;
+    keep(&wanted)?;
+    Ok(format!("{wanted} is made from {base}.{old}"))
 }
 
 /// The branch a folder is on; none when it isn't on one (or isn't a clone
@@ -202,25 +370,16 @@ pub fn branch(folder: &Path) -> Option<Branch> {
         .find(|(r, _)| *r == remote)
         .map(|(_, repo)| repo.clone())
         .unwrap_or_default();
-    let base = git(
-        folder,
-        &[
-            "symbolic-ref",
-            "--short",
-            &format!("refs/remotes/{remote}/HEAD"),
-        ],
-    )
-    .ok()
-    .and_then(|b| b.split_once('/').map(|(_, b)| b.to_string()))
-    .or_else(|| {
-        ["main", "master"].into_iter().map(String::from).find(|b| {
-            git(
-                folder,
-                &["rev-parse", "--verify", "-q", &format!("{remote}/{b}")],
-            )
-            .is_ok()
+    let base = base_of(folder, &remote)?;
+    let issue = issue_of(folder, &name)
+        .and_then(|i| {
+            i.rsplit_once('#')
+                .map(|(of, n)| (of.to_string(), n.to_string()))
         })
-    })?;
+        .map(|(of, n)| match of.eq_ignore_ascii_case(&repo) {
+            true => format!("#{n}"),
+            false => format!("{of}#{n}"),
+        });
     let count = |range: &str| {
         git(folder, &["rev-list", "--count", range])
             .ok()
@@ -261,6 +420,7 @@ pub fn branch(folder: &Path) -> Option<Branch> {
         upstream: upstream.is_some(),
         behind,
         commits,
+        issue,
     })
 }
 
@@ -659,6 +819,96 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_is_started_on_a_branch_of_its_own() {
+        let (root, clone) = setup("start");
+        let ask = |title: &str| Start {
+            folder: clone.clone(),
+            remote: "origin".into(),
+            repo: "acme/app".into(),
+            number: 57,
+            title: title.into(),
+        };
+        let on = || git(&clone, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        // Work not committed stays where it is.
+        std::fs::write(clone.join("a.txt"), "mine\n").unwrap();
+        let why = start(&ask("Dark mode")).unwrap_err();
+        assert!(why.contains("not committed on main"), "{why}");
+        assert_eq!(on(), "main");
+        let mine = std::fs::read_to_string(clone.join("a.txt")).unwrap();
+        assert_eq!(mine, "mine\n");
+        run(&clone, &["checkout", "-q", "a.txt"]);
+        // From the newest main branch, wherever this folder is.
+        let work = root.join("work");
+        commit(&work, "new.txt", "1\n", "newer");
+        run(&work, &["push", "-q", "origin", "main"]);
+        run(&clone, &["checkout", "-q", "-b", "other"]);
+        commit(&clone, "o.txt", "1\n", "other work");
+        let said = start(&ask("Dark mode for the grid!")).unwrap();
+        assert_eq!(said, "57-dark-mode-for-the-grid is made from main.");
+        assert_eq!(on(), "57-dark-mode-for-the-grid");
+        assert!(clone.join("new.txt").exists() && !clone.join("o.txt").exists());
+        assert_eq!(issue_of(&clone, &on()).as_deref(), Some("acme/app#57"));
+        // Again: it is there, and found when the issue's title changed.
+        assert!(start(&ask("Other words")).unwrap().contains("already"));
+        run(&clone, &["checkout", "-q", "other"]);
+        let said = start(&ask("Other words")).unwrap();
+        assert_eq!(said, "Back on 57-dark-mode-for-the-grid.");
+        // One made on GitHub is followed.
+        run(
+            &work,
+            &["push", "-q", "origin", "main:refs/heads/58-made-there"],
+        );
+        let there = Start {
+            number: 58,
+            ..ask("Made")
+        };
+        let said = start(&there).unwrap();
+        assert_eq!(said, "On 58-made-there, its branch on GitHub.");
+        let up = git(&clone, &["rev-parse", "--abbrev-ref", "@{upstream}"]);
+        assert_eq!(up.unwrap(), "origin/58-made-there");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_branch_is_named_after_its_issue() {
+        assert_eq!(
+            branch_name(7, "Fix: SSO on Safari (again)"),
+            "7-fix-sso-on-safari-again"
+        );
+        assert_eq!(branch_name(7, "暗いモード"), "7-issue");
+        let long = branch_name(7, &"word ".repeat(40));
+        assert!(long.len() <= 52 && long.ends_with("word"), "{long}");
+        assert!(branch_name(7, &"x".repeat(300)).len() <= 52);
+    }
+
+    #[test]
+    fn a_started_branch_closes_its_issue() {
+        let mut b = Branch {
+            name: "12-dark-mode".into(),
+            remote: "origin".into(),
+            repo: "acme/web".into(),
+            base: "main".into(),
+            ahead: 2,
+            unpushed: 0,
+            upstream: true,
+            behind: 0,
+            changes: false,
+            commits: vec![("Two".into(), "".into()), ("One".into(), "".into())],
+            issue: Some("#12".into()),
+        };
+        assert_eq!(b.title(), "Dark mode");
+        assert_eq!(b.description(), "- One\n- Two\n\nCloses #12");
+        b.commits = vec![("One".into(), "".into())];
+        assert_eq!(b.description(), "Closes #12");
+        b.commits = vec![("One".into(), "Fixes #12.".into())];
+        assert_eq!(b.description(), "Fixes #12.");
+        b.commits = vec![("One".into(), "As in #123.".into())];
+        assert_eq!(b.description(), "As in #123.\n\nCloses #12");
+        b.issue = None;
+        assert_eq!(b.title(), "One");
+    }
+
+    #[test]
     fn a_branch_behind_its_upstream_is_pulled_and_one_ahead_pushed() {
         let (root, clone) = setup("behind");
         let other = root.join("other");
@@ -710,6 +960,7 @@ mod tests {
             behind: 0,
             changes: false,
             commits: vec![("Fix the login loop".into(), "On Safari.".into())],
+            issue: None,
         };
         assert!(b.offers_pull());
         assert_eq!(

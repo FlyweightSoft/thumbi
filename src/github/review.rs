@@ -201,8 +201,13 @@ said:addComment(input:{subjectId:$id,body:$body}){commentEdge{node{id}}}}";
 
 /// Say something about the whole of it.
 pub fn comment(source: &Source, pull: &Pull, body: &str) -> Result<(), Problem> {
+    say(source, &pull.id, body)
+}
+
+/// Comment on an issue or a pull request, by its id.
+pub fn say(source: &Source, id: &str, body: &str) -> Result<(), Problem> {
     let gh = Gh::new(source)?;
-    let (said, refused) = gh.ask(COMMENT, &[("id", &pull.id), ("body", body)], &[])?;
+    let (said, refused) = gh.ask(COMMENT, &[("id", id), ("body", body)], &[])?;
     match said["said"]["commentEdge"]["node"]["id"].is_string() {
         true => Ok(()),
         false => Err(missing(refused, "GitHub didn't take the comment.".into())),

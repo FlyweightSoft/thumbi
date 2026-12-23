@@ -531,6 +531,10 @@ pub struct ThumbiApp {
     /// ("owner/repo#n", lowercase). Kept on disk too.
     review_drafts: std::collections::HashMap<String, Vec<crate::github::review::Draft>>,
     /// What was written on a pull request's page and not sent, the same way.
+    /// What is being written on the board's cards, by issue; and the cards
+    /// GitHub is changing.
+    card_drafts: std::collections::HashMap<String, board_view::card::Draft>,
+    card_busy: std::collections::HashSet<String>,
     review_unsent: std::collections::HashMap<String, review_view::Unsent>,
     /// The open pull requests of branches, by repository ("owner/name",
     /// lowercase) then branch: as last read.
@@ -684,6 +688,8 @@ impl ThumbiApp {
             listed_folders: Default::default(),
             pr_form: None,
             review_drafts: review_view::read_kept().0,
+            card_drafts: Default::default(),
+            card_busy: Default::default(),
             review_unsent: review_view::read_kept().1,
             open_branches: Default::default(),
             home: Default::default(),
