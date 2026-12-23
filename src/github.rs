@@ -441,7 +441,7 @@ impl Project {
         if self.cards.iter().any(|c| c.priority_label().is_some()) {
             out.push(By::PriorityLabel);
         }
-        out.extend([By::Assignee, By::Milestone, By::Repository]);
+        out.extend([By::Next, By::Assignee, By::Milestone, By::Repository]);
         out
     }
 
@@ -525,6 +525,10 @@ pub enum By {
     Assignee,
     Milestone,
     Repository,
+    /// What happens next with it, from its pull requests: the cards place
+    /// themselves. (Those aren't the project's, so the board makes these
+    /// groups.)
+    Next,
     Nothing,
 }
 
@@ -536,6 +540,7 @@ impl By {
             By::Assignee => "assignee".into(),
             By::Milestone => "milestone".into(),
             By::Repository => "repository".into(),
+            By::Next => "next".into(),
             By::Nothing => "nothing".into(),
         }
     }
@@ -547,6 +552,7 @@ impl By {
             By::Assignee => "Assignee".into(),
             By::Milestone => "Milestone".into(),
             By::Repository => "Repository".into(),
+            By::Next => "What's Next".into(),
             By::Nothing => "Nothing".into(),
         }
     }
@@ -559,6 +565,7 @@ impl By {
             By::Assignee => "Nobody assigned".into(),
             By::Milestone => "No milestone".into(),
             By::Repository => "No repository".into(),
+            By::Next => "Everything else".into(),
             By::Nothing => "All cards".into(),
         }
     }
@@ -577,7 +584,7 @@ impl By {
                 .filter(|r| !r.is_empty())
                 .into_iter()
                 .collect(),
-            By::Nothing => Vec::new(),
+            By::Next | By::Nothing => Vec::new(),
         }
     }
 }

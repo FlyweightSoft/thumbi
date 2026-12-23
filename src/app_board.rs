@@ -134,7 +134,7 @@ impl BoardPage {
     }
 
     /// Work out the groups again, for a project shown as `board` says.
-    fn regroup(&mut self, board: &Board, cx: &App) {
+    fn regroup(&mut self, board: &Board, pulls: Option<&reviewing::OnCards>, cx: &App) {
         let Some(project) = self.project.clone() else {
             self.groups = Rc::default();
             return;
@@ -164,7 +164,10 @@ impl BoardPage {
             By::Nothing if board.cards => project.by(""),
             by => by,
         };
-        self.groups = Rc::new(project.groups(&by, &cards, board.cards));
+        self.groups = Rc::new(match by {
+            By::Next => reviewing::next_groups(&project, &cards, pulls, board.cards),
+            by => project.groups(&by, &cards, board.cards),
+        });
     }
 
     fn sort_cards(&self, project: &Project, cards: &mut [usize]) {
@@ -427,13 +430,14 @@ impl ThumbiApp {
         self.regroup_board(cx);
     }
 
-    fn regroup_board(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn regroup_board(&mut self, cx: &mut Context<Self>) {
         let board = self
             .board_workspace()
             .and_then(|w| w.board.clone())
             .unwrap_or_default();
+        let pulls = self.pulls_read().then(|| self.on_cards());
         if let Some(page) = &mut self.board {
-            page.regroup(&board, cx);
+            page.regroup(&board, pulls.as_ref(), cx);
         }
         cx.notify();
     }

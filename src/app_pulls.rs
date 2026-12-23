@@ -1150,6 +1150,8 @@ impl ThumbiApp {
                         page.read = Some(read);
                     }
                 }
+                // (The cards may stand by them.)
+                this.regroup_board(cx);
                 let seen = this.pulls.as_ref().and_then(|p| match &p.read {
                     Some(Ok(open)) => Some((Counts::of(open), p.workspace.clone())),
                     _ => None,
@@ -1762,7 +1764,15 @@ impl ThumbiApp {
             page.read = None;
             page.read_at = None;
         }
+        self.regroup_board(cx);
         self.load_pulls(cx);
+    }
+
+    pub(super) fn pulls_read(&self) -> bool {
+        matches!(
+            self.pulls.as_ref().and_then(|p| p.read.as_ref()),
+            Some(Ok(_))
+        )
     }
 
     /// The open pull requests that were read, and who reads them.

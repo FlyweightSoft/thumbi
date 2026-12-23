@@ -61,6 +61,71 @@ pub(super) fn pulls_on<'a>(all: &'a OnCards, card: &Card) -> &'a [OnCard] {
     of.map_or(&[], Vec::as_slice)
 }
 
+/// Where a card stands by its pull requests, in the columns' order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    NeedsYou,
+    Merge,
+    Waiting,
+    NoPull,
+    Done,
+}
+
+impl Next {
+    const ALL: [(Next, &str, u32); 5] = [
+        (Next::NeedsYou, "Needs You", 0xd29922),
+        (Next::Merge, "Ready to Merge", 0x2da44e),
+        (Next::Waiting, "Nothing to Do Yet", 0x4493f8),
+        (Next::NoPull, "No Pull Request Yet", 0x8e8e93),
+        (Next::Done, "Done", 0x9b5de5),
+    ];
+
+    fn of(card: &Card, pulls: &[OnCard]) -> Next {
+        // (What presses most is first.)
+        let need = pulls.first().map(|p| p.need);
+        match need {
+            _ if !card.state.is_open() => Next::Done,
+            Some(Some(Need::Merge)) => Next::Merge,
+            Some(Some(_)) => Next::NeedsYou,
+            Some(None) => Next::Waiting,
+            None if card.kind == Kind::Pull => Next::Waiting,
+            None => Next::NoPull,
+        }
+    }
+}
+
+/// The cards (`cards` are indexes) by what happens next with them. Until
+/// the pull requests are read, the open ones aren't said to have none.
+pub(super) fn next_groups(
+    project: &Project,
+    cards: &[usize],
+    pulls: Option<&OnCards>,
+    empty: bool,
+) -> Vec<Group> {
+    let Some(pulls) = pulls else {
+        return vec![Group {
+            name: "Pull requests not read yet".into(),
+            color: None,
+            cards: cards.to_vec(),
+        }];
+    };
+    let mut out = Next::ALL.map(|(_, name, color)| Group {
+        name: name.into(),
+        color: Some(color),
+        cards: Vec::new(),
+    });
+    for &ix in cards {
+        let card = &project.cards[ix];
+        let next = Next::of(card, pulls_on(pulls, card));
+        if let Some(at) = Next::ALL.iter().position(|(n, _, _)| *n == next) {
+            out[at].cards.push(ix);
+        }
+    }
+    let mut out = Vec::from(out);
+    out.retain(|g| empty || !g.cards.is_empty());
+    out
+}
+
 /// A card's pull request as one click to review it: what it waits for you
 /// to do, or, on an issue, that there is one.
 pub(super) fn review_chip(
@@ -297,8 +362,58 @@ impl ThumbiApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{key, on_cards};
+    use super::{Next, OnCard, key, on_cards};
     use crate::github::open::{Item, Need};
+    use crate::github::pull::place;
+    use crate::github::{Card, Kind, State};
+
+    #[test]
+    fn a_card_stands_where_its_pull_requests_are() {
+        let card = |kind, state| Card {
+            kind,
+            state,
+            ..blank()
+        };
+        let on = |need| OnCard {
+            place: place("acme/web#7").unwrap(),
+            need,
+        };
+        let issue = card(Kind::Issue, State::Open);
+        assert_eq!(Next::of(&issue, &[]), Next::NoPull);
+        assert_eq!(Next::of(&issue, &[on(None)]), Next::Waiting);
+        let review = [on(Some(Need::Review)), on(Some(Need::Merge))];
+        assert_eq!(Next::of(&issue, &review), Next::NeedsYou);
+        assert_eq!(Next::of(&issue, &review[1..]), Next::Merge);
+        // Closed is done, whatever is still open on it.
+        let closed = card(Kind::Issue, State::Closed);
+        assert_eq!(Next::of(&closed, &review), Next::Done);
+        // An open pull request not among those read isn't one without.
+        let pull = card(Kind::Pull, State::Open);
+        assert_eq!(Next::of(&pull, &[]), Next::Waiting);
+    }
+
+    fn blank() -> Card {
+        Card {
+            id: String::new(),
+            content: String::new(),
+            kind: Kind::Issue,
+            state: State::Open,
+            number: None,
+            title: String::new(),
+            body: String::new(),
+            url: None,
+            repo: String::new(),
+            author: String::new(),
+            created: String::new(),
+            updated: String::new(),
+            labels: Vec::new(),
+            people: Vec::new(),
+            milestone: None,
+            comments: 0,
+            values: Vec::new(),
+            hay: String::new(),
+        }
+    }
 
     #[test]
     fn a_pull_request_shows_on_its_card_and_on_its_issues() {
