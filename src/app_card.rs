@@ -470,7 +470,14 @@ impl ThumbiApp {
     pub(super) fn card_doing(&self, card: &Card, cx: &mut Context<Self>) -> Option<AnyElement> {
         place_of(card).filter(|_| card.kind == Kind::Issue)?;
         let busy = self.card_busy(card);
-        let row = div().flex().items_center().gap_2();
+        let reviews = self.card_reviews(card, cx);
+        let reviewed = !reviews.is_empty();
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(reviews);
         if !card.state.is_open() {
             return Some(
                 row.child(
@@ -489,7 +496,9 @@ impl ThumbiApp {
             row.child(
                 Button::new("card-start")
                     .small()
-                    .primary()
+                    // (With a pull request open, reviewing comes first.)
+                    .when(reviewed, |b| b.outline())
+                    .when(!reviewed, |b| b.primary())
                     .icon(Icon::new(IconName::GitBranch).size(px(13.)))
                     .label("Start Work")
                     .tooltip(

@@ -514,6 +514,9 @@ pub struct ThumbiApp {
     /// and when that was read; none where they couldn't be read.
     pull_counts:
         std::collections::HashMap<String, (std::time::Instant, Option<pulls_view::Counts>)>,
+    /// The repositories of each workspace's board's open cards (by its id),
+    /// whose pull requests are listed too.
+    card_repos: std::collections::HashMap<String, Vec<String>>,
     /// Some workspace's are being counted.
     counting_pulls: bool,
     /// The branches of the open workspace's linked folders, by path.
@@ -681,6 +684,7 @@ impl ThumbiApp {
             issue: None,
             pulls: None,
             pull_counts: Default::default(),
+            card_repos: Default::default(),
             counting_pulls: false,
             branches: Default::default(),
             fetched: Default::default(),

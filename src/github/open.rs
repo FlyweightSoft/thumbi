@@ -138,6 +138,8 @@ pub struct Item {
     pub created: String,
     /// Who was asked for a review, and when; the latest last.
     pub asked: Vec<(String, String)>,
+    /// The issues that merging it closes ("owner/name#12").
+    pub closes: Vec<String>,
 }
 
 impl Item {
@@ -402,6 +404,7 @@ fn question(batch: &[String]) -> (String, Vec<(String, String)>) {
   baseRefName headRefName reviewDecision mergeable additions deletions comments{{totalCount}}
   labels(first:10){{nodes{{name color}}}} assignees(first:5){{nodes{{login}}}}
   reviewRequests(first:10){{nodes{{requestedReviewer{{... on User{{login}} ... on Team{{name}}}}}}}}
+  closingIssuesReferences(first:5){{nodes{{number repository{{nameWithOwner}}}}}}
   timelineItems(last:10,itemTypes:[REVIEW_REQUESTED_EVENT]){{nodes{{... on ReviewRequestedEvent{{
    createdAt requestedReviewer{{... on User{{login}}}}}}}}}}
   commits(last:1){{nodes{{commit{{statusCheckRollup{{state}}}}}}}}}}}}}}}}",
@@ -481,6 +484,12 @@ fn item(v: &Value) -> Option<Item> {
             .filter_map(|e| {
                 let who = e["requestedReviewer"]["login"].as_str()?;
                 Some((who.to_string(), text(&e["createdAt"])))
+            })
+            .collect(),
+        closes: nodes(&v["closingIssuesReferences"])
+            .filter_map(|i| {
+                let repo = i["repository"]["nameWithOwner"].as_str()?;
+                Some(format!("{repo}#{}", i["number"].as_u64()?))
             })
             .collect(),
     })
@@ -606,6 +615,7 @@ mod tests {
                 removed: 0,
                 created: String::new(),
                 asked: Vec::new(),
+                closes: Vec::new(),
             };
             f(&mut it);
             it

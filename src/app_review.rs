@@ -178,6 +178,10 @@ pub(super) struct ReviewPage {
 }
 
 impl ReviewPage {
+    pub(super) fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
     fn file(&self) -> Option<&File> {
         let path = self.file.as_ref()?;
         self.files.as_ref()?.files.iter().find(|f| f.path == *path)
@@ -980,6 +984,7 @@ impl ThumbiApp {
                     Ok(said) => {
                         page.merge = None;
                         this.toast(true, said);
+                        this.board_follows(cx);
                     }
                     Err(problem) => this.toast(
                         false,
@@ -1740,6 +1745,7 @@ impl ThumbiApp {
             return div().into_any_element();
         };
         let w = &self.workspaces[wix];
+        let on_board = self.board.is_some() && !page.asked_for;
         let body = match (&page.place, &page.stranger, &page.pull) {
             (None, _, _) => self.review_form(w, page, cx),
             (_, Some(account), _) => self.review_stranger(w, account, cx),
@@ -1755,7 +1761,7 @@ impl ThumbiApp {
                     .into_any_element(),
             },
         };
-        div()
+        let review = div()
             .id("review-page")
             .track_focus(&page.focus)
             .on_key_down(cx.listener(Self::review_key))
@@ -1788,7 +1794,11 @@ impl ThumbiApp {
             .child(self.review_bar(w, page, cx))
             .child(body)
             .when(page.keys, |d| d.child(keys_card(cx)))
-            .into_any_element()
+            .into_any_element();
+        match on_board {
+            true => self.on_board(w, review, cx),
+            false => review,
+        }
     }
 
     fn review_problem(
@@ -1955,7 +1965,7 @@ impl ThumbiApp {
     fn review_bar(&self, w: &Workspace, page: &ReviewPage, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let from = match self.board.is_some() && !page.asked_for {
-            true => "Board".to_string(),
+            true => self.board_view_name().to_string(),
             false if page.place.is_some() && page.asked_for => "Open Another".to_string(),
             false => w.name.clone(),
         };
@@ -2029,6 +2039,21 @@ impl ThumbiApp {
                         .loading(page.opening)
                         .disabled(page.opening)
                         .on_click(cx.listener(|this, _, _, cx| this.open_in_editor(cx)))
+                }),
+        )
+        .children(
+            (self.board.is_some() && !page.asked_for)
+                .then(|| self.next_pull(place))
+                .flatten()
+                .map(|(next, title, profile)| {
+                    Button::new("review-next-pull")
+                        .toolbar()
+                        .outline()
+                        .label("Next")
+                        .tooltip(format!("Next pull request: #{} {title}", next.number))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.review_with(next.clone(), Some(profile.clone()), window, cx)
+                        }))
                 }),
         )
         .child(if page.loading {
@@ -3081,7 +3106,7 @@ fn selected_text(window: &mut Window, cx: &mut App) -> String {
 }
 
 /// Keeps how wide its parent is, for the next time it is drawn.
-fn measure(width: Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+pub(super) fn measure(width: Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
             let now = f32::from(bounds.size.width);

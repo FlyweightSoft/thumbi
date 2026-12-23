@@ -16,6 +16,8 @@ use gpui_kit::component::text::TextView;
 
 #[path = "app_card.rs"]
 pub(super) mod card;
+#[path = "app_reviewing.rs"]
+pub(super) mod reviewing;
 
 use super::workspaces_view::{section_card, section_heading};
 use super::*;
@@ -119,6 +121,10 @@ pub(super) struct BoardPage {
     /// Why the last change wasn't made.
     unsaved: Option<Problem>,
     tending: card::Tending,
+    /// Its pull requests show, in place of its cards.
+    reviews: bool,
+    /// How wide the board was drawn last.
+    width: Rc<std::cell::Cell<f32>>,
 }
 
 impl BoardPage {
@@ -433,7 +439,7 @@ impl ThumbiApp {
     }
 
     /// Open the workspace's board, or the choice of one.
-    fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
             return;
         };
@@ -471,9 +477,13 @@ impl ThumbiApp {
             changes: 0,
             unsaved: None,
             tending: Default::default(),
+            reviews: false,
+            width: Rc::default(),
         });
+        self.start_pulls(window, cx);
         if chosen {
             self.load_board(cx);
+            self.load_pulls(cx);
         } else {
             self.choose_project(window, cx);
         }
@@ -592,6 +602,7 @@ impl ThumbiApp {
                 }
                 if fine {
                     this.load_details(cx);
+                    this.repos_of_cards(cx);
                 }
             });
         })
@@ -756,6 +767,7 @@ impl ThumbiApp {
             cx,
         );
         self.load_board(cx);
+        self.pulls_anew(cx);
     }
 
     fn remove_board(&mut self, cx: &mut Context<Self>) {
@@ -765,6 +777,7 @@ impl ThumbiApp {
             w.board = None;
             self.persist_workspaces(cx);
         }
+        self.pulls = None;
         cx.notify();
     }
 
@@ -995,8 +1008,12 @@ impl ThumbiApp {
                     .child(
                         Button::new("ws-pulls")
                             .toolbar_icon(IconName::GitPullRequest)
-                            .label("Pull Requests")
-                            .tooltip("The open pull requests of this workspace's repositories")
+                            // (On the board, when there is one.)
+                            .label(match w.board.is_some() {
+                                true => "Reviews",
+                                false => "Pull Requests",
+                            })
+                            .tooltip("The open pull requests, what waits for you first")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_pulls(window, cx)),
                             ),
@@ -1095,9 +1112,11 @@ impl ThumbiApp {
         let w = &self.workspaces[wix];
         let body = match &page.choosing {
             Some(choosing) => self.render_choosing(w, choosing, cx),
+            None if page.reviews => self.board_pulls(w, cx),
             None => self.render_project(w, page, cx),
         };
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1105,6 +1124,7 @@ impl ThumbiApp {
             .flex_col()
             .font_family(crate::settings::ui_font())
             .text_color(cx.theme().foreground)
+            .child(super::review_view::measure(page.width.clone()))
             .child(self.board_bar(w, page, cx))
             .child(body)
             .into_any_element()
@@ -1124,7 +1144,11 @@ impl ThumbiApp {
                             this.load_board(cx);
                         }
                     }
-                    _ => this.board = None,
+                    _ => {
+                        this.board = None;
+                        this.pulls = None;
+                        this.review = None;
+                    }
                 }
                 cx.notify();
             },
@@ -1154,7 +1178,7 @@ impl ThumbiApp {
             Some(p) => format!("{} #{} · as {}", p.owner, p.number, p.login),
             None => format!("{} #{}", board.owner, board.number),
         };
-        bar.child(
+        let bar = bar.child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -1177,14 +1201,21 @@ impl ThumbiApp {
                         .text_color(muted)
                         .child(place),
                 ),
-        )
-        .child(
+        );
+        // Over a review: only where it is, and the way to the rest.
+        if self.review.is_some() {
+            return bar.child(self.board_views(w, cx));
+        }
+        let pulls = self.pulls.as_ref().filter(|_| page.reviews);
+        let search = pulls.map_or(&page.search, |p| p.search());
+        let loading = pulls.map_or(page.loading, |p| p.loading());
+        bar.child(
             div()
                 .flex_none()
                 .w(px(220.))
-                .child(crate::ui::search_input(&page.search, cx)),
+                .child(crate::ui::search_input(search, cx)),
         )
-        .child(if page.loading {
+        .child(if loading {
             div()
                 .flex_none()
                 .size(px(21.))
@@ -1195,7 +1226,7 @@ impl ThumbiApp {
                 .into_any_element()
         } else {
             crate::ui::icon_button("board-refresh", IconName::RefreshCw, "Read Again")
-                .on_click(cx.listener(|this, _, _, cx| this.load_board(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.board_follows(cx)))
                 .into_any_element()
         })
         .children(url.map(|url| {
@@ -1641,17 +1672,6 @@ impl ThumbiApp {
     ) -> Div {
         let t = cx.theme();
         let (muted, primary) = (t.muted_foreground, t.primary);
-        let mut views = crate::ui::segmented(cx);
-        for (id, label, table) in [
-            ("board-view-table", "Table", true),
-            ("board-view", "Cards", false),
-        ] {
-            views = views.child(
-                crate::ui::segment(id, label, !board.cards == table, cx).on_click(
-                    cx.listener(move |this, _, _, cx| this.set_board(|b| b.cards = !table, cx)),
-                ),
-            );
-        }
         let by = project.by(if !board.cards {
             &board.groups
         } else {
@@ -1809,7 +1829,7 @@ impl ThumbiApp {
             .gap_3()
             .px(px(16.))
             .h(px(50.))
-            .child(views)
+            .children(self.board_workspace().map(|w| self.board_views(w, cx)))
             .child(by)
             .child(chips)
             .children(hint)
@@ -1838,6 +1858,7 @@ impl ThumbiApp {
             .changeable()
             .filter(|f| by == By::Field(f.name.clone()));
         let moves = status.is_some();
+        let pulls = self.on_cards();
         let mut columns = div()
             .id("board-columns")
             .flex_1()
@@ -1855,7 +1876,7 @@ impl ThumbiApp {
             let list = {
                 let (project, groups) = (project.clone(), page.groups.clone());
                 let (open, saving) = (page.card.clone(), page.saving.clone());
-                let app = cx.entity();
+                let (app, pulls) = (cx.entity(), pulls.clone());
                 let mut list = uniform_list(
                     SharedString::from(format!("board-column-{}", group.name)),
                     group.cards.len(),
@@ -1867,7 +1888,24 @@ impl ThumbiApp {
                                 let moves = moves
                                     && card.kind != Kind::Hidden
                                     && !saving.contains(&card.id);
-                                card_tile(&project, card, row, selected, moves, &app, cx)
+                                {
+                                    let chip = reviewing::review_chip(
+                                        &pulls,
+                                        card,
+                                        ("board-card-pull", row).into(),
+                                        &app,
+                                        cx,
+                                    );
+                                    card_tile(
+                                        &project,
+                                        card,
+                                        row,
+                                        (selected, moves),
+                                        chip,
+                                        &app,
+                                        cx,
+                                    )
+                                }
                             })
                             .collect::<Vec<_>>()
                     },
@@ -2019,6 +2057,7 @@ impl ThumbiApp {
         let list = {
             let (project, groups) = (project.clone(), page.groups.clone());
             let (open, app) = (page.card.clone(), cx.entity());
+            let pulls = self.on_cards();
             let saving = page.saving.clone();
             let mut list = uniform_list("board-table", rows.len(), move |range, _, cx| {
                 range
@@ -2052,7 +2091,16 @@ impl ThumbiApp {
                             let card = &project.cards[ix];
                             let selected = open.as_ref() == Some(&card.id);
                             let saving = saving.contains(&card.id);
-                            table_row(&project, card, row, selected, saving, &app, cx)
+                            {
+                                let chip = reviewing::review_chip(
+                                    &pulls,
+                                    card,
+                                    ("board-row-pull", row).into(),
+                                    &app,
+                                    cx,
+                                );
+                                table_row(&project, card, row, (selected, saving), chip, &app, cx)
+                            }
                         }
                     })
                     .collect::<Vec<_>>()
@@ -2572,8 +2620,8 @@ fn card_tile(
     project: &Project,
     card: &Card,
     row: usize,
-    selected: bool,
-    moves: bool,
+    (selected, moves): (bool, bool),
+    chip: Option<AnyElement>,
     app: &Entity<ThumbiApp>,
     cx: &App,
 ) -> AnyElement {
@@ -2586,7 +2634,8 @@ fn card_tile(
         .h(zrem(20.))
         .flex()
         .gap_1()
-        .overflow_hidden();
+        .overflow_hidden()
+        .children(chip);
     let priority = project.priority(card);
     if let Some(priority) = priority {
         let color = priority_color(project, priority, t);
@@ -2668,8 +2717,8 @@ fn table_row(
     project: &Project,
     card: &Card,
     row: usize,
-    selected: bool,
-    saving: bool,
+    (selected, saving): (bool, bool),
+    mut chip: Option<AnyElement>,
     app: &Entity<ThumbiApp>,
     cx: &App,
 ) -> AnyElement {
@@ -2711,9 +2760,13 @@ fn table_row(
                 .child(Icon::new(icon).size(px(14.)).text_color(color))
                 .children(card.number.map(|n| format!("#{n}"))),
             Column::Title => cell
+                .flex()
+                .items_center()
+                .gap_2()
                 .text_size(zrem(14.))
                 .text_color(fg)
-                .child(card.title.clone()),
+                .child(div().min_w_0().truncate().child(card.title.clone()))
+                .children(chip.take()),
             // (A menu to change it, where it can be; its click isn't the
             // row's.)
             Column::Status => match status_picker(

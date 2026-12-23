@@ -560,6 +560,7 @@ impl ThumbiApp {
                         this.save_kept(cx);
                         this.toast(true, said);
                         this.load_review(false, cx);
+                        this.board_follows(cx);
                     }
                     Err(problem) => this.toast(
                         false,

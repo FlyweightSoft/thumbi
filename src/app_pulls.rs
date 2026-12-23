@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::spinner::Spinner;
 
+use super::board_view::reviewing::need_color;
 use super::board_view::{cure, face, own_gh, tag};
 use super::*;
 use crate::github::checkout::{self, Branch, Folder};
@@ -27,6 +28,8 @@ const STALE: Duration = Duration::from_secs(120);
 const RETRY: Duration = Duration::from_secs(10);
 /// A row's height: its two lines and the room around them.
 const ROW_H: f32 = 64.;
+/// The same, in the strip beside a review.
+const STRIP_ROW_H: f32 = 52.;
 
 /// How often workspaces' pull requests are looked at for counting, and
 /// how old a count gets before it is read again.
@@ -196,6 +199,16 @@ pub(super) struct PullsPage {
     removing: BTreeSet<std::path::PathBuf>,
 }
 
+impl PullsPage {
+    pub(super) fn search(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.loading
+    }
+}
+
 /// A pull request folder that can go: its pull request is done with, and
 /// nothing in it is left uncommitted.
 fn done_with((folder, state): &(Folder, String)) -> bool {
@@ -216,6 +229,17 @@ pub(super) fn repos_of(w: &Workspace) -> Vec<(String, bool)> {
     for repo in &w.repos {
         if !out.iter().any(|(r, _)| r.eq_ignore_ascii_case(repo)) {
             out.push((repo.clone(), false));
+        }
+    }
+    out
+}
+
+/// The same, with the repositories of its board's cards.
+fn repos_with(w: &Workspace, cards: Option<&Vec<String>>) -> Vec<(String, bool)> {
+    let mut out = repos_of(w);
+    for repo in cards.into_iter().flatten() {
+        if !out.iter().any(|(r, _)| r.eq_ignore_ascii_case(repo)) {
+            out.push((repo.clone(), true));
         }
     }
     out
@@ -971,12 +995,31 @@ impl ThumbiApp {
         self.workspaces.iter().find(|w| w.id == page.workspace)
     }
 
-    /// Open the workspace's list of open pull requests.
+    /// Open the workspace's open pull requests: on its board, or as a list
+    /// of their own when it has none.
     pub(super) fn open_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
             return;
         };
-        let (workspace, profile, repos) = (w.id.clone(), login_of(w), repos_of(w));
+        if w.board.is_some() {
+            return self.open_reviews(window, cx);
+        }
+        self.board = None;
+        self.start_pulls(window, cx);
+        self.load_folders(cx);
+        self.load_pulls(cx);
+    }
+
+    /// Have the workspace's pull requests at hand, not read yet.
+    pub(super) fn start_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
+            return;
+        };
+        let (workspace, profile, repos) = (
+            w.id.clone(),
+            login_of(w),
+            repos_with(w, self.card_repos.get(&w.id)),
+        );
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search pull requests…"));
         let search_sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -992,7 +1035,6 @@ impl ThumbiApp {
             }
         });
         let id = crate::workspaces::env::new_id();
-        self.board = None;
         self.pulls = Some(PullsPage {
             id: id.clone(),
             workspace,
@@ -1011,8 +1053,6 @@ impl ThumbiApp {
             folders_turn: 0,
             removing: BTreeSet::new(),
         });
-        self.load_folders(cx);
-        self.load_pulls(cx);
         // Read again while it is in front, as the board is.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             loop {
@@ -1035,7 +1075,8 @@ impl ThumbiApp {
 
     fn refresh_pulls(&mut self, cx: &mut Context<Self>) {
         let in_front = self.screen == AppScreen::Connection
-            && self.review.is_none()
+            // (Beside a review on the board, they still show.)
+            && (self.review.is_none() || self.board.is_some())
             && self.pulls_workspace().map(|w| &w.name) == self.collection.as_ref()
             && cx.active_window().is_some();
         let Some(page) = self.pulls.as_ref().filter(|_| in_front) else {
@@ -1048,12 +1089,12 @@ impl ThumbiApp {
     }
 
     /// Read them (again); what is shown stays until they are here.
-    fn load_pulls(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_pulls(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.pulls_workspace().cloned() else {
             return;
         };
         // (A folder linked since, or a remote added, counts at once.)
-        let repos = repos_of(&w);
+        let repos = repos_with(&w, self.card_repos.get(&w.id));
         let Some(page) = self.pulls.as_mut() else {
             return;
         };
@@ -1120,7 +1161,11 @@ impl ThumbiApp {
                 if let Some((counts, workspace)) = seen {
                     this.pull_counts
                         .insert(workspace.clone(), (Instant::now(), Some(counts)));
-                    this.saw_pulls(&workspace, cx);
+                    // (Only behind the board's cards, they weren't asked
+                    // for: nothing is counted or told for that.)
+                    if this.board.is_none() || this.reviews_shown() {
+                        this.saw_pulls(&workspace, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1184,7 +1229,10 @@ impl ThumbiApp {
         let Some(w) = due.cloned() else {
             return;
         };
-        let repos: Vec<String> = repos_of(&w).into_iter().map(|(r, _)| r).collect();
+        let repos: Vec<String> = repos_with(&w, self.card_repos.get(&w.id))
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect();
         if repos.is_empty() {
             self.pull_counts.insert(w.id, (Instant::now(), None));
             return;
@@ -1490,6 +1538,7 @@ impl ThumbiApp {
     pub(super) fn leave_pulls(&mut self, cx: &mut Context<Self>) -> bool {
         let left = self.screen == AppScreen::Connection
             && self.review.is_none()
+            && self.board.is_none()
             && self.pulls.take().is_some();
         if left {
             cx.notify();
@@ -1538,40 +1587,6 @@ impl ThumbiApp {
                 cx.notify();
             },
         ));
-        // Whose login reads them.
-        let mut logins = vec![(String::new(), "This Computer".to_string())];
-        logins.extend(
-            w.environments
-                .iter()
-                .map(|e| (e.id.clone(), e.name.clone())),
-        );
-        let current = logins
-            .iter()
-            .find(|(id, _)| *id == page.profile)
-            .map_or("This Computer".to_string(), |(_, name)| name.clone());
-        let chosen = page.profile.clone();
-        let login = Button::new("pulls-login")
-            .toolbar()
-            .outline()
-            .label(format!("Login: {current}"))
-            .tooltip("Whose GitHub login reads them")
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &logins {
-                    let id = id.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(id == chosen)
-                            .on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                with_app(app_of(window, cx), cx, |this, cx| {
-                                    this.set_pulls_login(id, cx)
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
         let who = match &page.read {
             Some(Ok(open)) if !open.login.is_empty() => format!("as {}", open.login),
             _ => String::new(),
@@ -1600,20 +1615,8 @@ impl ThumbiApp {
                             .child(who),
                     ),
             )
-            .child(login)
-            .child({
-                let quiet = w.pulls_quiet;
-                crate::ui::icon_button(
-                    "pulls-notify",
-                    if quiet { IconName::BellOff } else { IconName::Bell },
-                    if quiet {
-                        "Notifications off: click to be told when one newly needs you"
-                    } else {
-                        "Notifications on: you're told when one newly needs you. Click to turn them off"
-                    },
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_pull_notices(cx)))
-            })
+            .child(self.pulls_login(w, page))
+            .child(self.pulls_bell(w, cx))
             .child(
                 div()
                     .flex_none()
@@ -1637,6 +1640,272 @@ impl ThumbiApp {
                     }))
                     .into_any_element()
             })
+    }
+
+    fn pulls_login(&self, w: &Workspace, page: &PullsPage) -> impl IntoElement + use<> {
+        // Whose login reads them.
+        let mut logins = vec![(String::new(), "This Computer".to_string())];
+        logins.extend(
+            w.environments
+                .iter()
+                .map(|e| (e.id.clone(), e.name.clone())),
+        );
+        let current = logins
+            .iter()
+            .find(|(id, _)| *id == page.profile)
+            .map_or("This Computer".to_string(), |(_, name)| name.clone());
+        let chosen = page.profile.clone();
+        Button::new("pulls-login")
+            .toolbar()
+            .outline()
+            .label(format!("Login: {current}"))
+            .tooltip("Whose GitHub login reads them")
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (id, name) in &logins {
+                    let id = id.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(id == chosen)
+                            .on_click(move |_, window, cx| {
+                                let id = id.clone();
+                                with_app(app_of(window, cx), cx, |this, cx| {
+                                    this.set_pulls_login(id, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn pulls_bell(&self, w: &Workspace, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let quiet = w.pulls_quiet;
+        crate::ui::icon_button(
+            "pulls-notify",
+            if quiet {
+                IconName::BellOff
+            } else {
+                IconName::Bell
+            },
+            if quiet {
+                "Notifications off: click to be told when one newly needs you"
+            } else {
+                "Notifications on: you're told when one newly needs you. Click to turn them off"
+            },
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_pull_notices(cx)))
+    }
+
+    /// The board's Reviews view: the same list, under the board's bar.
+    pub(super) fn board_pulls(&self, w: &Workspace, cx: &mut Context<Self>) -> AnyElement {
+        let Some(page) = &self.pulls else {
+            return div().flex_1().into_any_element();
+        };
+        let muted = cx.theme().muted_foreground;
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(16.))
+                    .h(px(50.))
+                    .child(self.board_views(w, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(zrem(12.))
+                            .text_color(muted)
+                            .child("Open pull requests. Click one to review it here."),
+                    )
+                    .child(self.pulls_login(w, page))
+                    .child(self.pulls_bell(w, cx)),
+            )
+            .child(self.pulls_repos(page, cx))
+            .child(self.pulls_body(w, page, cx))
+            .into_any_element()
+    }
+
+    /// The list is what shows now: count what waits in it from now on, and
+    /// look for its folders.
+    pub(super) fn list_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &self.pulls else {
+            return;
+        };
+        let read = matches!(page.read, Some(Ok(_)));
+        let (id, folders) = (page.workspace.clone(), page.folders.is_some());
+        if read {
+            self.saw_pulls(&id, cx);
+        }
+        if !folders {
+            self.load_folders(cx);
+        }
+    }
+
+    /// The board is another project's, or read with another login.
+    pub(super) fn pulls_anew(&mut self, cx: &mut Context<Self>) {
+        let Some(login) = self.pulls_workspace().map(login_of) else {
+            return;
+        };
+        if let Some(page) = &mut self.pulls {
+            page.profile = login;
+            page.read = None;
+            page.read_at = None;
+        }
+        self.load_pulls(cx);
+    }
+
+    /// The open pull requests that were read, and who reads them.
+    pub(super) fn open_pull_items(&self) -> (&[Item], &str) {
+        match self.pulls.as_ref().and_then(|p| p.read.as_ref()) {
+            Some(Ok(open)) => (&open.pulls, &open.login),
+            _ => (&[], ""),
+        }
+    }
+
+    /// The pull request after this one, in the list's order, round to the
+    /// first: where it is, its title, and the login to read it with.
+    pub(super) fn next_pull(&self, place: &Place) -> Option<(Place, String, String)> {
+        let page = self.pulls.as_ref()?;
+        let (pulls, login) = self.open_pull_items();
+        let order = in_order(pulls, login, "").concat();
+        let at = order.iter().position(|&ix| is_at(&pulls[ix], place));
+        let next = match at {
+            Some(at) => order[(at + 1) % order.len()],
+            None => *order.first()?,
+        };
+        let item = &pulls[next];
+        (Some(next) != at.map(|at| order[at]))
+            .then(|| (place_of(item), item.title.clone(), page.profile.clone()))
+    }
+
+    /// The pull requests in a strip, beside the one being reviewed.
+    pub(super) fn pulls_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = cx.theme();
+        let (muted, border, fg) = (t.muted_foreground, t.border, t.foreground);
+        let page = self.pulls.as_ref()?;
+        let here = self.review.as_ref()?.place()?.clone();
+        let (pulls, login) = self.open_pull_items();
+        if !pulls.iter().any(|p| !is_at(p, &here)) {
+            return None;
+        }
+        // A heading's row, then its pull requests'.
+        let mut rows: Vec<(Section, Option<usize>)> = Vec::new();
+        let sections = [Section::Yours, Section::Others, Section::Drafts];
+        for (section, of) in sections.into_iter().zip(in_order(pulls, login, "")) {
+            if !of.is_empty() {
+                rows.push((section, None));
+                rows.extend(of.into_iter().map(|ix| (section, Some(ix))));
+            }
+        }
+        let list = {
+            let (pulls, login) = (Rc::new(pulls.to_vec()), login.to_string());
+            let (app, profile, rows) = (cx.entity(), page.profile.clone(), Rc::new(rows));
+            let mut list = uniform_list("pulls-strip", rows.len(), move |range, _, cx| {
+                let t = cx.theme();
+                range
+                    .map(|row| match rows[row] {
+                        (section, None) => div()
+                            .w_full()
+                            .h(zrem(STRIP_ROW_H))
+                            .flex()
+                            .items_end()
+                            .px(px(14.))
+                            .pb(px(6.))
+                            .text_size(zrem(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted)
+                            .child(match section {
+                                Section::Yours => "Needs you",
+                                Section::Others => "Waiting on others",
+                                Section::Drafts => "Drafts",
+                            })
+                            .into_any_element(),
+                        (_, Some(ix)) => {
+                            let item = &pulls[ix];
+                            let place = place_of(item);
+                            let selected = is_at(item, &here);
+                            let (says, color) = match (item.draft, item.need(&login)) {
+                                (true, _) => ("Draft", muted),
+                                (_, Some(need)) => (
+                                    need.action(),
+                                    super::board_view::readable(need_color(need, t), t.is_dark()),
+                                ),
+                                (_, None) => (item.waits_for(), muted),
+                            };
+                            let (app, profile) = (app.clone(), profile.clone());
+                            div()
+                                .id(("pulls-strip-row", row))
+                                .w_full()
+                                .h(zrem(STRIP_ROW_H))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(2.))
+                                .px(px(14.))
+                                .cursor_pointer()
+                                .when(selected, |d| d.bg(crate::theme::selection(t)))
+                                .when(!selected, |d| d.hover(move |d| d.bg(muted.opacity(0.07))))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(zrem(13.))
+                                        .text_color(fg)
+                                        .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(item.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .gap_1()
+                                        .text_size(zrem(12.))
+                                        .text_color(muted)
+                                        .child(
+                                            div().min_w_0().truncate().child(format!(
+                                                "{} #{} ·",
+                                                place.repo, item.number
+                                            )),
+                                        )
+                                        .child(div().flex_none().text_color(color).child(says)),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if selected {
+                                        return;
+                                    }
+                                    let (place, profile) = (place.clone(), profile.clone());
+                                    app.update(cx, |this, cx| {
+                                        this.review_with(place, Some(profile), window, cx)
+                                    })
+                                })
+                                .into_any_element()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .size_full();
+            list.style().restrict_scroll_to_axis = Some(true);
+            list
+        };
+        Some(
+            div()
+                .flex_none()
+                .w(px(250.))
+                .h_full()
+                .border_r_1()
+                .border_color(border)
+                .child(list)
+                .into_any_element(),
+        )
     }
 
     /// The repositories, and the box to add one.
@@ -1796,36 +2065,7 @@ impl ThumbiApp {
         };
         let words = page.search.read(cx).value().trim().to_lowercase();
         let login = open.login.as_str();
-        let found: Vec<usize> = (0..open.pulls.len())
-            .filter(|&ix| open.pulls[ix].matches(&words))
-            .collect();
-        // Yours first, the most pressing first; then the rest by when
-        // they were updated, as GitHub gave them.
-        let mut yours: Vec<usize> = found
-            .iter()
-            .copied()
-            .filter(|&ix| open.pulls[ix].need(login).is_some())
-            .collect();
-        // (Reviews asked of you: the one waiting longest first.)
-        yours.sort_by_key(|&ix| {
-            let pull = &open.pulls[ix];
-            let need = pull.need(login);
-            let since = match need {
-                Some(Need::Review) => pull.asked_at(login),
-                _ => "",
-            };
-            (need, since)
-        });
-        let others: Vec<usize> = found
-            .iter()
-            .copied()
-            .filter(|&ix| !open.pulls[ix].draft && open.pulls[ix].need(login).is_none())
-            .collect();
-        let drafts: Vec<usize> = found
-            .iter()
-            .copied()
-            .filter(|&ix| open.pulls[ix].draft)
-            .collect();
+        let [yours, others, drafts] = in_order(&open.pulls, login, &words);
         let mut rows = vec![Row::Head(Section::Yours, yours.len())];
         if yours.is_empty() {
             rows.push(Row::Nothing(
@@ -2206,6 +2446,47 @@ fn waited_for(hours: i64) -> String {
     }
 }
 
+/// The pull requests with these words, in the list's order: yours first,
+/// the most pressing first; then the others by when they were updated, as
+/// GitHub gave them; then drafts.
+fn in_order(pulls: &[Item], login: &str, words: &str) -> [Vec<usize>; 3] {
+    let [mut yours, mut others, mut drafts] = [Vec::new(), Vec::new(), Vec::new()];
+    for (ix, pull) in pulls.iter().enumerate().filter(|(_, p)| p.matches(words)) {
+        match pull.need(login) {
+            Some(_) => yours.push(ix),
+            None if pull.draft => drafts.push(ix),
+            None => others.push(ix),
+        }
+    }
+    // (Reviews asked of you: the one waiting longest first.)
+    yours.sort_by_key(|&ix| {
+        let need = pulls[ix].need(login);
+        let since = match need {
+            Some(Need::Review) => pulls[ix].asked_at(login),
+            _ => "",
+        };
+        (need, since)
+    });
+    [yours, others, drafts]
+}
+
+fn place_of(item: &Item) -> Place {
+    let (owner, repo) = item.repo.split_once('/').unwrap_or((&item.repo, ""));
+    Place {
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        number: item.number,
+    }
+}
+
+/// It is the pull request there. (GitHub's names have no case.)
+fn is_at(item: &Item, place: &Place) -> bool {
+    item.number == place.number
+        && item
+            .repo
+            .eq_ignore_ascii_case(&format!("{}/{}", place.owner, place.repo))
+}
+
 /// One pull request: what it is, and what it waits for.
 fn pull_row(
     item: &Item,
@@ -2242,12 +2523,7 @@ fn pull_row(
     let next = match (item.draft, item.need(login)) {
         (true, _) => div().text_size(zrem(12.)).text_color(muted).child("Draft"),
         (false, Some(need)) => {
-            let color = match need {
-                Need::Review => t.primary,
-                Need::Conflicts | Need::Failing => t.red,
-                Need::Changes => t.warning,
-                Need::Merge => t.green,
-            };
+            let color = need_color(need, t);
             // How long you were asked to review it, the longer the redder.
             let waited = (need == Need::Review)
                 .then(|| item.asked_at(login))
@@ -2302,11 +2578,7 @@ fn pull_row(
             .child(Icon::new(icon).size(px(14.)).text_color(color))
             .child(said)
     });
-    let place = Place {
-        owner: item.repo.split('/').next().unwrap_or_default().to_string(),
-        repo: name.to_string(),
-        number: item.number,
-    };
+    let place = place_of(item);
     let (app, profile) = (app.clone(), profile.to_string());
     div()
         .id(("pulls-row", row))
@@ -2413,7 +2685,7 @@ fn count_of(n: u32, one: &str) -> String {
 #[cfg(test)]
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
-    use super::{hours_since, login_of, news, open_notice_parts, repos_of, waited_for};
+    use super::{hours_since, in_order, login_of, news, open_notice_parts, repos_of, waited_for};
     use crate::github::open::{Item, Need, Open, Review};
     use crate::workspaces::{CodeLink, Editor, Workspace};
 
@@ -2438,6 +2710,7 @@ mod tests {
             removed: 0,
             created: String::new(),
             asked: Vec::new(),
+            closes: Vec::new(),
         };
         f(&mut it);
         it
@@ -2461,6 +2734,24 @@ mod tests {
                 "waiting 3 days"
             ]
         );
+    }
+
+    #[test]
+    fn what_waits_for_you_comes_first_then_drafts_last() {
+        let none = |it: &mut Item| it.reviewers.clear();
+        let pulls = [
+            pull(1, none),
+            pull(2, |it| {
+                none(it);
+                it.draft = true;
+            }),
+            pull(3, |it| it.created = "2026-12-20".into()),
+            pull(4, |it| it.created = "2026-12-18".into()),
+        ];
+        // (The review asked for longest ago first.)
+        let order = in_order(&pulls, "me", "");
+        assert_eq!(order, [vec![3, 2], vec![0], vec![1]]);
+        assert_eq!(in_order(&pulls, "me", "#3").concat(), [2]);
     }
 
     #[test]

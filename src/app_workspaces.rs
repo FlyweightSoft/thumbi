@@ -1679,11 +1679,12 @@ impl ThumbiApp {
         if self.review.is_some() {
             return self.render_review(wix, cx);
         }
-        if self.pulls.is_some() {
-            return self.render_pulls(wix, cx);
-        }
+        // (The board has the pull requests on it.)
         if self.board.is_some() {
             return self.render_board(wix, cx);
+        }
+        if self.pulls.is_some() {
+            return self.render_pulls(wix, cx);
         }
         let w = &self.workspaces[wix];
         let editing = self.collection_edit.is_some();
