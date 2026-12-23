@@ -20,7 +20,7 @@ trap 'rm -rf "$stage"' EXIT
 ditto "$app" "$stage/Thumbi.app"
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
-hdiutil create -volname "Thumbi ${version}" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+scripts/make-dmg.sh "Thumbi ${version}" "$stage" "$dmg"
 hdiutil verify "$dmg" >/dev/null
 shasum -a 256 "$dmg"
 echo "$dmg"

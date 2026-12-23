@@ -47,7 +47,7 @@ stage=$(mktemp -d)
 ditto "$app" "$stage/Thumbi.app"
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
-hdiutil create -volname "Thumbi ${version}" -srcfolder "$stage" -ov -format UDZO "$dmg" >/dev/null
+scripts/make-dmg.sh "Thumbi ${version}" "$stage" "$dmg"
 rm -rf "$stage"
 codesign --force --timestamp --sign "$identity" "$dmg"
 notarize "$dmg" "$dmg"
