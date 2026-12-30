@@ -32,6 +32,8 @@ mod dock;
 mod drivers;
 mod engine;
 mod env;
+mod erd;
+mod erd_view;
 mod export;
 mod filter;
 mod github;

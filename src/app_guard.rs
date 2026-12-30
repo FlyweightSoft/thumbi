@@ -32,6 +32,7 @@ impl ThumbiApp {
         match self.tabs.get(ix) {
             Some(WorkspaceTab::Sql(t)) => t.title.clone(),
             Some(WorkspaceTab::Grid(g)) => g.table.name.clone(),
+            Some(WorkspaceTab::Erd(e)) => e.title(),
             None => String::new(),
         }
     }

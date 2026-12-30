@@ -617,7 +617,7 @@ pub fn parse_prefixes(text: &str) -> Vec<String> {
 /// `_prisma_migrations` has the prefix `_prisma`, underscore included;
 /// otherwise the longest configured prefix the name starts with, followed
 /// by `_` and something more.
-fn prefix_key(name: &str, configured: &[String]) -> Option<String> {
+pub(crate) fn prefix_key(name: &str, configured: &[String]) -> Option<String> {
     let lower = name.to_lowercase();
     if configured.is_empty() {
         let body = lower.trim_start_matches('_');

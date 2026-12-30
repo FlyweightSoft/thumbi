@@ -423,6 +423,20 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
             &["find", "grep", "text"],
         );
         action(
+            "database: diagram",
+            IconName::Workflow,
+            Box::new(ShowDiagram),
+            &[
+                "erd",
+                "er",
+                "entity",
+                "relationship",
+                "relations",
+                "schema",
+                "foreign keys",
+            ],
+        );
+        action(
             "tools: process list",
             IconName::Activity,
             Box::new(ProcessList),

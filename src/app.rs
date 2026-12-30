@@ -46,6 +46,8 @@ mod edit;
 mod editor_cmds;
 #[path = "app_envs.rs"]
 mod envs_view;
+#[path = "app_erd.rs"]
+mod erd_tab;
 #[path = "app_import.rs"]
 mod file_import;
 #[path = "app_files.rs"]
@@ -291,6 +293,7 @@ pub struct DataTab {
 pub enum WorkspaceTab {
     Grid(DataTab),
     Sql(crate::sql::SqlTab),
+    Erd(erd_tab::ErdTab),
 }
 
 impl WorkspaceTab {
@@ -298,6 +301,7 @@ impl WorkspaceTab {
         match self {
             WorkspaceTab::Grid(t) => format!("{}.{}", t.table.schema, t.table.name),
             WorkspaceTab::Sql(t) => t.title.clone(),
+            WorkspaceTab::Erd(e) => e.title(),
         }
     }
 }
@@ -1937,6 +1941,10 @@ impl ThumbiApp {
         let is_sql = matches!(self.tabs.get(ix), Some(WorkspaceTab::Sql(_)));
         if is_sql {
             self.run_sql_in_tab(ix, crate::sql::RunScope::Last, cx);
+            return;
+        }
+        if let Some(WorkspaceTab::Erd(e)) = self.tabs.get(ix) {
+            e.view.update(cx, |v, cx| v.reload(cx));
             return;
         }
         let Some(WorkspaceTab::Grid(g)) = self.tabs.get(ix) else {
@@ -4422,6 +4430,7 @@ impl ThumbiApp {
                             count
                         )),
                 )
+                .children(self.sidebar_diagram_button(cx))
                 .child(self.sidebar_new_button(cx))
                 .child(
                     div()
@@ -4657,9 +4666,16 @@ impl ThumbiApp {
                         .map(|i| i.read(cx).value().to_string())
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| self.tab_title(&g.table.name)),
-                    g.table.kind.icon(),
+                    g.table.kind.icon().into_any_element(),
                 ),
-                WorkspaceTab::Sql(_) => (tab.label(), DbIcon::Sql.icon()),
+                WorkspaceTab::Sql(_) => (tab.label(), DbIcon::Sql.icon().into_any_element()),
+                WorkspaceTab::Erd(_) => (
+                    tab.label(),
+                    Icon::new(IconName::Workflow)
+                        .size(px(14.))
+                        .text_color(cx.theme().accent)
+                        .into_any_element(),
+                ),
             };
             let group = SharedString::from(format!("tab-{ix}"));
             strip = strip.child(
@@ -4830,6 +4846,7 @@ impl ThumbiApp {
             let title = match this.tabs.get(tab) {
                 Some(WorkspaceTab::Grid(g)) => g.table.name.clone(),
                 Some(WorkspaceTab::Sql(t)) => t.title.to_string(),
+                Some(WorkspaceTab::Erd(e)) => e.title(),
                 None => String::new(),
             };
             div()
@@ -4966,6 +4983,11 @@ impl ThumbiApp {
                     .into_any_element()
             }
             Some((_, WorkspaceTab::Sql(s))) => self.render_sql_tab(s, cx).into_any_element(),
+            Some((_, WorkspaceTab::Erd(e))) => div()
+                .flex_1()
+                .min_h_0()
+                .child(e.view.clone())
+                .into_any_element(),
             None => div()
                 .flex_1()
                 .flex()
@@ -5014,7 +5036,17 @@ impl ThumbiApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_sql_tab(window, cx)
                                         })),
-                                ),
+                                )
+                                .when(self.draws_diagrams(), |d| {
+                                    d.child(
+                                        Button::new("empty-diagram")
+                                            .small()
+                                            .label("Diagram")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_diagram(window, cx)
+                                            })),
+                                    )
+                                }),
                         ),
                 )
                 .into_any_element(),
@@ -5498,6 +5530,7 @@ impl Render for ThumbiApp {
                 cx.listener(|this, _: &AuditColumnsLastAll, w, cx| this.audit_last_all(w, cx)),
             )
             .on_action(cx.listener(|this, _: &AuditColumnsList, w, cx| this.open_audit_list(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowDiagram, w, cx| this.open_diagram(w, cx)))
             .on_action(cx.listener(|this, _: &SearchInDatabase, w, cx| {
                 if this.supports("Search in database", |c| c.sql, cx) {
                     this.open_db_search(w, cx)

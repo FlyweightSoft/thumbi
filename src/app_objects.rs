@@ -268,6 +268,11 @@ impl ThumbiApp {
         cx: &mut Context<Self>,
     ) {
         self.on_pick_object(kind, name, window, cx);
+        self.structure_when_loaded(window, cx);
+    }
+
+    /// Show the table in front as its structure.
+    pub(super) fn structure_when_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_tab else { return };
         // A freshly opened tab has no columns yet, and the Structure view is
         // built from them: switch once they've loaded (≤ 5 s).

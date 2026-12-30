@@ -42,6 +42,7 @@ gpui_kit::actions!(
         ToggleLineComment,
         ProcessList,
         SearchInDatabase,
+        ShowDiagram,
         AuditColumnsLastAll,
         AuditColumnsList,
         UserManagement,

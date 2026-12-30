@@ -890,7 +890,7 @@ impl ThumbiApp {
                     cx.notify();
                     ok
                 }),
-                None => false,
+                Some(WorkspaceTab::Erd(_)) | None => false,
             }
         };
         if !done {
@@ -1018,6 +1018,7 @@ impl ThumbiApp {
                 TabView::Index => g.indexes.as_ref().map(|s| s.read(cx).focus_handle(cx)),
                 _ => Some(g.state.read(cx).focus_handle(cx)),
             },
+            Some(WorkspaceTab::Erd(e)) => Some(e.view.read(cx).focus_handle(cx)),
             None => None,
         };
         if let Some(h) = handle {
@@ -1068,7 +1069,7 @@ impl ThumbiApp {
                     // An edited JSON view is one change, whatever it touches.
                     + usize::from(self.docs_dirty(ix, cx))
             }
-            None => 0,
+            Some(WorkspaceTab::Erd(_)) | None => 0,
         }
     }
 

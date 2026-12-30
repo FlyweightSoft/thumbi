@@ -231,7 +231,7 @@ impl ThumbiApp {
                     None => self.send_table_to_chat(kind, schema, name, window, cx),
                 }
             }
-            None => {
+            Some(WorkspaceTab::Erd(_)) | None => {
                 self.toggle_ai_panel(window, cx);
             }
         }
@@ -815,6 +815,10 @@ impl ThumbiApp {
                     ));
                 }
             }
+            Some(WorkspaceTab::Erd(e)) => text.push_str(&format!(
+                "The user is looking at the diagram of schema `{}`.\n",
+                e.schema
+            )),
             None => {}
         }
         vec![json!({
@@ -1092,6 +1096,9 @@ impl ThumbiApp {
                     )),
                     Some(WorkspaceTab::Sql(t)) => {
                         s.push_str(&format!("Open: query tab \"{}\"\n", t.title))
+                    }
+                    Some(WorkspaceTab::Erd(e)) => {
+                        s.push_str(&format!("Open: diagram of schema {}\n", e.schema))
                     }
                     None => {}
                 }

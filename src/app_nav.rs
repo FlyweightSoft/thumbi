@@ -66,6 +66,9 @@ impl ThumbiApp {
                         this.tunnel = c.tunnel;
                         // Tabs keep their own pool handle: point them at the new one.
                         for tab in &this.tabs {
+                            if let WorkspaceTab::Erd(e) = tab {
+                                e.view.update(cx, |v, _| v.set_db(c.pool.clone()));
+                            }
                             if let WorkspaceTab::Grid(g) = tab {
                                 g.state
                                     .update(cx, |st, _| st.delegate_mut().pool = c.pool.clone());
@@ -183,7 +186,7 @@ impl ThumbiApp {
                     cx.notify();
                 });
             }
-            None => {}
+            Some(WorkspaceTab::Erd(_)) | None => {}
         }
         if n == 0 {
             self.toast_info("No changes to discard");
@@ -269,7 +272,7 @@ impl ThumbiApp {
                         .map(fmt),
                 );
             }
-            None => {}
+            Some(WorkspaceTab::Erd(_)) | None => {}
         }
         out
     }

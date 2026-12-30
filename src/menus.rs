@@ -225,6 +225,7 @@ pub fn refresh(cx: &mut App) {
             MenuItem::action("Process List", ProcessList),
             MenuItem::action("User Management", UserManagement),
             MenuItem::action("Search in Database…", SearchInDatabase),
+            MenuItem::action("Database Diagram", ShowDiagram),
             MenuItem::separator(),
             MenuItem::action(
                 "Script to Move Audit Columns Last (Every Table)",
