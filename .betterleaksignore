@@ -1,0 +1,25 @@
+# What the weekly scan of the history finds that is no secret, by fingerprint
+# (commit:file:rule:line). Anything new still fails it.
+
+# The local test Postgres's password.
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:docker-compose.yml:generic-password:10
+5d8897cefaffaa10b98b5411709fe3194f626719:docker-compose.yml:generic-password:10
+
+# The same, in CI.
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:.github/scripts/postgres.sh:generic-password:13
+5d8897cefaffaa10b98b5411709fe3194f626719:.github/scripts/postgres.sh:generic-password:13
+
+# The IndexNow key, which the site publishes.
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:site/build.py:generic-api-key:33
+5d8897cefaffaa10b98b5411709fe3194f626719:site/build.py:generic-api-key:33
+
+# The same, where it is sent.
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:.github/workflows/pages.yml:generic-api-key:58
+5d8897cefaffaa10b98b5411709fe3194f626719:.github/workflows/pages.yml:generic-api-key:58
+
+# Made up, in tests.
+5d8897cefaffaa10b98b5411709fe3194f626719:src/kube/browse.rs:generic-password:2648
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:src/mysql_users.rs:generic-password:519
+5d8897cefaffaa10b98b5411709fe3194f626719:src/mysql_users.rs:generic-password:519
+36704aaa7b9a68c6fb4d01d69f7b88e7e2d39ef2:src/mongo_uri.rs:mongodb-connection-string:287
+5d8897cefaffaa10b98b5411709fe3194f626719:src/mongo_uri.rs:mongodb-connection-string:287
