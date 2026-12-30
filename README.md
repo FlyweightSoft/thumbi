@@ -172,6 +172,7 @@ Choosing the agent and signing in to it happen once, on Home: press **AI** at th
 
 ### More database tools
 
+- **Database diagram:** the tables and their links, with those that share a prefix grouped in circles.
 - **Backup and restore** for PostgreSQL and MySQL, and user management for MySQL.
 - **Export** tables and results as CSV, JSON or SQL, and **import** from CSV.
 - **Process list** with cancel and kill for every engine.
