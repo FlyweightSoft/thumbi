@@ -209,7 +209,8 @@ pub fn dml_template_with(
 }
 
 /// `CREATE TABLE` from the catalog: columns (type, default, NOT NULL), the
-/// table constraints (PK / FK / UNIQUE / CHECK) and extra indexes.
+/// table constraints (PK / FK / UNIQUE / CHECK), what it is partitioned by
+/// and extra indexes.
 async fn create_table(pool: &sqlx::PgPool, schema: &str, name: &str) -> DbResult<String> {
     let q = qualified(schema, name);
     let cols = db::pg_fetch_columns(pool, schema, name).await?;
@@ -238,7 +239,14 @@ async fn create_table(pool: &sqlx::PgPool, schema: &str, name: &str) -> DbResult
         let (n, def): (String, String) = (r.get(0), r.get(1));
         lines.push(format!("    CONSTRAINT {} {def}", pg_ident(&n)));
     }
-    let mut out = format!("CREATE TABLE {q} (\n{}\n);", lines.join(",\n"));
+    // (NULL when it isn't partitioned.)
+    let parts: Option<String> = sqlx::query_scalar("SELECT pg_get_partkeydef($1::regclass)")
+        .bind(&q)
+        .fetch_one(pool)
+        .await
+        .map_err(err)?;
+    let by = parts.map_or(String::new(), |p| format!(" PARTITION BY {p}"));
+    let mut out = format!("CREATE TABLE {q} (\n{}\n){by};", lines.join(",\n"));
     let idx: Vec<String> = sqlx::query_scalar(
         "SELECT indexdef FROM pg_indexes i WHERE schemaname = $1 AND tablename = $2 \
          AND NOT EXISTS (SELECT 1 FROM pg_constraint c \

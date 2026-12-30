@@ -2057,9 +2057,11 @@ pub(crate) async fn pg_fetch_schemas(pool: &sqlx::PgPool) -> DbResult<Vec<String
     .await
 }
 
+// (A partitioned table is 'p'. Its partitions are left out: they are read
+// through it.)
 const SQL_RELATIONS: &str = "SELECT c.relname, c.relkind::TEXT
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname = $1 AND c.relkind IN ('r', 'v', 'm')
+             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')
                AND NOT c.relispartition
              ORDER BY c.relname";
 
@@ -2090,7 +2092,7 @@ pub(crate) async fn pg_fetch_objects(pool: &sqlx::PgPool, schema: &str) -> DbRes
             let mut tree = ObjectTree::default();
             for (name, kind) in rels {
                 match kind.as_str() {
-                    "r" => tree.tables.push(name),
+                    "r" | "p" => tree.tables.push(name),
                     "v" => tree.views.push(name),
                     "m" => tree.matviews.push(name),
                     _ => {}
@@ -3039,6 +3041,48 @@ mod tests {
             .expect("audit objects");
         assert!(audit.tables.contains(&"audit_log".to_string()));
         assert!(audit.functions.contains(&"log_action".to_string()));
+    }
+
+    #[test]
+    fn a_partitioned_table_is_listed_and_scripted() {
+        let pool = pool_for_tests();
+        RUNTIME.handle().block_on(async {
+            let setup = "DROP SCHEMA IF EXISTS thumbi_parts CASCADE;
+                 CREATE SCHEMA thumbi_parts;
+                 CREATE TABLE thumbi_parts.plain (id int);
+                 CREATE TABLE thumbi_parts.visits (id int, at date, PRIMARY KEY (id, at))
+                     PARTITION BY RANGE (at);
+                 CREATE INDEX visits_at ON thumbi_parts.visits (at);
+                 CREATE TABLE thumbi_parts.visits_2026 PARTITION OF thumbi_parts.visits
+                     FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')";
+            sqlx::raw_sql(setup).execute(&pool).await.expect("setup");
+            let tree = pg_fetch_objects(&pool, "thumbi_parts").await;
+            // Its script makes a partitioned table again; a plain one's says
+            // nothing of it.
+            use crate::objects::{ObjKind, Script, pg_script};
+            let script =
+                |name| pg_script(&pool, ObjKind::Table, "thumbi_parts", name, Script::Create);
+            let (made, plain) = (script("visits").await, script("plain").await);
+            let again = match &made {
+                Ok(sql) => {
+                    let redo = format!("DROP TABLE thumbi_parts.visits; {sql}");
+                    let ran = sqlx::raw_sql(&redo).execute(&pool).await;
+                    ran.map(|_| ()).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.clone()),
+            };
+            let remade = script("visits").await;
+            sqlx::raw_sql("DROP SCHEMA thumbi_parts CASCADE")
+                .execute(&pool)
+                .await
+                .expect("cleanup");
+            assert_eq!(tree.expect("objects").tables, ["plain", "visits"]);
+            again.expect("the script runs");
+            let made = made.expect("script");
+            assert!(made.contains("\n) PARTITION BY RANGE (at);"), "{made}");
+            assert_eq!(remade.expect("script again"), made);
+            assert!(!plain.expect("plain script").contains("PARTITION"));
+        });
     }
 
     /// Real credential-store round trip. Linux needs a running Secret Service;
