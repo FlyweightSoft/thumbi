@@ -1,8 +1,8 @@
 //! Database engines Database connects to: what each one is called, which SQL
 //! dialect it speaks and which workspace features it supports.
 //!
-//! Supported: PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Cloud Firestore.
-//! All but Firestore use the server connection form (host, port, user,
+//! Supported: PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Cloud Firestore.
+//! All but SQLite (a file) and Firestore use the server connection form (host, port, user,
 //! password, database, SSL, SSH); Firestore has a project and a key.
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ pub enum Engine {
     Kube,
     /// Not a database: an S3 bucket (or a store that speaks S3).
     S3,
+    /// A database in one file on this computer.
+    Sqlite,
 }
 
 /// SQL flavour: quoting, parameters, text casts, pagination.
@@ -32,6 +34,7 @@ pub enum Engine {
 pub enum Dialect {
     Postgres,
     MySql,
+    Sqlite,
     /// Key-value / document stores: no SQL of their own for the grid.
     NoSql,
 }
@@ -101,10 +104,11 @@ const SQL_BASIC: Caps = Caps {
 
 impl Engine {
     /// What the New Connection picker offers.
-    pub const ALL: [Engine; 9] = [
+    pub const ALL: [Engine; 10] = [
         Engine::Postgres,
         Engine::MySql,
         Engine::MariaDb,
+        Engine::Sqlite,
         Engine::MongoDb,
         Engine::Firestore,
         Engine::Redis,
@@ -129,6 +133,7 @@ impl Engine {
             Engine::Ssh => "SSH / SFTP",
             Engine::Kube => "Kubernetes",
             Engine::S3 => "S3 Storage",
+            Engine::Sqlite => "SQLite",
         }
     }
 
@@ -144,6 +149,7 @@ impl Engine {
             Engine::Ssh => "Sh",
             Engine::Kube => "K8",
             Engine::S3 => "S3",
+            Engine::Sqlite => "Sq",
         }
     }
 
@@ -159,6 +165,7 @@ impl Engine {
             Engine::Ssh => 0x3A3F4B,
             Engine::Kube => 0x326CE5,
             Engine::S3 => 0x569A31,
+            Engine::Sqlite => 0x0F80CC,
         }
     }
 
@@ -173,6 +180,8 @@ impl Engine {
             Engine::Ssh => 22,
             Engine::Kube => 6443,
             Engine::S3 => 443,
+            // (A file has none.)
+            Engine::Sqlite => 0,
         }
     }
 
@@ -185,7 +194,8 @@ impl Engine {
             | Engine::Firestore
             | Engine::Ssh
             | Engine::Kube
-            | Engine::S3 => "",
+            | Engine::S3
+            | Engine::Sqlite => "",
         }
     }
 
@@ -226,6 +236,7 @@ impl Engine {
             Engine::Postgres | Engine::MySql | Engine::MariaDb => "mydb",
             // (The same box holds the bucket.)
             Engine::S3 => "my-bucket (optional)",
+            Engine::Sqlite => "~/projects/app/data.db",
             Engine::Ssh | Engine::Kube => "",
         }
     }
@@ -234,7 +245,11 @@ impl Engine {
     /// connection is, in the user's words.
     pub fn name_hint(self) -> &'static str {
         match self {
-            Engine::Postgres | Engine::MySql | Engine::MariaDb | Engine::MongoDb => "My database",
+            Engine::Postgres
+            | Engine::MySql
+            | Engine::MariaDb
+            | Engine::MongoDb
+            | Engine::Sqlite => "My database",
             Engine::Redis => "My cache",
             Engine::Firestore => "My project",
             Engine::Ssh => "My server",
@@ -275,6 +290,7 @@ impl Engine {
         match self {
             Engine::Postgres => Dialect::Postgres,
             Engine::MySql | Engine::MariaDb => Dialect::MySql,
+            Engine::Sqlite => Dialect::Sqlite,
             Engine::Redis
             | Engine::MongoDb
             | Engine::Firestore
@@ -303,6 +319,10 @@ impl Engine {
                 triggers: true,
                 roles: true,
                 backup: true,
+                ..SQL_BASIC
+            },
+            Engine::Sqlite => Caps {
+                triggers: true,
                 ..SQL_BASIC
             },
             Engine::Redis => Caps {
@@ -356,6 +376,8 @@ impl Engine {
     pub fn new_table_id_type(self) -> &'static str {
         match self {
             Engine::Postgres => "serial",
+            // (Only this very word numbers itself.)
+            Engine::Sqlite => "INTEGER",
             _ => "int",
         }
     }
@@ -372,6 +394,7 @@ impl Engine {
             Engine::Ssh => "ssh",
             Engine::Kube => "https",
             Engine::S3 => "s3",
+            Engine::Sqlite => "sqlite",
         }
     }
 }
@@ -400,6 +423,7 @@ impl Dialect {
         match (self, sql_type) {
             (Dialect::Postgres, Some(t)) => format!("CAST(${n} AS {t})"),
             (Dialect::Postgres, None) => format!("${n}"),
+            (Dialect::Sqlite, t) => sqlite_value(&format!("?{n}"), t.unwrap_or("text")),
             _ => "?".to_string(),
         }
     }
@@ -409,7 +433,7 @@ impl Dialect {
         match self {
             Dialect::Postgres => format!("{expr}::text"),
             Dialect::MySql => format!("CAST({expr} AS CHAR)"),
-            Dialect::NoSql => format!("CAST({expr} AS TEXT)"),
+            Dialect::Sqlite | Dialect::NoSql => format!("CAST({expr} AS TEXT)"),
         }
     }
 
@@ -455,8 +479,34 @@ impl Dialect {
     pub fn row_key(self) -> Option<RowKey> {
         match self {
             Dialect::Postgres => Some(("ctid::text", |p| format!("ctid = CAST({p} AS tid)"))),
+            Dialect::Sqlite => Some(("CAST(_rowid_ AS TEXT)", |p| {
+                format!("_rowid_ = CAST({p} AS INTEGER)")
+            })),
             _ => None,
         }
+    }
+}
+
+/// Text `expr` as the value a SQLite column of `declared` type holds. SQLite
+/// turns text into numbers by itself where the column says so; not into
+/// bytes (`\x…`, as the grid shows them), not `true` and `false`, and
+/// nothing at all in a column without a type.
+pub fn sqlite_value(expr: &str, declared: &str) -> String {
+    let t = declared.trim().to_lowercase();
+    if t.contains("blob") {
+        format!(
+            "CASE WHEN {expr} LIKE '\\x%' THEN COALESCE(unhex(substr({expr}, 3)), {expr}) \
+             ELSE {expr} END"
+        )
+    } else if t == "bool" || t == "boolean" {
+        format!("CASE lower({expr}) WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE {expr} END")
+    } else if t.is_empty() {
+        format!(
+            "CASE WHEN CAST(CAST({expr} AS INTEGER) AS TEXT) = {expr} \
+             THEN CAST({expr} AS INTEGER) ELSE {expr} END"
+        )
+    } else {
+        expr.to_string()
     }
 }
 
@@ -478,6 +528,14 @@ pub struct ParsedUrl {
 pub fn parse_url(url: &str) -> Option<ParsedUrl> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_lowercase();
+    // (A file's whole path: `sqlite:///Users/me/app.db`.)
+    if scheme == "sqlite" {
+        return (!rest.is_empty()).then(|| ParsedUrl {
+            engine: Engine::Sqlite,
+            database: Some(rest.to_string()),
+            ..Default::default()
+        });
+    }
     let engine = match scheme.as_str() {
         "postgres" | "postgresql" => Engine::Postgres,
         "mysql" => Engine::MySql,
@@ -562,7 +620,9 @@ mod tests {
         assert_eq!(u.user.as_deref(), Some("root"));
         assert_eq!(u.password.as_deref(), Some("p@ss"));
         assert_eq!(u.database.as_deref(), Some("shop"));
-        assert!(super::parse_url("sqlite:///tmp/a.db").is_none());
+        let file = super::parse_url("sqlite:///tmp/my a.db").unwrap();
+        assert_eq!(file.engine, Engine::Sqlite);
+        assert_eq!(file.database.as_deref(), Some("/tmp/my a.db"));
         assert!(super::parse_url("nope").is_none());
         assert_eq!(super::parse_url("redis://localhost").unwrap().port, None);
         assert_eq!(
@@ -579,7 +639,7 @@ mod tests {
             assert!(!e.label().is_empty());
             assert_eq!(e.abbr().len(), 2);
         }
-        assert_eq!(Engine::ALL.len(), 9);
+        assert_eq!(Engine::ALL.len(), 10);
     }
 }
 

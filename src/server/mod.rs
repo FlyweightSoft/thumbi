@@ -1,18 +1,25 @@
 //! The workspace of an SSH server: terminals and file browsers in tabs, all
 //! on the one signed-in connection.
 
+mod containers;
 pub(crate) mod files;
+mod live;
+mod monitor;
 mod projects;
 mod snippets;
 mod tunnels;
+mod vitals;
 
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
+};
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;
@@ -21,7 +28,9 @@ use crate::actions::{CloseTab, NewSqlTab, NextTab, PrevTab};
 use crate::db::SavedConnection;
 use crate::ssh::Session;
 use crate::term::{Terminal, TerminalEvent};
+use containers::{ContainersEvent, ContainersView};
 use files::FilesView;
+use monitor::MonitorView;
 use projects::{ProjectsEvent, ProjectsView};
 use tunnels::TunnelsView;
 
@@ -35,6 +44,8 @@ enum Tab {
     Files(Entity<FilesView>),
     Tunnels(Entity<TunnelsView>),
     Projects(Entity<ProjectsView>),
+    Monitor(Entity<MonitorView>),
+    Containers(Entity<ContainersView>),
 }
 
 pub struct ServerView {
@@ -137,11 +148,17 @@ impl ServerView {
                             terminal.update(cx, |terminal, cx| terminal.run_text(line, cx));
                         }
                         // The tab shows the title the shell sets.
-                        this._subscriptions.push(
-                            cx.subscribe(&terminal, |_, _, _: &TerminalEvent, cx| cx.notify()),
-                        );
+                        this._subscriptions.push(cx.subscribe(
+                            &terminal,
+                            |this, from, event: &TerminalEvent, cx| match event {
+                                TerminalEvent::Title => cx.notify(),
+                                TerminalEvent::Typed(bytes) => this.pass_on(&from, bytes, cx),
+                            },
+                        ));
                         match this.tabs.get_mut(this.active) {
                             Some(Tab::Terminal(panes, at)) if split && panes.len() < MAX_PANES => {
+                                let shared = panes.len() > 1 && panes[0].read(cx).shared;
+                                terminal.update(cx, |terminal, _| terminal.shared = shared);
                                 panes.push(terminal);
                                 *at = panes.len() - 1;
                             }
@@ -227,6 +244,65 @@ impl ServerView {
         self.active = self.tabs.len() - 1;
         self.focus_active = true;
         cx.notify();
+    }
+
+    /// Show how the server is doing (one tab; it reads only while shown).
+    pub fn show_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.tabs.iter().position(|t| matches!(t, Tab::Monitor(_))) {
+            return self.show_tab(ix, cx);
+        }
+        let session = self.session.clone();
+        let monitor = cx.new(|cx| MonitorView::new(session, window, cx));
+        self.tabs.push(Tab::Monitor(monitor));
+        self.show_tab(self.tabs.len() - 1, cx);
+    }
+
+    /// Show the server's containers (one tab, as the monitor).
+    pub fn show_containers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = (self.tabs.iter()).position(|t| matches!(t, Tab::Containers(_))) {
+            return self.show_tab(ix, cx);
+        }
+        let session = self.session.clone();
+        let containers = cx.new(|cx| ContainersView::new(session, window, cx));
+        self._subscriptions.push(cx.subscribe(
+            &containers,
+            |this, _, event: &ContainersEvent, cx| match event {
+                ContainersEvent::Terminal(command) => {
+                    this.open_terminal(false, Some(command.clone()), cx)
+                }
+            },
+        ));
+        self.tabs.push(Tab::Containers(containers));
+        self.show_tab(self.tabs.len() - 1, cx);
+    }
+
+    /// The panes of the tab in front all get what is typed in one of them.
+    fn typing_in_all(&self, cx: &App) -> bool {
+        matches!(self.tabs.get(self.active), Some(Tab::Terminal(panes, _))
+            if panes.len() > 1 && panes.iter().all(|t| t.read(cx).shared))
+    }
+
+    fn type_in_all(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(Tab::Terminal(panes, _)) = self.tabs.get(self.active) {
+            for terminal in panes {
+                terminal.update(cx, |terminal, _| terminal.shared = on);
+            }
+            self.focus_active = true;
+            cx.notify();
+        }
+    }
+
+    /// Something was typed into a pane that shares it with those beside it.
+    fn pass_on(&mut self, from: &Entity<Terminal>, bytes: &[u8], cx: &mut Context<Self>) {
+        let beside = self.tabs.iter().find_map(|t| match t {
+            Tab::Terminal(panes, _) if panes.contains(from) => Some(panes.clone()),
+            _ => None,
+        });
+        for terminal in beside.unwrap_or_default() {
+            if terminal != *from {
+                terminal.update(cx, |terminal, cx| terminal.receive(bytes.to_vec(), cx));
+            }
+        }
     }
 
     /// Type a snippet into the terminal in front.
@@ -365,6 +441,9 @@ impl ServerView {
             // Dropping the terminal closes its shell.
             panes.remove(*at);
             *at = (*at).min(panes.len() - 1);
+            if let [alone] = panes.as_slice() {
+                alone.update(cx, |terminal, _| terminal.shared = false);
+            }
             self.focus_active = true;
             cx.notify();
             return;
@@ -412,6 +491,8 @@ impl ServerView {
                 n => format!("Tunnels ({n})"),
             },
             Tab::Projects(_) => "Projects".to_string(),
+            Tab::Monitor(_) => "Monitor".to_string(),
+            Tab::Containers(_) => "Containers".to_string(),
         }
     }
 
@@ -430,9 +511,14 @@ impl ServerView {
             .border_color(border);
         for ix in 0..self.tabs.len() {
             let active = ix == self.active;
-            let (ended, files) = match &self.tabs[ix] {
-                Tab::Terminal(panes, _) => (panes.iter().all(|t| t.read(cx).ended()), false),
-                Tab::Files(_) | Tab::Tunnels(_) | Tab::Projects(_) => (false, true),
+            let (ended, icon) = match &self.tabs[ix] {
+                Tab::Terminal(panes, _) => (
+                    panes.iter().all(|t| t.read(cx).ended()),
+                    IconName::SquareTerminal,
+                ),
+                Tab::Files(_) | Tab::Tunnels(_) | Tab::Projects(_) => (false, IconName::Folder),
+                Tab::Monitor(_) => (false, IconName::Activity),
+                Tab::Containers(_) => (false, IconName::Container),
             };
             let title = self.tab_title(ix, cx);
             bar = bar.child(
@@ -454,15 +540,7 @@ impl ServerView {
                     .when(active, |d| d.bg(background))
                     .when(!active, |d| d.hover(|d| d.bg(fg.opacity(0.05))))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_tab(ix, cx)))
-                    .child(
-                        Icon::new(if files {
-                            IconName::Folder
-                        } else {
-                            IconName::SquareTerminal
-                        })
-                        .size(px(12.))
-                        .text_color(muted),
-                    )
+                    .child(Icon::new(icon).size(px(12.)).text_color(muted))
                     .child(
                         div()
                             .flex_1()
@@ -517,7 +595,39 @@ impl ServerView {
                 .tooltip("Another Terminal Beside This One")
                 .on_click(cx.listener(|this, _, _, cx| this.new_terminal(true, cx))),
         )
+        .when(
+            matches!(self.tabs.get(self.active), Some(Tab::Terminal(panes, _)) if panes.len() > 1),
+            |bar| {
+                let on = self.typing_in_all(cx);
+                bar.child(
+                    div().pl_1p5().child(
+                        Button::new("term-type-in-all")
+                            .small()
+                            .label("Type in All")
+                            .selected(on)
+                            .tooltip("Send What You Type to Every Pane of This Tab")
+                            .on_click(cx.listener(move |this, _, _, cx| this.type_in_all(!on, cx))),
+                    ),
+                )
+            },
+        )
         .child(div().flex_1())
+        .child(
+            Button::new("monitor-show")
+                .small()
+                .label("Monitor")
+                .tooltip("Processor, Memory, Disks, Processes and Ports")
+                .on_click(cx.listener(|this, _, window, cx| this.show_monitor(window, cx))),
+        )
+        .child(div().w(px(6.)))
+        .child(
+            Button::new("containers-show")
+                .small()
+                .label("Containers")
+                .tooltip("Docker or Podman on the Server")
+                .on_click(cx.listener(|this, _, window, cx| this.show_containers(window, cx))),
+        )
+        .child(div().w(px(6.)))
         .child({
             let this = cx.entity();
             let list = self.snippets.clone();
@@ -620,6 +730,26 @@ impl ServerView {
     }
 }
 
+/// Shown where a tab's script has stopped: why, and a way to try again.
+fn stopped(
+    id: &'static str,
+    why: String,
+    again: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(div().max_w(px(520.)).text_center().child(why))
+        .child(Button::new(id).small().label("Try Again").on_click(again))
+}
+
 impl Render for ServerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_active) {
@@ -628,6 +758,8 @@ impl Render for ServerView {
                 Some(Tab::Files(files)) => files.focus_handle(cx).focus(window, cx),
                 Some(Tab::Tunnels(tunnels)) => tunnels.focus_handle(cx).focus(window, cx),
                 Some(Tab::Projects(projects)) => projects.focus_handle(cx).focus(window, cx),
+                Some(Tab::Monitor(monitor)) => monitor.focus_handle(cx).focus(window, cx),
+                Some(Tab::Containers(list)) => list.focus_handle(cx).focus(window, cx),
                 None => self.focus.focus(window, cx),
             }
         }
@@ -640,6 +772,7 @@ impl Render for ServerView {
             *at = focused;
         }
         let (border, accent) = (cx.theme().border, cx.theme().primary);
+        let all = self.typing_in_all(cx);
         let body = match self.tabs.get(self.active) {
             Some(Tab::Terminal(panes, at)) => {
                 let split = panes.len() > 1;
@@ -654,8 +787,11 @@ impl Render for ServerView {
                             .when(ix > 0, |d| d.border_l_1().border_color(border))
                             // A line over the pane typed in.
                             .when(split, |d| {
-                                d.border_t_2()
-                                    .border_color(if ix == *at { accent } else { border })
+                                d.border_t_2().border_color(if all || ix == *at {
+                                    accent
+                                } else {
+                                    border
+                                })
                             })
                             .child(terminal.clone())
                     }))
@@ -664,6 +800,8 @@ impl Render for ServerView {
             Some(Tab::Files(files)) => files.clone().into_any_element(),
             Some(Tab::Tunnels(tunnels)) => tunnels.clone().into_any_element(),
             Some(Tab::Projects(projects)) => projects.clone().into_any_element(),
+            Some(Tab::Monitor(monitor)) => monitor.clone().into_any_element(),
+            Some(Tab::Containers(list)) => list.clone().into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
         div()

@@ -13,6 +13,7 @@ use russh::ChannelMsg;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::Session;
+use super::exec::quote;
 use super::sftp::{Entry, Progress, join};
 
 type Channel = russh::Channel<russh::client::Msg>;
@@ -26,11 +27,6 @@ pub struct Remote {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
-}
-
-/// A path as one shell word.
-fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// The last field of a path.
@@ -114,13 +110,6 @@ fn parse_line(line: &str) -> Option<Entry> {
 
 fn parse_listing(text: &str) -> Vec<Entry> {
     text.lines().filter_map(parse_line).collect()
-}
-
-/// What a command printed, and how it ended.
-struct Output {
-    out: Vec<u8>,
-    err: Vec<u8>,
-    code: Option<u32>,
 }
 
 /// The reading side of an `scp` channel.
@@ -210,38 +199,9 @@ impl Remote {
         Ok(channel)
     }
 
-    async fn output(&self, command: String) -> Result<Output, String> {
-        let mut channel = self.channel(command).await?;
-        let mut output = Output {
-            out: Vec::new(),
-            err: Vec::new(),
-            code: None,
-        };
-        loop {
-            match channel.wait().await {
-                Some(ChannelMsg::Data { data }) => output.out.extend_from_slice(&data),
-                Some(ChannelMsg::ExtendedData { data, .. }) => output.err.extend_from_slice(&data),
-                Some(ChannelMsg::ExitStatus { exit_status }) => output.code = Some(exit_status),
-                Some(ChannelMsg::Failure) => {
-                    return Err("The server won't run commands.".to_string());
-                }
-                Some(ChannelMsg::Close) | None => break,
-                Some(_) => {}
-            }
-        }
-        Ok(output)
-    }
-
     /// What a command printed; its complaint if it failed.
     async fn run(&self, command: String) -> Result<String, String> {
-        let output = self.output(command).await?;
-        if output.code == Some(0) {
-            return Ok(String::from_utf8_lossy(&output.out).to_string());
-        }
-        Err(match String::from_utf8_lossy(&output.err).trim() {
-            "" => "The command failed on the server.".to_string(),
-            said => said.to_string(),
-        })
+        super::exec::run(&self.session, &command).await
     }
 
     pub async fn home(&self) -> Result<String, String> {

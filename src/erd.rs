@@ -106,6 +106,35 @@ pub fn catalog_sql(d: Dialect, schema: &str) -> Option<(String, String)> {
   ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION"
             ),
         )),
+        Dialect::Sqlite => {
+            // (Shadow tables hold a full-text index's data.)
+            let tables = format!(
+                "(SELECT name FROM pragma_table_list
+           WHERE schema = {s} AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\')"
+            );
+            Some((
+                format!(
+                    "SELECT t.name AS tbl, c.name AS col, c.type AS ty,
+        c.\"notnull\" = 0 AND c.pk = 0 AS nullable, c.pk > 0 AS pk,
+        EXISTS (SELECT 1 FROM pragma_index_list(t.name, {s}) l
+                 WHERE l.\"unique\" = 1 AND l.partial = 0
+                   AND (SELECT group_concat(i.name, char(10))
+                          FROM pragma_index_info(l.name, {s}) i) = c.name) AS uniq
+   FROM {tables} t JOIN pragma_table_info(t.name, {s}) c
+  ORDER BY t.name, c.cid"
+                ),
+                format!(
+                    "SELECT CAST(f.id AS TEXT) AS fk, t.name AS tbl, f.\"from\" AS col,
+        {s} AS ref_schema,
+        COALESCE((SELECT r.name FROM {tables} r WHERE r.name = f.\"table\" COLLATE NOCASE),
+                 f.\"table\") AS ref_tbl,
+        COALESCE(f.\"to\", (SELECT p.name FROM pragma_table_info(f.\"table\", {s}) p
+                           WHERE p.pk = f.seq + 1), '') AS ref_col
+   FROM {tables} t JOIN pragma_foreign_key_list(t.name, {s}) f
+  ORDER BY t.name, f.id, f.seq"
+                ),
+            ))
+        }
         Dialect::NoSql => None,
     }
 }

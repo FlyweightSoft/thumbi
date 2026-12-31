@@ -26,6 +26,8 @@ mod kube;
 mod mongo;
 #[path = "dialog_s3.rs"]
 mod s3;
+#[path = "dialog_sqlite.rs"]
+mod sqlite;
 
 use crate::app::{ThumbiApp, short_version};
 use crate::conn::ConnectionForm;
@@ -140,6 +142,7 @@ fn estimated_height(choosing: bool, engine: crate::engine::Engine, ssh: bool) ->
         Engine::Kube => 504.,
         Engine::Firestore => 400.,
         Engine::S3 => 500.,
+        Engine::Sqlite => 290.,
         _ => 400.,
     };
     // (The header and the captions over the cards.)
@@ -378,6 +381,9 @@ impl ConnDialog {
             set(&self.form.host, "127.0.0.1".to_string(), window, cx);
             self.form.ssh_enabled = false;
         }
+        if engine == crate::engine::Engine::Sqlite {
+            self.form.ssh_enabled = false;
+        }
         self.choosing = false;
         // A leftover message from the grid (a bad URL) isn't the form's.
         self.form.notice = None;
@@ -552,6 +558,8 @@ impl ConnDialog {
                 false,
                 if conn.engine == crate::engine::Engine::Firestore {
                     "Fill in the name and the project id (and the emulator's host and port)."
+                } else if conn.engine == crate::engine::Engine::Sqlite {
+                    "Fill in the name and choose the database file."
                 } else if conn.engine == crate::engine::Engine::S3 {
                     "Fill in the name, access key and region (the endpoint starts with https://)."
                 } else if conn.engine == crate::engine::Engine::Kube {
@@ -1094,6 +1102,8 @@ impl ConnDialog {
             self.render_s3(cx)
         } else if engine == Engine::Firestore {
             self.render_firestore(cx)
+        } else if engine == Engine::Sqlite {
+            self.render_sqlite(cx)
         } else {
             card(rows).into_any_element()
         };
@@ -1240,7 +1250,10 @@ impl ConnDialog {
             .items_center()
             .gap_2()
             .when(
-                !matches!(engine, Engine::Kube | Engine::S3 | Engine::Firestore),
+                !matches!(
+                    engine,
+                    Engine::Kube | Engine::S3 | Engine::Firestore | Engine::Sqlite
+                ),
                 |d| {
                     d.child(
                         Checkbox::new("dlg-ssh")
@@ -1300,6 +1313,8 @@ impl ConnDialog {
             engine.label(),
             if self.form.editing.is_some() {
                 "Change how this connection is reached"
+            } else if engine == Engine::Sqlite {
+                "Choose the file it is in"
             } else {
                 "Say where it is and how to sign in"
             },
@@ -1665,6 +1680,7 @@ impl ConnDialog {
             let host = self.form.host.read(cx).value().to_string();
             let db = self.form.database.read(cx).value().to_string();
             let name = match (db.is_empty(), host.is_empty()) {
+                _ if parsed.engine == crate::engine::Engine::Sqlite => sqlite::name_of(&db),
                 (false, false) => format!("{db} @ {host}"),
                 (true, false) => host,
                 (false, true) => db,

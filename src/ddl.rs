@@ -51,6 +51,9 @@ pub fn type_names(e: Engine) -> &'static [&'static str] {
             "varchar(255)",
             "year",
         ],
+        Engine::Sqlite => &[
+            "BLOB", "BOOLEAN", "DATE", "DATETIME", "INTEGER", "NUMERIC", "REAL", "TEXT",
+        ],
         _ => &[
             "bigint",
             "bigserial",
@@ -105,6 +108,7 @@ pub fn type_names(e: Engine) -> &'static [&'static str] {
 pub fn index_algorithms(e: Engine) -> &'static [&'static str] {
     match e {
         Engine::MySql | Engine::MariaDb => &["BTREE", "HASH", "FULLTEXT", "SPATIAL"],
+        Engine::Sqlite => &["BTREE"],
         _ => &["BTREE", "HASH", "GIST", "GIN", "BRIN", "SPGIST"],
     }
 }
@@ -233,6 +237,13 @@ pub fn alter_columns(
         let (redefaulted, recommented) = (o.default != r.default, o.comment != r.comment);
         if !(renamed || retyped || renulled || redefaulted || recommented) {
             continue;
+        }
+        if e == Engine::Sqlite && (retyped || renulled || redefaulted || recommented) {
+            return Err(format!(
+                "SQLite can only rename or drop the column “{}”. To change its type, default or \
+                 NOT NULL, make a new table and copy the rows into it.",
+                o.name
+            ));
         }
         if mysql {
             // One statement restates the column.
@@ -370,11 +381,17 @@ pub fn create_index(
             };
             format!("CREATE {kind}INDEX {} ON {t} ({cols}){using}", q(e, name))
         }
+        // The index is named with the schema, its table without.
+        Engine::Sqlite => format!(
+            "CREATE {unique}INDEX {} ON {} ({cols})",
+            target(e, schema, name),
+            q(e, table)
+        ),
         _ => return Err(format!("{} has no indexes to create", e.label())),
     };
     if let Some(c) = &row.condition {
         match e {
-            Engine::Postgres => sql.push_str(&format!(" WHERE {c}")),
+            Engine::Postgres | Engine::Sqlite => sql.push_str(&format!(" WHERE {c}")),
             _ => return Err(format!("{} indexes can't be partial", e.label())),
         }
     }
@@ -446,6 +463,9 @@ pub fn rename_object(
     Ok(match e {
         Engine::MySql | Engine::MariaDb => {
             format!("RENAME TABLE {from} TO {}", target(e, schema, new))
+        }
+        Engine::Sqlite if keyword != "TABLE" => {
+            return Err("SQLite can't rename a view. Drop it and create it again.".into());
         }
         _ => format!("ALTER {keyword} {from} RENAME TO {}", q(e, new)),
     })

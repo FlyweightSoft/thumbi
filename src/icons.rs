@@ -94,6 +94,7 @@ pub fn engine_logo(e: crate::engine::Engine) -> Option<&'static [u8]> {
         E::Ssh => include_bytes!("../assets/icons/engines/ssh.svg"),
         E::Kube => include_bytes!("../assets/icons/engines/kubernetes.svg"),
         E::S3 => include_bytes!("../assets/icons/engines/s3.svg"),
+        E::Sqlite => include_bytes!("../assets/icons/engines/sqlite.svg"),
     })
 }
 

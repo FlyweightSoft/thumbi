@@ -204,13 +204,14 @@ impl ThumbiApp {
         // Destructive actions last, in red.
         menu = menu.separator();
         if is_table {
-            menu = menu
-                .item(danger("Truncate…", |app, _, n, w, cx| {
-                    app.truncate_object(n, false, w, cx)
-                }))
-                .item(danger("Truncate Cascade…", |app, _, n, w, cx| {
+            menu = menu.item(danger("Truncate…", |app, _, n, w, cx| {
+                app.truncate_object(n, false, w, cx)
+            }));
+            if app.read(cx).truncates_cascade() {
+                menu = menu.item(danger("Truncate Cascade…", |app, _, n, w, cx| {
                     app.truncate_object(n, true, w, cx)
                 }));
+            }
         }
         menu.item(danger("Delete (on Save)", |app, k, n, _, cx| {
             app.toggle_drop(k, n, cx)
@@ -386,6 +387,13 @@ impl ThumbiApp {
         .detach();
     }
 
+    /// (SQLite's rows go by each foreign key's own rule.)
+    pub(crate) fn truncates_cascade(&self) -> bool {
+        self.pool
+            .as_ref()
+            .is_some_and(|p| p.engine() != crate::engine::Engine::Sqlite)
+    }
+
     /// Asks first; TRUNCATE runs right away (not a pending ⌘S
     /// change) because it can't be previewed.
     pub(crate) fn truncate_object(
@@ -423,12 +431,13 @@ impl ThumbiApp {
             if !answer.await {
                 return;
             }
-            let sql = format!(
-                "TRUNCATE TABLE {}.{}{}",
-                pool.quote(&schema),
-                pool.quote(&name),
-                if cascade { " CASCADE" } else { "" }
-            );
+            let target = format!("{}.{}", pool.quote(&schema), pool.quote(&name));
+            let sql = if pool.dialect() == crate::engine::Dialect::Sqlite {
+                format!("DELETE FROM {target}")
+            } else {
+                let cascade = if cascade { " CASCADE" } else { "" };
+                format!("TRUNCATE TABLE {target}{cascade}")
+            };
             let result = db::run_exec(&pool, &sql).await;
             let _ = weak.update(cx, |this: &mut ThumbiApp, cx| {
                 match result {

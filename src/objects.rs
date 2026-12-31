@@ -305,6 +305,18 @@ pub async fn duplicate_table(
             "CREATE TABLE {dst} (LIKE {src} INCLUDING ALL)"
         ))],
         Dialect::MySql => vec![db::Stmt::plain(format!("CREATE TABLE {dst} LIKE {src}"))],
+        Dialect::Sqlite => {
+            let find = format!(
+                "SELECT sql FROM {}.sqlite_master WHERE type = 'table' AND name = {} COLLATE NOCASE",
+                db.quote(schema),
+                db.dialect().literal(name)
+            );
+            let row = db::run_query_rows(db, &find, 1).await?;
+            let create = row.first().and_then(|r| r["sql"].as_str()).unwrap_or("");
+            let sql = crate::drivers::sqlite::create_like(create, &dst)
+                .ok_or_else(|| format!("“{name}” is a virtual table and can't be copied."))?;
+            vec![db::Stmt::plain(sql)]
+        }
         _ => {
             let filter = if with_data { "" } else { " WHERE 1 = 0" };
             db::execute_batch(
@@ -318,9 +330,24 @@ pub async fn duplicate_table(
         }
     };
     if with_data {
-        stmts.push(db::Stmt::plain(format!(
-            "INSERT INTO {dst} SELECT * FROM {src}"
-        )));
+        // (Generated columns are worked out again, not copied.)
+        let cols = match db.dialect() {
+            Dialect::Sqlite => {
+                let sql = format!(
+                    "SELECT name FROM pragma_table_xinfo({}, {}) WHERE hidden = 0",
+                    db.dialect().literal(name),
+                    db.dialect().literal(schema)
+                );
+                let rows = db::run_query_rows(db, &sql, 10_000).await?;
+                let names = rows.iter().filter_map(|r| r["name"].as_str());
+                Some(names.map(|n| db.quote(n)).collect::<Vec<_>>().join(", "))
+            }
+            _ => None,
+        };
+        stmts.push(db::Stmt::plain(match cols {
+            Some(c) => format!("INSERT INTO {dst} ({c}) SELECT {c} FROM {src}"),
+            None => format!("INSERT INTO {dst} SELECT * FROM {src}"),
+        }));
     }
     db::execute_batch(db, stmts).await?;
     Ok(copy)
@@ -489,12 +516,25 @@ pub async fn import_csv(db: &db::Db, schema: &str, name: &str, data: Vec<u8>) ->
         .map(|c| c.trim().to_string())
         .collect();
     let d = db.dialect();
+    // SQLite keeps `true` or `\x00` as that text unless told otherwise.
+    let types: Vec<Option<String>> = if d == crate::engine::Dialect::Sqlite {
+        let metas = db::fetch_columns(db, schema, name).await?;
+        let of = |c: &String| metas.iter().find(|m| m.name.eq_ignore_ascii_case(c));
+        cols.iter()
+            .map(|c| of(c).map(|m| m.sql_type.clone()))
+            .collect()
+    } else {
+        vec![None; cols.len()]
+    };
     let rows: Vec<Vec<String>> = records
         .filter(|r| r.iter().any(|f| !f.is_empty()))
         .map(|r| {
             (0..cols.len())
                 .map(|i| match r.get(i) {
-                    Some(f) if !f.is_empty() => d.literal(f),
+                    Some(f) if !f.is_empty() => match &types[i] {
+                        Some(t) => crate::engine::sqlite_value(&d.literal(f), t),
+                        None => d.literal(f),
+                    },
                     _ => "NULL".to_string(),
                 })
                 .collect()

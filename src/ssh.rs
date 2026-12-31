@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use crate::db::SshConfig;
 
 pub mod config;
+pub mod exec;
 pub mod scp;
 pub mod sftp;
 pub mod shell;

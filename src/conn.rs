@@ -334,6 +334,14 @@ impl ConnectionForm {
                 Vec::new()
             },
         };
+        // SQLite: a file and nothing else.
+        if self.engine == crate::engine::Engine::Sqlite {
+            conn.host = String::new();
+            conn.port = 0;
+            conn.user = String::new();
+            conn.ssh = None;
+            return (conn, String::new());
+        }
         // Firestore: a project and a database id; the key is the secret.
         if self.engine == crate::engine::Engine::Firestore {
             conn.ssh = None;

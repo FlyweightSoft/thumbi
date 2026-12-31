@@ -450,7 +450,7 @@ fn creds(engine: Engine, image: &str, env: &HashMap<String, String>, command: &[
             }
             c.database = or(get(&["MARIADB_DATABASE", "MYSQL_DATABASE"]), "mysql");
         }
-        Engine::Firestore | Engine::Ssh | Engine::Kube | Engine::S3 => {}
+        Engine::Firestore | Engine::Ssh | Engine::Kube | Engine::S3 | Engine::Sqlite => {}
         Engine::Redis => {
             let flag = command
                 .iter()

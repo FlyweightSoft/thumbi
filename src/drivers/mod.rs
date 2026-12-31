@@ -22,6 +22,7 @@ pub mod mysql;
 pub mod pg;
 pub mod redis;
 pub mod sessions;
+pub mod sqlite;
 
 pub type Fut<T> = BoxFuture<'static, DbResult<T>>;
 
@@ -363,6 +364,7 @@ pub fn hex(bytes: &[u8]) -> Value {
 pub fn dml_script(d: Dialect, which: Script, qualified: &str, cols: &[GridColumnMeta]) -> String {
     match which {
         Script::Drop => format!("DROP TABLE {qualified};"),
+        Script::Truncate if d == Dialect::Sqlite => format!("DELETE FROM {qualified};"),
         Script::Truncate => format!("TRUNCATE TABLE {qualified};"),
         _ => crate::objects::dml_template_with(d, which, qualified, cols),
     }
@@ -524,6 +526,7 @@ pub async fn connect(
     match conn.engine {
         Engine::Postgres => pg::connect(conn, host, port, secret).await,
         Engine::MySql | Engine::MariaDb => mysql::connect(conn, host, port, secret).await,
+        Engine::Sqlite => sqlite::connect(conn).await,
         Engine::Redis => redis::connect(conn, host, port, secret).await,
         Engine::MongoDb => mongo::connect(conn, host, port, secret).await,
         Engine::Firestore => firestore::connect(conn, host, port, secret).await,

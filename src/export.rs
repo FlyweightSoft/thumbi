@@ -284,7 +284,12 @@ fn multi_insert(
                 .iter()
                 .map(|row| {
                     let v = (0..columns.len())
-                        .map(|i| crate::copy_as::sql_literal(row.get(i).unwrap_or(&Value::Null)))
+                        .map(|i| {
+                            crate::copy_as::sql_literal_in(
+                                dialect,
+                                row.get(i).unwrap_or(&Value::Null),
+                            )
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("({v})")

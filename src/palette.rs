@@ -681,12 +681,14 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
                     IconName::Eraser,
                     Box::new(move |a, w, cx| a.truncate_object(n.clone(), false, w, cx)),
                 );
-                let n = name.clone();
-                add(
-                    format!("table: truncate {name} cascade…"),
-                    IconName::Eraser,
-                    Box::new(move |a, w, cx| a.truncate_object(n.clone(), true, w, cx)),
-                );
+                if app.truncates_cascade() {
+                    let n = name.clone();
+                    add(
+                        format!("table: truncate {name} cascade…"),
+                        IconName::Eraser,
+                        Box::new(move |a, w, cx| a.truncate_object(n.clone(), true, w, cx)),
+                    );
+                }
             }
         }
         dynamic.push((

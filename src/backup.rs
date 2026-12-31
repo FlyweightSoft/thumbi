@@ -56,7 +56,8 @@ impl Flavor {
             | Engine::Firestore
             | Engine::Ssh
             | Engine::Kube
-            | Engine::S3 => None,
+            | Engine::S3
+            | Engine::Sqlite => None,
         }
     }
 

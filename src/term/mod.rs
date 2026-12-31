@@ -90,6 +90,8 @@ impl Dimensions for GridSize {
 pub enum TerminalEvent {
     /// The shell set another window title.
     Title,
+    /// This was typed, and goes to the terminals beside this one too.
+    Typed(Vec<u8>),
 }
 
 pub struct Terminal {
@@ -106,6 +108,8 @@ pub struct Terminal {
     cell: Size<Pixels>,
     palette: Palette,
     title: Option<String>,
+    /// What is typed here is typed in the panes beside it as well.
+    pub shared: bool,
     /// Wheel movement not yet worth a whole line.
     wheel: f32,
     selecting: bool,
@@ -242,6 +246,7 @@ impl Terminal {
                 background: theme.background,
             },
             title: None,
+            shared: false,
             wheel: 0.,
             selecting: false,
             reported: None,
@@ -490,6 +495,14 @@ impl Terminal {
 
     /// Send what the user typed, back at the live end of the screen.
     fn type_bytes(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if self.shared {
+            cx.emit(TerminalEvent::Typed(bytes.clone()));
+        }
+        self.receive(bytes, cx);
+    }
+
+    /// Take what was typed, here or in a pane that shares its typing.
+    pub fn receive(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         self.term.scroll_display(Scroll::Bottom);
         self.send(bytes);
         cx.notify();

@@ -34,7 +34,8 @@ pub fn list_sql(e: Engine) -> Option<&'static str> {
         | Engine::Firestore
         | Engine::Ssh
         | Engine::Kube
-        | Engine::S3 => return None,
+        | Engine::S3
+        | Engine::Sqlite => return None,
     })
 }
 

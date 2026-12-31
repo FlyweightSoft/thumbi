@@ -118,7 +118,7 @@ pub fn build_where_for(
     d: crate::engine::Dialect,
 ) -> Option<WhereClause> {
     use crate::engine::Dialect;
-    let pg = d == Dialect::Postgres;
+    let (pg, sqlite) = (d == Dialect::Postgres, d == Dialect::Sqlite);
     let mut terms: Vec<crate::db::FilterTerm> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
     let mut params: Vec<String> = Vec::new();
@@ -153,8 +153,16 @@ pub fn build_where_for(
             }
         };
         // Postgres compares a text parameter as the column's type; the
-        // others convert a literal on their own.
-        let typed = |p: String| if pg { format!("CAST({p} AS {ty})") } else { p };
+        // others convert a literal on their own (SQLite not always).
+        let typed = |p: String| {
+            if pg {
+                format!("CAST({p} AS {ty})")
+            } else if sqlite {
+                crate::engine::sqlite_value(&p, ty)
+            } else {
+                p
+            }
+        };
         let cmp = |op: &str, p: String| format!("{ident} {op} {}", typed(p));
         let part = match spec.op {
             FilterOp::Eq => cmp("=", bind(value.to_string())),

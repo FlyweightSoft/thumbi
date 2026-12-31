@@ -54,6 +54,18 @@ pub fn plain(v: &Value) -> String {
     }
 }
 
+/// [`sql_literal`] for `d`: SQLite's bytes (`\x…` in the grid) as bytes.
+pub fn sql_literal_in(d: crate::engine::Dialect, v: &Value) -> String {
+    if d == crate::engine::Dialect::Sqlite
+        && let Some(hex) = v.as_str().and_then(|s| s.strip_prefix("\\x"))
+        && hex.len() % 2 == 0
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return format!("X'{hex}'");
+    }
+    sql_literal(v)
+}
+
 /// SQL literal of a value.
 pub fn sql_literal(v: &Value) -> String {
     match v {
@@ -147,7 +159,7 @@ pub fn format_rows(
             rows.iter()
                 .map(|row| {
                     let vals = (0..columns.len())
-                        .map(|i| sql_literal(&get(row, i)))
+                        .map(|i| sql_literal_in(dialect, &get(row, i)))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("INSERT INTO {table} ({cols}) VALUES ({vals});")
@@ -173,7 +185,7 @@ pub fn format_rows(
                             format!(
                                 "{} = {}",
                                 dialect.quote(&columns[i]),
-                                sql_literal(&get(row, i))
+                                sql_literal_in(dialect, &get(row, i))
                             )
                         })
                         .collect::<Vec<_>>()
@@ -186,10 +198,14 @@ pub fn format_rows(
                                 format!(
                                     "{} IS NOT DISTINCT FROM {}",
                                     dialect.quote(&columns[i]),
-                                    sql_literal(&v)
+                                    sql_literal_in(dialect, &v)
                                 )
                             } else {
-                                format!("{} = {}", dialect.quote(&columns[i]), sql_literal(&v))
+                                format!(
+                                    "{} = {}",
+                                    dialect.quote(&columns[i]),
+                                    sql_literal_in(dialect, &v)
+                                )
                             }
                         })
                         .collect::<Vec<_>>()
@@ -319,5 +335,8 @@ mod tests {
             "| id | name | note |\n| --- | --- | --- |\n| 1 | O'Neil, Jr |  |"
         );
         assert_eq!(sql_literal(&json!(true)), "TRUE");
+        let lite = crate::engine::Dialect::Sqlite;
+        assert_eq!(super::sql_literal_in(lite, &json!("\\x00ff")), "X'00ff'");
+        assert_eq!(super::sql_literal_in(lite, &json!("\\xyz")), "'\\xyz'");
     }
 }

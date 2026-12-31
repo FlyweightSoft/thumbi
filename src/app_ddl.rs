@@ -146,6 +146,16 @@ impl ThumbiApp {
             self.open_sql_tab_with(Some(sql), window, cx);
             return;
         }
+        if dialect == crate::engine::Dialect::Sqlite {
+            let sql = format!(
+                "-- Runs for every row that is added (NEW is the row). Change AFTER / INSERT and\n-- the statement between BEGIN and END to what the trigger should do.\nCREATE TRIGGER {}.{}\nAFTER INSERT ON {}\nFOR EACH ROW\nBEGIN\n    SELECT NEW.rowid;\nEND;",
+                q(&schema),
+                q(&format!("{table}_trigger")),
+                q(&table)
+            );
+            self.open_sql_tab_with(Some(sql), window, cx);
+            return;
+        }
         let func = format!("{}.{}", q(&schema), q(&format!("{table}_trigger_fn")));
         let sql = format!(
             "CREATE OR REPLACE FUNCTION {func}()\nRETURNS trigger\nLANGUAGE plpgsql\nAS $$\nBEGIN\n    RETURN NEW;\nEND;\n$$;\n\nCREATE TRIGGER {}\nBEFORE INSERT OR UPDATE ON {}.{}\nFOR EACH ROW EXECUTE FUNCTION {func}();",

@@ -364,11 +364,18 @@ impl SavedConnection {
     /// Where the connection points (`host:port`), for the title bar and
     /// connection lists.
     pub fn endpoint(&self) -> String {
+        if self.engine == crate::engine::Engine::Sqlite {
+            return self.database.clone();
+        }
         format!("{}:{}", self.host, self.port)
     }
 
     /// `postgresql://user@host:port/db` (no password) for "Copy as URL".
     pub fn url(&self) -> String {
+        if self.engine == crate::engine::Engine::Sqlite {
+            let path = crate::drivers::sqlite::file_path(&self.database);
+            return format!("sqlite://{}", path.display());
+        }
         format!(
             "{}://{}@{}:{}/{}",
             self.engine.scheme(),
@@ -385,6 +392,9 @@ impl SavedConnection {
         use crate::engine::Engine;
         if self.name.trim().is_empty() {
             return false;
+        }
+        if self.engine == Engine::Sqlite {
+            return !self.database.trim().is_empty();
         }
         // A project (a key can name it) or an emulator's address.
         if self.engine == Engine::Firestore {
@@ -1174,7 +1184,7 @@ pub fn statement_spans(sql: &str) -> Vec<std::ops::Range<usize>> {
             i += 1;
             continue;
         }
-        if c == ';' {
+        if c == ';' && !in_trigger_body(&sql[offs[start]..offs[i]]) {
             if let Some(r) = trimmed(sql, offs[start]..offs[i]) {
                 out.push(r);
             }
@@ -1186,6 +1196,36 @@ pub fn statement_spans(sql: &str) -> Vec<std::ops::Range<usize>> {
         out.push(r);
     }
     out
+}
+
+/// Is `text`, up to a `;`, a CREATE TRIGGER whose BEGIN … END is still open
+/// (SQLite and MySQL write a trigger's own statements there)?
+fn in_trigger_body(text: &str) -> bool {
+    let head = strip_leading_comments(text);
+    if !head
+        .get(..6)
+        .is_some_and(|h| h.eq_ignore_ascii_case("CREATE"))
+    {
+        return false;
+    }
+    let words = crate::drivers::sqlite::words(head);
+    if !words.iter().take(6).any(|w| w == "TRIGGER") {
+        return false;
+    }
+    let mut depth = 0;
+    let body = words.iter().skip_while(|w| *w != "BEGIN");
+    let mut body = body.peekable();
+    while let Some(w) = body.next() {
+        match w.as_str() {
+            "BEGIN" | "CASE" => depth += 1,
+            "END" => match body.peek().map(|w| w.as_str()) {
+                Some("IF" | "LOOP" | "WHILE" | "REPEAT") => {}
+                _ => depth -= 1,
+            },
+            _ => {}
+        }
+    }
+    depth > 0
 }
 
 /// `r` without surrounding whitespace; None if nothing is left.

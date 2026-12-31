@@ -785,8 +785,13 @@ impl ThumbiApp {
         match &self.active_conn {
             Some((c, _)) => {
                 text.push_str(&format!(
-                    "Connection: {} — database `{}` as `{}` on {}:{}\nCurrent schema: `{}`\n",
-                    c.name, c.database, c.user, c.host, c.port, self.current_schema
+                    "Connection: {} — {} database `{}` as `{}` on {}\nCurrent schema: `{}`\n",
+                    c.name,
+                    c.engine.label(),
+                    c.database,
+                    c.user,
+                    c.endpoint(),
+                    self.current_schema
                 ));
                 if !self.objects.tables.is_empty() {
                     text.push_str(&format!(
@@ -1079,8 +1084,12 @@ impl ThumbiApp {
                 let mut s = String::new();
                 match &self.active_conn {
                     Some((c, _)) => s.push_str(&format!(
-                        "Connection \"{}\": PostgreSQL database `{}` as `{}` on {}:{}\n",
-                        c.name, c.database, c.user, c.host, c.port
+                        "Connection \"{}\": {} database `{}` as `{}` on {}\n",
+                        c.name,
+                        c.engine.label(),
+                        c.database,
+                        c.user,
+                        c.endpoint()
                     )),
                     None => s.push_str("Not connected to a database.\n"),
                 }

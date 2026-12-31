@@ -1425,7 +1425,9 @@ impl ThumbiApp {
                             format!("{}: {}", conn.name, crate::hints::explain(&e)),
                         ));
                         // No / wrong saved password: open the form to type it.
-                        if Self::wants_password(&password, &e) {
+                        if conn.engine != crate::engine::Engine::Sqlite
+                            && Self::wants_password(&password, &e)
+                        {
                             crate::dialog::ConnDialog::open_edit(
                                 conn.clone(),
                                 false,
@@ -4558,7 +4560,9 @@ impl ThumbiApp {
                     }
                     Err(e) => {
                         log::warn!("switch to {}: {e}", conn.name);
-                        if Self::wants_password(&password, &e) {
+                        if conn.engine != crate::engine::Engine::Sqlite
+                            && Self::wants_password(&password, &e)
+                        {
                             this.toast(
                                 false,
                                 format!("{}: enter the password to connect.", conn.name),
@@ -5724,7 +5728,9 @@ impl Render for ThumbiApp {
 
 /// What a connection is and where: "PostgreSQL · host · database · ssh".
 fn connection_detail(conn: &SavedConnection) -> String {
-    let where_ = if conn.engine == crate::engine::Engine::Kube {
+    let where_ = if conn.engine == crate::engine::Engine::Sqlite {
+        conn.database.clone()
+    } else if conn.engine == crate::engine::Engine::Kube {
         conn.host.clone()
     } else if conn.engine == crate::engine::Engine::S3 {
         // (Never the access key.)

@@ -106,7 +106,7 @@ Or run this in Terminal: `xattr -dr com.apple.quarantine /Applications/Thumbi.ap
 
 | Instead of… | Thumbi gives you |
 |---|---|
-| A database client | PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore |
+| A database client | PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore |
 | A terminal and SSH app | SSH terminals with tabs and split panes |
 | An SFTP / file transfer app | A file browser with uploads, downloads and progress |
 | A tunnel manager | Saved port forwards, started with one click |
@@ -158,7 +158,7 @@ Change columns, types, defaults, nullability, comments and indexes in place. Thu
 
 ### SQL editor
 
-- Completions and diagnostics come from bundled language servers: [postgres-language-server](https://github.com/supabase-community/postgres-language-server) for PostgreSQL and [sqls](https://github.com/sqls-server/sqls) for MySQL and MariaDB. MongoDB and Redis complete from the live catalog.
+- Completions and diagnostics come from bundled language servers: [postgres-language-server](https://github.com/supabase-community/postgres-language-server) for PostgreSQL and [sqls](https://github.com/sqls-server/sqls) for MySQL and MariaDB. SQLite, MongoDB and Redis complete from the live catalog.
 - **Run Current** (<kbd>⌘</kbd><kbd>↵</kbd>) runs the statement under the cursor; **Run All** (<kbd>⌘</kbd><kbd>⇧</kbd><kbd>↵</kbd>) gives each `SELECT` its own result tab.
 - When a query fails, **Ask AI to Fix** hands the error and the query to the assistant.
 
@@ -172,6 +172,7 @@ Choosing the agent and signing in to it happen once, on Home: press **AI** at th
 
 ### More database tools
 
+- **SQLite files:** open a `.db` file like any other connection, or make a new one. There is no server and nothing to install.
 - **Database diagram:** the tables and their links, with those that share a prefix grouped in circles.
 - **Backup and restore** for PostgreSQL and MySQL, and user management for MySQL.
 - **Export** tables and results as CSV, JSON or SQL, and **import** from CSV.
@@ -187,6 +188,9 @@ Connect to a server once and everything runs on that one signed-in session:
 - **Terminals** in tabs and split panes, with a real terminal emulator (colors, mouse, full-screen programs).
 - **Files**: browse, upload and download over SFTP with progress. Servers without SFTP are browsed over `scp`.
 - **Tunnels**: saved port forwards that lead from your machine to anything the server can reach.
+- **Monitor**: processor, memory, network and disks of a Linux server live, with its processes (end one from the list) and the ports it listens on. Nothing is installed there, and it reads only while you look.
+- **Containers**: what Docker, Podman or nerdctl runs on the server and what each container uses; start, stop, restart or remove one, follow its logs or open a shell in it, and see its images.
+- **Type in All**: what you type goes to every pane of a split tab.
 - **Snippets**: commands you keep by name and type into a terminal with one click.
 - **Projects**: note which client's project lives where on a shared machine (folder, address, ports).
 
