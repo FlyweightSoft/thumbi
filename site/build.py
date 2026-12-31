@@ -114,7 +114,7 @@ SOFTWARE_LD = {
     "image": DOMAIN + "/img/social-preview.png",
     "screenshot": DOMAIN + "/img/screenshots/sql.png",
     "featureList": [
-        "PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore client",
+        "PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore client",
         "Editable data grid with transactions, undo and redo",
         "SQL editor with completions and diagnostics",
         "SSH terminal with tabs and split panes",
@@ -331,7 +331,7 @@ home_hero = f"""<div class="hero"><div class="aurora"></div><div class="grid-bg"
 home_body = f"""
 <section class="tight center"><div class="wrap">
   <p class="logos">Works with</p>
-  <div class="chips"><span class="chip">PostgreSQL</span><span class="chip">MySQL</span><span class="chip">MariaDB</span><span class="chip">MongoDB</span><span class="chip">Redis</span><span class="chip">Firestore</span><span class="chip">SSH &amp; SFTP</span><span class="chip">Kubernetes</span><span class="chip">Amazon S3</span><span class="chip">MinIO</span></div>
+  <div class="chips"><span class="chip">PostgreSQL</span><span class="chip">MySQL</span><span class="chip">MariaDB</span><span class="chip">SQLite</span><span class="chip">MongoDB</span><span class="chip">Redis</span><span class="chip">Firestore</span><span class="chip">SSH &amp; SFTP</span><span class="chip">Kubernetes</span><span class="chip">Amazon S3</span><span class="chip">MinIO</span></div>
 </div></section>
 
 <section class="center"><div class="wrap">
@@ -359,7 +359,7 @@ home_body = f"""
 <section><div class="wrap">
   <div class="center"><span class="eyebrow">Features</span><h2>Everything you connect to, side by side</h2><p class="sub">Each part is made to be fast, clear and safe with production.</p></div>
   <div class="grid">
-    <a class="card" href="/database-client/"><div class="icon">🗄️</div><h3>Database client</h3><p>Edit data in a grid, change structure, write SQL with completions. PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore.</p><span class="more">Learn more →</span></a>
+    <a class="card" href="/database-client/"><div class="icon">🗄️</div><h3>Database client</h3><p>Edit data in a grid, change structure, write SQL with completions. PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore.</p><span class="more">Learn more →</span></a>
     <a class="card" href="/ssh-client/"><div class="icon">🖥️</div><h3>SSH client</h3><p>Terminals in tabs and split panes, SFTP file transfers, saved tunnels and snippets.</p><span class="more">Learn more →</span></a>
     <a class="card" href="/kubernetes/"><div class="icon">☸️</div><h3>Kubernetes GUI</h3><p>Pods, deployments, logs, scale, rollout restart and apply, with production safety prompts.</p><span class="more">Learn more →</span></a>
     <a class="card" href="/s3-browser/"><div class="icon">🪣</div><h3>S3 browser</h3><p>Amazon S3 and MinIO: buckets, folders, uploads, downloads and time-limited share links.</p><span class="more">Learn more →</span></a>
@@ -451,9 +451,9 @@ def split(img, alt, heading, inner, flip=False):
 
 
 feature("/database-client/",
-        "Free database client for PostgreSQL, MySQL, MariaDB, MongoDB and Redis | Thumbi",
-        "Thumbi is a free, open-source, native database GUI for PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore on macOS, Windows and Linux. Editable grid, SQL editor, structure editor.",
-        "A fast, free database client", "PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore in one native app for macOS, Windows and Linux.", "Database client",
+        "Free database client for PostgreSQL, MySQL, MariaDB, SQLite, MongoDB and Redis | Thumbi",
+        "Thumbi is a free, open-source, native database GUI for PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore on macOS, Windows and Linux. Editable grid, SQL editor, structure editor.",
+        "A fast, free database client", "PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore in one native app for macOS, Windows and Linux.", "Database client",
         [split("grid.png", "Thumbi data grid editing rows in a PostgreSQL table", "Edit data like a spreadsheet, safely",
                "<ul class='ticks'><li>Typed cell editors for dates, enums, numbers and JSON.</li><li>Edits and deletes are saved together in <strong>one transaction</strong>, with full undo and redo.</li><li>Preview the exact SQL before saving.</li><li>Filter by any column or a raw SQL condition, and export what's shown.</li><li>Copy rows as CSV, JSON, <code>INSERT</code>, <code>UPDATE</code> or Markdown.</li></ul>"),
          split("sql.png", "Thumbi SQL editor with completions and query results", "A SQL editor that helps",
@@ -464,6 +464,7 @@ feature("/database-client/",
 <div class="table-scroll"><table><tr><th>Database</th><th>What you get</th></tr>
 <tr><td>PostgreSQL</td><td>Grid, structure, SQL with language-server completions, backup and restore</td></tr>
 <tr><td>MySQL and MariaDB</td><td>Grid, structure, SQL completions, backup and restore, user management</td></tr>
+<tr><td>SQLite</td><td>Files on your computer: grid, structure, SQL completions, database diagram</td></tr>
 <tr><td>MongoDB</td><td>Collections and documents, completions from the live catalog</td></tr>
 <tr><td>Redis</td><td>Keys and values, completions from the live catalog</td></tr>
 <tr><td>Firestore</td><td>Documents in collections</td></tr></table></div>
@@ -527,7 +528,7 @@ feature("/workspaces/",
 FAQ = [
     ("What is Thumbi?", ONE_LINER + " It combines a database client, an SSH client with SFTP and tunnels, a Kubernetes GUI and an S3 browser in one window."),
     ("Is Thumbi free?", "Yes. Thumbi is completely free and open source under the MIT License. There is no paid tier, no account and no trial. It's funded by voluntary GitHub Sponsors."),
-    ("Which databases does Thumbi support?", "PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Google Cloud Firestore."),
+    ("Which databases does Thumbi support?", "PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Google Cloud Firestore."),
     ("Does Thumbi work on Windows and Linux?", "Yes. Thumbi runs on macOS 14 or later (Apple Silicon), Windows 10 and 11 (x64 and ARM64), and x86_64 Linux. Downloads include a .dmg, .msi installers, portable .zip files, and .deb, .rpm and Arch packages."),
     ("Is Thumbi an Electron app?", "No. Thumbi is written in Rust and drawn on the GPU with a native UI toolkit. There is no Electron and no web view, so it starts quickly and stays smooth with large tables."),
     ("Is Thumbi a good alternative to TablePlus, DBeaver, Termius or Lens?", "Thumbi covers the everyday work of a database client, an SSH client and a Kubernetes GUI in one free app. Dedicated tools may go deeper in their own area; see the comparison page for an honest overview."),
@@ -550,7 +551,7 @@ CHECKED = "9 December 2026"
 NL = "Not listed"
 Y = "✓"
 
-THUMBI_DBS = "6: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Firestore"
+THUMBI_DBS = "7: PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis, Firestore"
 
 VS = [
     {
@@ -578,12 +579,12 @@ VS = [
         "thumbi_wins": ["You want a free, open-source app with no license to buy.",
                         "You also work with SSH servers, Kubernetes or S3 and want one app instead of several.",
                         "You juggle several clients and want their logins kept apart."],
-        "them_wins": ["You need SQL Server, SQLite, Oracle, a data warehouse or another database Thumbi doesn't support yet.",
+        "them_wins": ["You need SQL Server, Oracle, a data warehouse or another database Thumbi doesn't support yet.",
                       "You want an iPhone or iPad app.",
                       "You prefer a long-established, commercially supported product."],
-        "faq": [("Is Thumbi a free alternative to TablePlus?", "Yes. Thumbi is free and open source with no trial limits. It covers PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore; TablePlus supports more databases."),
+        "faq": [("Is Thumbi a free alternative to TablePlus?", "Yes. Thumbi is free and open source with no trial limits. It covers PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore; TablePlus supports more databases."),
                 ("Is Thumbi a native app like TablePlus?", "Yes. Thumbi is written in Rust and drawn on the GPU. It is not built on Electron or a web view."),
-                ("Can Thumbi replace TablePlus?", "If your databases are among the six Thumbi supports, it covers the everyday work: an editable grid, SQL editor, structure editor, backup and restore. If you need another database, TablePlus is the better fit today.")],
+                ("Can Thumbi replace TablePlus?", "If your databases are among the seven Thumbi supports, it covers the everyday work: an editable grid, SQL editor, structure editor, backup and restore. If you need another database, TablePlus is the better fit today.")],
     },
     {
         "slug": "dbeaver", "name": "DBeaver", "site": "https://dbeaver.io/",
@@ -609,7 +610,7 @@ VS = [
         "thumbi_wins": ["You want a fast native app rather than a Java one.",
                         "You use MongoDB or Redis and want them free.",
                         "You also need SSH, SFTP, Kubernetes or S3 in the same window."],
-        "them_wins": ["You need a database Thumbi doesn't support, such as SQL Server, SQLite or Oracle.",
+        "them_wins": ["You need a database Thumbi doesn't support, such as SQL Server or Oracle.",
                       "You want advanced tools such as ER diagrams and data comparison.",
                       "Your company needs enterprise editions and commercial support."],
         "faq": [("Is Thumbi a lighter alternative to DBeaver?", "Yes. Thumbi is a native Rust app, not a Java application, so it starts quickly. It supports fewer databases than DBeaver."),
@@ -646,7 +647,7 @@ VS = [
                       "You need Telnet or Mosh."],
         "faq": [("Is Thumbi a free alternative to Termius?", "Yes. Thumbi's SSH terminal, SFTP file browser, saved tunnels and snippets are all free. It has no mobile apps or cloud sync."),
                 ("Does Thumbi sync hosts between computers?", "No. Thumbi keeps your connections on your computer and passwords in your system's keychain."),
-                ("What does Thumbi add beyond SSH?", "A database client for PostgreSQL, MySQL, MariaDB, MongoDB, Redis and Firestore, a Kubernetes view and an S3 browser, all in the same window.")],
+                ("What does Thumbi add beyond SSH?", "A database client for PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis and Firestore, a Kubernetes view and an S3 browser, all in the same window.")],
     },
     {
         "slug": "lens", "name": "Lens", "site": "https://lenshq.io/",
@@ -732,11 +733,11 @@ VS = [
         "thumbi_wins": ["You want every feature free, for any company size.",
                         "You use MongoDB and want it free.",
                         "You also need SSH, SFTP, Kubernetes or S3."],
-        "them_wins": ["You need SQLite, SQL Server, BigQuery or another database Thumbi doesn't support yet.",
+        "them_wins": ["You need SQL Server, BigQuery or another database Thumbi doesn't support yet.",
                       "You want cloud workspaces shared with a team."],
         "faq": [("Is Thumbi free for companies?", "Yes. Thumbi is MIT licensed and free for any company, with no paid tier."),
                 ("Which is better for MongoDB?", "Thumbi includes MongoDB for free. Beekeeper Studio lists MongoDB under its Professional plan."),
-                ("Does Thumbi support SQLite?", "Not yet. Beekeeper Studio supports SQLite in its free Community edition.")],
+                ("Does Thumbi support SQLite?", "Yes. Open a .db file like any other connection, or make a new one. Beekeeper Studio supports SQLite in its free Community edition too.")],
     },
 ]
 
@@ -796,9 +797,9 @@ alt_body = f"""
 
 <section><div class="wrap narrow">
   <h2>When Thumbi is a great fit</h2>
-  <ul class="ticks"><li>You use PostgreSQL, MySQL, MariaDB, MongoDB or Redis, <em>and</em> SSH servers, Kubernetes or S3, and want one app instead of several.</li><li>You work for several clients and need their logins kept apart.</li><li>You want something free for everyone, open source, private and fast.</li></ul>
+  <ul class="ticks"><li>You use PostgreSQL, MySQL, MariaDB, SQLite, MongoDB or Redis, <em>and</em> SSH servers, Kubernetes or S3, and want one app instead of several.</li><li>You work for several clients and need their logins kept apart.</li><li>You want something free for everyone, open source, private and fast.</li></ul>
   <h2>When another tool may suit you better</h2>
-  <ul><li>You need a database Thumbi doesn't support yet, such as SQL Server, SQLite or Oracle.</li><li>You want SSH on your phone, or synced across devices.</li><li>Kubernetes is your whole day and you need Helm, metrics or GitOps.</li></ul>
+  <ul><li>You need a database Thumbi doesn't support yet, such as SQL Server or Oracle.</li><li>You want SSH on your phone, or synced across devices.</li><li>Kubernetes is your whole day and you need Helm, metrics or GitOps.</li></ul>
   <p>Missing something? <a href="{REPO}/discussions/categories/ideas">Suggest it</a>, and it may land in a future release.</p>
   <p class="fine">Comparisons use each product's official website, checked on {CHECKED}. All trademarks belong to their owners.</p>
 </div></section>
@@ -869,7 +870,7 @@ Kubernetes GUI and an S3 browser. It is written in Rust and rendered on the GPU 
 - Price: free, no paid tier, no account. Open source under the MIT License. Funded by GitHub Sponsors.
 - Platforms: macOS 14+ (Apple Silicon), Windows 10/11 (x64, ARM64), Linux x86_64 (Wayland).
 - Latest version: {VERSION}
-- Databases: PostgreSQL, MySQL, MariaDB, MongoDB, Redis, Google Cloud Firestore.
+- Databases: PostgreSQL, MySQL, MariaDB, SQLite, MongoDB, Redis, Google Cloud Firestore.
 - SSH: terminals with tabs and split panes, SFTP file browser, saved port forwards (tunnels), snippets.
 - Kubernetes: get, describe, logs, scale, rollout restart, delete, apply; production safety prompts.
 - S3: Amazon S3 and S3-compatible storage (MinIO); upload, download, delete, share links.
