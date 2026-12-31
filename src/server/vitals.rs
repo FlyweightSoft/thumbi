@@ -33,7 +33,7 @@ cat /proc/net/dev
 echo @io
 cat /proc/diskstats 2>/dev/null
 echo @tasks
-cat /proc/[0-9]*/stat 2>/dev/null | awk '{{i=match($0,/\)[^)]*$/); split(substr($0,i+2),f," "); o=index($0,"("); print $1, f[12]+f[13], f[22], substr($0,o+1,i-o-1)}}'
+cat /proc/[0-9]*/stat 2>/dev/null | awk '{{i=match($0,/\)[^)]*$/); split(substr($0,i+2),f," "); o=index($0,"("); if (f[1]!="Z") print $1, f[12]+f[13], f[22], substr($0,o+1,i-o-1)}}'
 if [ $((n % 5)) = 0 ]; then
 echo @disks
 df -Pkl 2>/dev/null || timeout 5 df -Pk 2>/dev/null

@@ -449,13 +449,15 @@ impl MonitorView {
         let Some(pid) = pid else {
             return Some(line.into_any_element());
         };
-        let this = cx.entity();
+        // (Weak: the last right-click menu outlives the view, and would keep
+        // its SSH connection open after Disconnect.)
+        let this = cx.weak_entity();
         Some(
             line.context_menu(move |menu, _, _| {
                 let item = |label: &'static str, force: bool| {
                     let (this, name) = (this.clone(), name.clone());
                     PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        this.update(cx, |view, cx| view.end(pid, &name, force, window, cx))
+                        let _ = this.update(cx, |view, cx| view.end(pid, &name, force, window, cx));
                     })
                 };
                 menu.item(PopupMenuItem::new("Copy PID").on_click(move |_, _, cx| {

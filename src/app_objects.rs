@@ -387,11 +387,11 @@ impl ThumbiApp {
         .detach();
     }
 
-    /// (SQLite's rows go by each foreign key's own rule.)
+    /// Only Postgres has TRUNCATE … CASCADE.
     pub(crate) fn truncates_cascade(&self) -> bool {
         self.pool
             .as_ref()
-            .is_some_and(|p| p.engine() != crate::engine::Engine::Sqlite)
+            .is_some_and(|p| p.engine() == crate::engine::Engine::Postgres)
     }
 
     /// Asks first; TRUNCATE runs right away (not a pending ⌘S

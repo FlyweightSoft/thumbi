@@ -412,7 +412,9 @@ impl ContainersView {
             _ => Default::default(),
         };
         let cell = |w: f32| div().flex_none().w(px(w)).truncate();
-        let this = cx.entity();
+        // (Weak: the last right-click menu outlives the view, and would keep
+        // its SSH connection open after Disconnect.)
+        let this = cx.weak_entity();
         let menu = {
             let (id, name) = (c.id.clone(), c.name.clone());
             move |menu: PopupMenu| {
@@ -420,19 +422,19 @@ impl ContainersView {
                     let (this, id) = (this.clone(), id.clone());
                     PopupMenuItem::new(label).on_click(move |_, _, cx| {
                         let arguments = format!("{verb} {}", quote(&id));
-                        this.update(cx, |view, cx| view.act(id.clone(), arguments, cx))
+                        let _ = this.update(cx, |view, cx| view.act(id.clone(), arguments, cx));
                     })
                 };
                 let (logs, logs_id) = (this.clone(), id.clone());
                 let menu =
                     menu.item(PopupMenuItem::new("Follow Logs").on_click(move |_, _, cx| {
-                        logs.update(cx, |view, cx| view.logs(&logs_id, cx))
+                        let _ = logs.update(cx, |view, cx| view.logs(&logs_id, cx));
                     }));
                 let menu = if running {
                     let (shell, shell_id) = (this.clone(), id.clone());
                     menu.item(
                         PopupMenuItem::new("Open a Shell").on_click(move |_, _, cx| {
-                            shell.update(cx, |view, cx| view.shell(&shell_id, cx))
+                            let _ = shell.update(cx, |view, cx| view.shell(&shell_id, cx));
                         }),
                     )
                     .item(PopupMenuItem::separator())
@@ -446,7 +448,7 @@ impl ContainersView {
                 menu.item(PopupMenuItem::separator()).item(
                     PopupMenuItem::new("Remove…").disabled(running).on_click(
                         move |_, window, cx| {
-                            remove.update(cx, |view, cx| {
+                            let _ = remove.update(cx, |view, cx| {
                                 view.act_asking(
                                     id.clone(),
                                     format!("rm {}", quote(&id)),
@@ -456,7 +458,7 @@ impl ContainersView {
                                     window,
                                     cx,
                                 )
-                            })
+                            });
                         },
                     ),
                 )
@@ -647,7 +649,10 @@ impl Render for ContainersView {
         let running = self.containers.iter().filter(|c| c.running()).count();
         let summary = match page {
             Page::Containers => format!("{running} of {} running", self.containers.len()),
-            Page::Images => format!("{} images", self.images.as_ref().map_or(0, Vec::len)),
+            Page::Images => match self.images.as_ref().map_or(0, Vec::len) {
+                1 => "1 image".to_string(),
+                n => format!("{n} images"),
+            },
         };
         root.child(
             div()
