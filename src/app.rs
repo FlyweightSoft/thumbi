@@ -275,7 +275,7 @@ pub struct DataTab {
     pub triggers: Option<Entity<TableState<crate::sql::QueryDelegate>>>,
     pub trigger_count: Option<usize>,
     /// DDL view: the table's CREATE statement (read-only editor).
-    pub ddl: Option<Entity<gpui_kit::component::input::EditorState>>,
+    pub ddl: Option<Entity<crate::ui::editor::EditorState>>,
     /// Page popover fields (Limit / Offset).
     pub page_limit_input: Entity<InputState>,
     pub page_offset_input: Entity<InputState>,
@@ -285,7 +285,7 @@ pub struct DataTab {
     /// The Data view shows documents as JSON instead of the grid (see
     /// `app_docs`), in this read-only editor once it was read.
     pub as_json: bool,
-    pub json: Option<Entity<gpui_kit::component::input::EditorState>>,
+    pub json: Option<Entity<crate::ui::editor::EditorState>>,
     json_key: Option<Box<docs_view::DocsKey>>,
     /// The page the JSON view was given, to tell what was edited since.
     json_base: Option<Box<docs_view::Loaded>>,
@@ -420,7 +420,7 @@ pub struct ThumbiApp {
     /// The AI chat panel (right side).
     ai: agent_panel::AiPanel,
     /// ⌥⌘P sheet: the pending SQL of the active tab.
-    preview: Option<Entity<gpui_kit::component::input::EditorState>>,
+    preview: Option<Entity<crate::ui::editor::EditorState>>,
     /// ⌘. sheet: the server's sessions.
     processes: Option<Entity<TableState<crate::sql::QueryDelegate>>>,
     /// Tools ▸ Search in Database sheet.
@@ -2006,14 +2006,11 @@ impl ThumbiApp {
             }
         });
         let editor = cx.new(|cx| {
-            gpui_kit::component::input::EditorState::new(window, cx)
+            crate::ui::editor::EditorState::new(window, cx)
                 .language("sql")
                 .line_number(crate::settings::get().editor_line_numbers)
                 .soft_wrap(crate::settings::get().editor_soft_wrap)
-                .tab_size(gpui_kit::component::input::TabSize {
-                    tab_size: crate::settings::get().editor_tab_size as usize,
-                    hard_tabs: false,
-                })
+                .tab_size(crate::settings::get().editor_tab_size as usize)
                 .default_value(initial)
                 .placeholder(self.words().query_hint)
         });
@@ -2037,33 +2034,21 @@ impl ThumbiApp {
         // Language server: the editor's own completion menu is fed by the
         // server; every edit is synced so diagnostics stay current.
         if let Some(client) = self.lsp.clone() {
-            let doc = crate::lsp::SqlDocument::open(client, &editor.read(cx).text().to_string());
-            let provider: std::rc::Rc<dyn gpui_kit::component::input::CompletionProvider> =
-                std::rc::Rc::new(doc.clone());
-            editor.update(cx, |st, _| {
-                let lsp = st.lsp_mut();
-                lsp.completion_provider = Some(provider);
-                // Room for `name  Table · schema` without truncation.
-                lsp.completion_menu.max_width = px(460.);
-            });
+            let doc = crate::lsp::SqlDocument::open(client, editor.read(cx).text());
+            let provider = std::rc::Rc::new(doc.clone());
+            editor.update(cx, |st, _| st.set_provider(provider));
             let sync_doc = doc.clone();
             tab.subs.push(cx.subscribe(
                 &editor,
-                move |_, editor, ev: &gpui_kit::component::input::InputEvent, cx| {
-                    if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
-                        sync_doc.sync(&editor.read(cx).text().to_string());
+                move |_, editor, ev: &crate::ui::editor::EditorEvent, cx| {
+                    if matches!(ev, crate::ui::editor::EditorEvent::Change) {
+                        sync_doc.sync(editor.read(cx).text());
                     }
                 },
             ));
             tab.doc = Some(doc);
         } else if let Some(c) = self.completer.clone() {
-            let provider: std::rc::Rc<dyn gpui_kit::component::input::CompletionProvider> =
-                std::rc::Rc::new(c);
-            editor.update(cx, |st, _| {
-                let lsp = st.lsp_mut();
-                lsp.completion_provider = Some(provider);
-                lsp.completion_menu.max_width = px(460.);
-            });
+            editor.update(cx, |st, _| st.set_provider(std::rc::Rc::new(c)));
         }
         self.tabs.push(WorkspaceTab::Sql(tab));
         self.activate_tab(self.tabs.len() - 1, cx);
@@ -2098,7 +2083,7 @@ impl ThumbiApp {
         let dialect = pool.dialect();
         let result_state = tab.result.clone();
         // A completion menu left open over the editor would cover the run.
-        tab.editor.update(cx, |e, cx| e.dismiss_lsp_overlays(cx));
+        tab.editor.update(cx, |e, cx| e.dismiss(cx));
         if let Some(WorkspaceTab::Sql(tab)) = self.tabs.get_mut(ix) {
             tab.running = true;
             tab.output = QueryOutput::running();
@@ -2364,44 +2349,16 @@ impl ThumbiApp {
         }
     }
 
+    /// ⌃Space in the SQL editor: show what could be typed here.
+    fn show_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(WorkspaceTab::Sql(tab)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            tab.editor.update(cx, |e, cx| e.suggest(window, cx));
+        }
+    }
+
     /// ⌘↵ / ⇧⌘↵. Also bound in the "Input" context (see bind_keys), so
     /// ignore them while the palette owns the keyboard. Safe mode asks
     /// before dangerous statements.
-    /// ⌃Space in the SQL editor: ask the language server for completions at
-    /// the cursor and open the menu over the word being typed.
-    fn show_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::input::CompletionProvider as _;
-        let Some(WorkspaceTab::Sql(tab)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) else {
-            return;
-        };
-        let (Some(doc), editor) = (tab.doc.clone(), tab.editor.clone()) else {
-            return;
-        };
-        let (rope, offset) = {
-            let st = editor.read(cx);
-            (st.text().clone(), st.cursor())
-        };
-        let full = rope.to_string();
-        let prefix = crate::lsp::word_prefix(&full, offset);
-        let start = offset.saturating_sub(prefix.len());
-        let context = lsp_types::CompletionContext {
-            trigger_kind: lsp_types::CompletionTriggerKind::INVOKED,
-            trigger_character: None,
-        };
-        let task = doc.completions(&rope, offset, context, window, cx);
-        cx.spawn(async move |_, cx: &mut AsyncApp| {
-            let items = match task.await {
-                Ok(lsp_types::CompletionResponse::Array(items)) => items,
-                Ok(lsp_types::CompletionResponse::List(list)) => list.items,
-                Err(_) => return,
-            };
-            editor.update(cx, |st, cx| {
-                st.present_completion_items(start, prefix, items, cx)
-            });
-        })
-        .detach();
-    }
-
     fn run_action(
         &mut self,
         scope: crate::sql::RunScope,
@@ -2828,9 +2785,7 @@ impl ThumbiApp {
                             .child(
                                 // No own border / radius: the pane's single
                                 // divider below separates it from the run bar.
-                                gpui_kit::component::input::Editor::new(&tab.editor)
-                                    .bordered(false)
-                                    .h_full(),
+                                crate::ui::editor::Editor::new(&tab.editor),
                             ),
                     )
                     // Drag handle: resize the editor / results split.
@@ -3155,7 +3110,7 @@ impl ThumbiApp {
     /// Forget the workspace of the current connection: tabs, split panes,
     /// history, sidebar selection and pending sidebar edits.
     /// Settings ▸ SQL Editor changed: give every open editor the new values.
-    fn sync_editor_prefs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_editor_prefs(&mut self, cx: &mut Context<Self>) {
         let p = crate::settings::get();
         let now = (p.editor_line_numbers, p.editor_soft_wrap, p.editor_tab_size);
         if now == self.editor_prefs {
@@ -3165,15 +3120,9 @@ impl ThumbiApp {
         for tab in &self.tabs {
             if let WorkspaceTab::Sql(t) = tab {
                 t.editor.update(cx, |e, cx| {
-                    e.set_line_number(now.0, window, cx);
-                    e.set_soft_wrap(now.1, window, cx);
-                    e.set_tab_size(
-                        gpui_kit::component::input::TabSize {
-                            tab_size: now.2 as usize,
-                            hard_tabs: false,
-                        },
-                        cx,
-                    );
+                    e.set_line_number(now.0, cx);
+                    e.set_soft_wrap(now.1, cx);
+                    e.set_tab_size(now.2 as usize, cx);
                 });
             }
         }
@@ -3653,7 +3602,7 @@ impl ThumbiApp {
 
     /// Start the connection's SQL language server (postgres-language-server
     /// for Postgres, sqls for the other SQL engines it knows) and route its
-    /// diagnostics into the matching SQL tab's editor (kit `DiagnosticSet`).
+    /// diagnostics into the matching SQL tab's editor.
     /// `host`/`port`: where the server is reachable from here (the SSH
     /// tunnel's local end for SSH profiles). The process starts off the UI
     /// thread; until it's up (or when there's none) the schema `completer`
@@ -3742,13 +3691,7 @@ impl ThumbiApp {
             if let WorkspaceTab::Sql(t) = tab
                 && t.doc.as_ref().is_some_and(|d| d.uri == uri)
             {
-                t.editor.update(cx, |st, cx| {
-                    if let Some(set) = st.diagnostics_mut() {
-                        set.clear();
-                        set.extend(diags.clone());
-                    }
-                    cx.notify();
-                });
+                t.editor.update(cx, |st, cx| st.set_diagnostics(&diags, cx));
             }
         }
     }
@@ -4871,10 +4814,7 @@ impl ThumbiApp {
                         None => div().into_any_element(),
                     },
                     (TabView::Ddl, _) => match &g.ddl {
-                        Some(e) => gpui_kit::component::input::Editor::new(e)
-                            .bordered(false)
-                            .h_full()
-                            .into_any_element(),
+                        Some(e) => crate::ui::editor::Editor::new(e).into_any_element(),
                         None => div().into_any_element(),
                     },
                     _ if self.render_docs(g).is_some() => self
@@ -5252,7 +5192,7 @@ impl Render for ThumbiApp {
         self.sync_row_detail(window, cx);
         self.sync_fs(cx);
         self.sync_docs(window, cx);
-        self.sync_editor_prefs(window, cx);
+        self.sync_editor_prefs(cx);
         // A tab opened from elsewhere lands in the focused pane.
         if let (Some((l, r)), Some(cur)) = (self.split, self.active_tab)
             && cur != l
@@ -5456,13 +5396,11 @@ impl Render for ThumbiApp {
             }))
             // ⌘Z / ⇧⌘Z: text fields handle these themselves (deeper focus);
             // anywhere else they walk the pending changes.
+            .on_action(cx.listener(|this, _: &crate::ui::input::Undo, w, cx| {
+                this.undo_changes(false, w, cx)
+            }))
             .on_action(
-                cx.listener(|this, _: &gpui_kit::component::input::Undo, w, cx| {
-                    this.undo_changes(false, w, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &gpui_kit::component::input::Redo, w, cx| {
+                cx.listener(|this, _: &crate::ui::input::Redo, w, cx| {
                     this.undo_changes(true, w, cx)
                 }),
             )

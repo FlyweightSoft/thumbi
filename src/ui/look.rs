@@ -109,6 +109,5 @@ pub fn clear_icon() -> SharedString {
     IconName::CircleX.path()
 }
 
-// What the Edit menu sends: the kit's while the SQL editor is, as that
-// listens to them as well.
-pub use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+// What the Edit menu sends.
+gpui::actions!(thumbi_edit, [Copy, Cut, Paste, Redo, SelectAll, Undo]);

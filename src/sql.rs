@@ -102,7 +102,7 @@ pub struct ResultSet {
 
 pub struct SqlTab {
     pub title: String,
-    pub editor: Entity<gpui_kit::component::input::EditorState>,
+    pub editor: Entity<crate::ui::editor::EditorState>,
     pub result: Entity<TableState<QueryDelegate>>,
     pub output: QueryOutput,
     /// Every result set of the last run; `active_result` is in the grid.
@@ -133,7 +133,7 @@ pub struct SqlTab {
 impl SqlTab {
     pub fn new(
         title: String,
-        editor: Entity<gpui_kit::component::input::EditorState>,
+        editor: Entity<crate::ui::editor::EditorState>,
         result: Entity<TableState<QueryDelegate>>,
     ) -> Self {
         Self {

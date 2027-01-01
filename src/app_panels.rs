@@ -812,13 +812,8 @@ impl ThumbiApp {
     ) {
         self.activate_tab(tab_ix, cx);
         if let Some(WorkspaceTab::Sql(s)) = self.tabs.get(tab_ix) {
-            s.editor.update(cx, |st, cx| {
-                st.set_cursor_position(
-                    gpui_kit::component::input::Position::new(pos.line, pos.character),
-                    window,
-                    cx,
-                )
-            });
+            s.editor
+                .update(cx, |st, cx| st.set_cursor_position(pos, window, cx));
         }
     }
 

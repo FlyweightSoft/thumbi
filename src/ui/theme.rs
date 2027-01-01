@@ -92,6 +92,10 @@ theme! {
     code_number
     code_constant
     code_comment
+    code_type
+    code_property
+    code_operator
+    code_bracket
 }
 
 impl Global for Theme {}
@@ -178,6 +182,10 @@ impl Theme {
             code_number: c(p.number),
             code_constant: c(p.constant),
             code_comment: c(p.comment),
+            code_type: c(p.type_),
+            code_property: c(p.property),
+            code_operator: c(p.operator),
+            code_bracket: c(p.punct),
         };
         for (name, hex) in p.extra {
             if let Some((slot, color)) = theme.named(name).zip(parse(hex)) {

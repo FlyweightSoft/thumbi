@@ -5,10 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::ui::button::Button;
+use crate::ui::editor::{Editor, EditorState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::input::{Editor, EditorState};
 
 use crate::ui::ButtonPresets as _;
 
@@ -336,10 +336,7 @@ impl Render for ManifestPanel {
             )
             .when(!self.files.is_empty(), |d| d.child(self.render_files(cx)))
             .child(if open {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&self.editor).bordered(false).h_full())
+                div().flex_1().min_h_0().child(Editor::new(&self.editor))
             } else {
                 div()
                     .flex_1()

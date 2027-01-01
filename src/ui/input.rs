@@ -4,7 +4,7 @@
 //! button, its Cancel), and so do Up and Down when there is one line.
 
 mod area;
-mod edit;
+pub(super) mod edit;
 
 use std::ops::Range;
 use std::time::Duration;
@@ -23,7 +23,7 @@ use self::edit::{Edit, Kind, utf16_offset};
 use super::look::{self, look};
 use super::menu::{ContextMenuExt as _, PopupMenuItem};
 
-// (The Edit menu sends these to whatever has the focus, the SQL editor too.)
+// (The Edit menu sends these to whatever has the focus.)
 pub use super::look::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 actions!(
@@ -65,7 +65,7 @@ actions!(
 /// (What holds a box binds its own keys on "Itself > Input". Call this before
 /// those are bound: the later ones win.)
 const CONTEXT: &str = "Input ThumbiInput";
-const BLINK: Duration = Duration::from_millis(530);
+pub(super) const BLINK: Duration = Duration::from_millis(530);
 
 pub fn bind_keys(cx: &mut App) {
     fn bind(cx: &mut App, key: &str, action: impl gpui::Action) {

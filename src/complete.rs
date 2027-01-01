@@ -7,13 +7,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::ui::editor::{CompletionProvider, position};
 use anyhow::Result;
-use gpui::{App, AppContext as _, Task, Window};
-use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
-use lsp_types::{
-    CompletionContext, CompletionItem, CompletionItemKind as K, CompletionResponse,
-    CompletionTextEdit, Range, TextEdit,
-};
+use gpui::{App, AppContext as _, SharedString, Task, Window};
+use lsp_types::{CompletionItem, CompletionItemKind as K, CompletionTextEdit, Range, TextEdit};
 
 use crate::drivers::Db;
 use crate::engine::Engine;
@@ -626,17 +623,16 @@ impl SchemaCompletion {
 impl CompletionProvider for SchemaCompletion {
     fn completions(
         &self,
-        text: &Rope,
+        text: &SharedString,
         offset: usize,
-        _trigger: CompletionContext,
         _window: &mut Window,
         cx: &mut App,
-    ) -> Task<Result<CompletionResponse>> {
+    ) -> Task<Result<Vec<CompletionItem>>> {
         let full = text.to_string();
         let (prefix, qualifier) = context(&full, offset);
         let range = Range {
-            start: text.offset_to_position(offset - prefix.len()),
-            end: text.offset_to_position(offset),
+            start: position(text, offset - prefix.len()),
+            end: position(text, offset),
         };
         let this = self.clone();
         let engine = self.db.engine();
@@ -688,15 +684,12 @@ impl CompletionProvider for SchemaCompletion {
                 .collect(),
                 _ => this.sql_items(full, prefix.clone(), qualifier).await,
             };
-            Ok(CompletionResponse::Array(finish(items, &prefix, range)))
+            Ok(finish(items, &prefix, range))
         })
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        new_text
-            .chars()
-            .last()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '$')
+    fn is_trigger(&self, c: char) -> bool {
+        c.is_alphanumeric() || c == '_' || c == '.' || c == '$'
     }
 }
 

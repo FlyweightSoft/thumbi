@@ -20,7 +20,7 @@ impl ThumbiApp {
             Some(e) => e,
             None => {
                 let e = cx.new(|cx| {
-                    let mut st = gpui_kit::component::input::EditorState::new(window, cx)
+                    let mut st = crate::ui::editor::EditorState::new(window, cx)
                         .language("sql")
                         .line_number(true)
                         .soft_wrap(false);

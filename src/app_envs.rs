@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::editor::{Editor, EditorState};
 use crate::ui::input::InputEvent;
 use crate::ui::menu::PopupMenu;
-use gpui_kit::component::input::{Editor, EditorState};
 
 use super::*;
 use crate::workspaces::Workspace;
@@ -1580,7 +1580,7 @@ impl ThumbiApp {
                     .border_color(border)
                     .rounded(crate::theme::RADIUS_SM)
                     .overflow_hidden()
-                    .child(Editor::new(&edit.variables).bordered(false).h_full()),
+                    .child(Editor::new(&edit.variables)),
             );
         }
         let rows = env::origins(&edit.private, &edit.names(cx), &edit.shared);

@@ -1,8 +1,8 @@
 //! macOS menu bar. Every item is an action that also has a keybinding
 //! (actions.rs), so the menu shows the shortcut next to it.
 
+use crate::ui::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui::*;
-use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::actions::*;
 use crate::tool_window::{self, ToolKind};

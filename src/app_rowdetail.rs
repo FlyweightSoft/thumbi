@@ -8,15 +8,13 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::ui::calendar::{Calendar, Picked};
+use crate::ui::editor::{CompletionProvider, Editor, EditorEvent, EditorState};
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select, SelectState};
 use anyhow::Result;
-use gpui_kit::component::input::{
-    CompletionProvider, Editor, EditorState, InputEvent as EditorEvent, Rope,
-};
-use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
+use lsp_types::{CompletionItem, CompletionItemKind};
 
 use crate::cell_edit::{NULL_LABEL, choices, is_date_type, replace_parts, split_date, split_time};
 
@@ -116,14 +114,12 @@ fn word_before(text: &str, offset: usize) -> String {
 impl CompletionProvider for JsonKeys {
     fn completions(
         &self,
-        text: &Rope,
+        full: &SharedString,
         offset: usize,
-        _trigger: CompletionContext,
         _window: &mut Window,
         _cx: &mut App,
-    ) -> Task<Result<CompletionResponse>> {
-        let full = text.to_string();
-        let prefix = word_before(&full, offset);
+    ) -> Task<Result<Vec<CompletionItem>>> {
+        let prefix = word_before(full, offset);
         // Only inside a string that could be a key (right after a quote).
         let quoted = full[..offset.saturating_sub(prefix.len()).min(full.len())].ends_with('"');
         let items: Vec<CompletionItem> = if quoted {
@@ -143,14 +139,11 @@ impl CompletionProvider for JsonKeys {
         } else {
             Vec::new()
         };
-        Task::ready(Ok(CompletionResponse::Array(items)))
+        Task::ready(Ok(items))
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        new_text
-            .chars()
-            .last()
-            .is_some_and(|c| c == '"' || c.is_alphanumeric() || c == '_')
+    fn is_trigger(&self, c: char) -> bool {
+        c == '"' || c.is_alphanumeric() || c == '_'
     }
 }
 
@@ -351,8 +344,7 @@ impl ThumbiApp {
                         .line_number(false)
                         .soft_wrap(true)
                         .default_value(text);
-                    st.lsp_mut().completion_provider =
-                        Some(Rc::new(JsonKeys { keys }) as Rc<dyn CompletionProvider>);
+                    st.set_provider(Rc::new(JsonKeys { keys }));
                     st
                 });
                 subs.push(cx.subscribe_here(
@@ -364,9 +356,8 @@ impl ThumbiApp {
                             this.commit_detail_field(col, text, cx);
                         }
                         EditorEvent::Change => {
-                            this.check_json_field(col, &e.read(cx).text().to_string(), cx)
+                            this.check_json_field(col, &e.read(cx).text().clone(), cx)
                         }
-                        _ => {}
                     },
                 ));
                 FieldInput::Json(e)
@@ -674,7 +665,7 @@ impl ThumbiApp {
                                 .border_1()
                                 .border_color(if f.error.is_some() { t.red } else { border })
                                 .overflow_hidden()
-                                .child(Editor::new(e).bordered(false).h_full())
+                                .child(Editor::new(e))
                                 .into_any_element(),
                         };
                         let json = matches!(f.input, FieldInput::Json(_));

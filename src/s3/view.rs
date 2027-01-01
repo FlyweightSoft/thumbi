@@ -29,6 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ui::button::Button;
+use crate::ui::editor::{Editor, EditorState};
 use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
@@ -37,7 +38,6 @@ use crate::ui::split::{Split, SplitState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::input::{Editor, EditorState};
 
 use crate::ui::ButtonPresets as _;
 
@@ -2712,12 +2712,7 @@ impl StoreView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(Editor::new(editor).bordered(false).h_full()),
-                    )
+                    .child(div().flex_1().min_h_0().child(Editor::new(editor)))
                     .when(*cut, |d| {
                         d.child(
                             div()

@@ -3,7 +3,7 @@
 //! a node (cordon, drain), its labels and annotations. Every change is
 //! asked about first; a read-only connection makes none.
 
-use gpui_kit::component::input::{Editor, EditorState};
+use crate::ui::editor::{Editor, EditorState};
 use serde_json::Value;
 
 use super::dock::Action;
@@ -605,7 +605,7 @@ impl ClusterView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(Editor::new(&editor).bordered(false).h_full())
+                    .child(Editor::new(&editor))
                     .into_any_element()
             }
             Some(preview) => {

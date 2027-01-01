@@ -19,6 +19,7 @@ pub mod chat;
 pub mod checkbox;
 pub mod code;
 pub mod command;
+pub mod editor;
 pub mod fold;
 pub mod icon;
 pub mod input;
@@ -63,6 +64,7 @@ pub fn bind_keys(cx: &mut App) {
     popover::bind_keys(cx);
     select::bind_keys(cx);
     command::bind_keys(cx);
+    editor::bind_keys(cx);
     markdown::bind_keys(cx);
     table::bind_keys(cx);
 }

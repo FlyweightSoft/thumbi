@@ -12,6 +12,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 /// Typing with no longer a pause than this is undone in one go.
 const ONE_GO: Duration = Duration::from_secs(1);
 const MOST_UNDOS: usize = 200;
+/// (Each keeps its whole text: of a big one, fewer.)
+const MOST_BYTES: usize = 64 << 20;
 
 /// What a change was, as only the same kind is undone together.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,9 +113,9 @@ impl Edit {
             });
         if !goes_on {
             self.undo.push(self.now());
-            if self.undo.len() > MOST_UNDOS {
-                self.undo.remove(0);
-            }
+            let most = (MOST_BYTES / self.text.len().max(1)).clamp(10, MOST_UNDOS);
+            let over = self.undo.len().saturating_sub(most);
+            self.undo.drain(..over);
         }
         self.redo.clear();
         self.marked = None;
@@ -245,7 +247,9 @@ impl Edit {
         let end = self.text[at..]
             .find('\n')
             .map_or(self.text.len(), |ix| at + ix);
-        start..end
+        // (A line end of Windows is two characters, and one to a reader.)
+        let whole = self.text[start..end].ends_with('\r') && end < self.text.len();
+        start..end - usize::from(whole)
     }
 
     /// Offsets as the system counts them, in UTF-16.
@@ -369,6 +373,10 @@ mod tests {
         assert_eq!(e.line(3), 0..3);
         assert_eq!(e.line(4), 4..4);
         assert_eq!(e.line(10), 5..10);
+        let mut e = with("a\r\nb");
+        assert_eq!(e.line(0), 0..1);
+        e.go(2, false);
+        assert_eq!(e.head(), 1);
     }
 
     #[test]

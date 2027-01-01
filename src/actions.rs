@@ -271,14 +271,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TypePickConfirm, Some("TypePicker > Input")),
         // ⌘S commits every pending grid / structure / sidebar change.
         KeyBinding::new("secondary-s", SaveChanges, Some("ThumbiApp")),
-        KeyBinding::new(
-            "secondary-z",
-            gpui_kit::component::input::Undo,
-            Some("ThumbiApp"),
-        ),
+        KeyBinding::new("secondary-z", crate::ui::input::Undo, Some("ThumbiApp")),
         KeyBinding::new(
             "secondary-shift-z",
-            gpui_kit::component::input::Redo,
+            crate::ui::input::Redo,
             Some("ThumbiApp"),
         ),
         KeyBinding::new("secondary-q", Quit, None),

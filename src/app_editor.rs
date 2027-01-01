@@ -1,7 +1,7 @@
 //! SQL editor commands: line / block comment toggles, case transforms and
 //! the text size (grid + editor) up / down.
 
-use gpui_kit::component::input::EditorState;
+use crate::ui::editor::EditorState;
 
 use super::*;
 
@@ -137,7 +137,7 @@ impl ThumbiApp {
         }
         editor.update(cx, |st, cx| {
             let sel = st.selected_range();
-            let new = transform(&st.selected_text().to_string(), how);
+            let new = transform(st.selected_text(), how);
             st.replace(new.clone(), window, cx);
             st.set_selected_range(sel.start..sel.start + new.len(), cx);
         });

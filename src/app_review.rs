@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::Copy;
 use crate::ui::input::InputEvent;
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::input::Copy;
 
 use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
 use crate::github::review::{self as said_back, Event};
