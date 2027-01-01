@@ -1,7 +1,7 @@
 //! Type-aware in-cell editors, shared by the table grid and
 //! editable SQL results:
 //!
-//! - `bool` and enum columns → kit `Select` (values + `NULL` when nullable)
+//! - `bool` and enum columns → a select list (values + `NULL` when nullable)
 //! - `date` / `timestamp[tz]` → kit `DatePicker`; a timestamp keeps its
 //!   original time-of-day + zone, only the date part changes
 //! - everything else → a plain text `Input`
@@ -12,14 +12,13 @@
 
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
+use crate::ui::select::{Chosen, Select, SelectState};
 use chrono::NaiveDate;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -43,12 +42,7 @@ pub enum EditValue {
 
 enum Widget {
     Text(Entity<InputState>),
-    /// `picked` holds the value from the Select's `Confirm` event (the
-    /// state's own selection isn't updated yet when the event fires).
-    Choice {
-        state: Entity<SelectState<Vec<SharedString>>>,
-        picked: std::rc::Rc<std::cell::RefCell<Option<Option<SharedString>>>>,
-    },
+    Choice(Entity<SelectState>),
     /// Date / timestamp: ONE text field with the whole value (typed or
     /// picked) and a calendar button whose popover holds the month view and,
     /// for timestamps, an `HH:MM:SS` field. Both write into `input`.
@@ -126,31 +120,28 @@ impl CellEditor {
             } else {
                 items.iter().position(|i| i.as_ref() == text)
             };
-            let state =
-                cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx));
-            let picked = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let sink = picked.clone();
+            let state = cx.new(|cx| SelectState::new(items, selected, cx));
             let sub = cx.subscribe_in(
                 &state,
                 window,
-                move |table: &mut TableState<T>,
-                      _,
-                      ev: &SelectEvent<Vec<SharedString>>,
-                      window,
-                      cx| {
-                    let SelectEvent::Confirm(value) = ev;
-                    *sink.borrow_mut() = Some(value.clone());
+                move |table: &mut TableState<T>, _, _: &Chosen, window, cx| {
                     table.delegate_mut().commit_edit(cx);
                     table.focus_handle(cx).focus(window, cx);
                     cx.notify();
                 },
             );
-            state.update(cx, |st, cx| st.open_menu(window, cx));
+            // From the table, so that is where the focus returns to. (Until now
+            // it may be in the cell edited before, which is going away.)
+            let list = state.clone();
+            cx.defer_in(window, move |table, window, cx| {
+                table.focus_handle(cx).focus(window, cx);
+                list.update(cx, |st, cx| st.open(window, cx));
+            });
             return Self {
                 row,
                 col,
                 right,
-                widget: Widget::Choice { state, picked },
+                widget: Widget::Choice(state),
                 _subs: vec![sub],
             };
         }
@@ -305,16 +296,10 @@ impl CellEditor {
     pub fn value(&self, cx: &App) -> Option<EditValue> {
         match &self.widget {
             Widget::Text(input) => Some(EditValue::Text(input.read(cx).value().to_string())),
-            Widget::Choice { state, picked } => {
-                let value = match picked.borrow().clone() {
-                    Some(v) => v?,
-                    None => state.read(cx).selected_value()?.clone(),
-                };
-                match value.as_ref() {
-                    NULL_LABEL => Some(EditValue::Null),
-                    v => Some(EditValue::Text(v.to_string())),
-                }
-            }
+            Widget::Choice(state) => match state.read(cx).value()?.as_ref() {
+                NULL_LABEL => Some(EditValue::Null),
+                v => Some(EditValue::Text(v.to_string())),
+            },
             Widget::DateTime { input, .. } => {
                 let v = input.read(cx).value().trim().to_string();
                 Some(if v.is_empty() {
@@ -337,15 +322,15 @@ impl CellEditor {
                 .text_size(px(crate::settings::table_text()))
                 .font_family(crate::settings::table_font())
                 .into_any_element(),
-            Widget::Choice { state, .. } => Select::new(state)
+            Widget::Choice(state) => Select::new(state)
                 // Menu rows at a readable size; the trigger text follows the
                 // table font below.
                 .small()
-                .appearance(false)
+                .bare()
                 .w_full()
                 .text_size(px(crate::settings::table_text()))
                 .font_family(crate::settings::table_font())
-                .menu_width(px(200.))
+                .list_width(px(200.))
                 .into_any_element(),
             Widget::DateTime {
                 input,
@@ -490,6 +475,9 @@ pub fn invalid_for(sql_type: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{EditValue, change_for, invalid_for, split_date, split_time};
+    use gpui::prelude::*;
+    use gpui::{Focusable as _, div, px};
+    use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 
     #[test]
     fn numeric_columns_reject_text() {
@@ -564,5 +552,100 @@ mod tests {
             .is_none()
         );
         assert!(change_for(crate::engine::Dialect::Postgres, None, Some(&orig)).is_none());
+    }
+
+    /// A table of one cell, which may be true, false or NULL.
+    struct OneCell {
+        editor: Option<super::CellEditor>,
+        saved: Option<EditValue>,
+    }
+
+    impl super::CellEditHost for OneCell {
+        fn commit_edit(&mut self, cx: &mut gpui::Context<TableState<Self>>) {
+            self.saved = self.editor.take().and_then(|e| e.value(cx));
+        }
+    }
+
+    impl TableDelegate for OneCell {
+        fn columns_count(&self, _: &gpui::App) -> usize {
+            1
+        }
+        fn rows_count(&self, _: &gpui::App) -> usize {
+            1
+        }
+        fn column(&self, _: usize, _: &gpui::App) -> Column {
+            Column::new("active", "active").width(px(200.))
+        }
+        fn render_td(
+            &mut self,
+            _: usize,
+            _: usize,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<TableState<Self>>,
+        ) -> impl IntoElement {
+            div().children(self.editor.as_ref().map(|e| e.render()))
+        }
+    }
+
+    struct Page(gpui::Entity<TableState<OneCell>>, gpui::FocusHandle);
+
+    impl gpui::Render for Page {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().size_full().child(DataTable::new(&self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn a_list_in_a_cell_gives_the_keyboard_back_to_the_table(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::bind_keys(cx);
+        });
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let cell = OneCell {
+                editor: None,
+                saved: None,
+            };
+            let table = cx.new(|cx| TableState::new(cell, window, cx));
+            Page(table, cx.focus_handle())
+        });
+        let table = page.read_with(cx, |p, _| p.0.clone());
+        let meta = crate::db::GridColumnMeta {
+            name: "active".into(),
+            pg_type: "bool".into(),
+            sql_type: "boolean".into(),
+            nullable: true,
+            default: None,
+            comment: None,
+            is_pk: false,
+            foreign_key: None,
+            enum_values: Vec::new(),
+        };
+        let dialect = crate::engine::Engine::Sqlite.dialect();
+        for (key, saves) in [("escape", false), ("enter", true)] {
+            cx.update(|window, cx| {
+                // The focus is in something that is not drawn any more.
+                page.read(cx).1.clone().focus(window, cx);
+                table.update(cx, |t, cx| {
+                    let editor =
+                        super::CellEditor::new(dialect, 0, 0, Some(&meta), None, window, cx);
+                    t.delegate_mut().editor = Some(editor);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            crate::ui::testing::press(key, cx);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let t = table.read(cx);
+                assert!(t.focus_handle(cx).is_focused(window), "{key}");
+                let saved = matches!(t.delegate().saved, Some(EditValue::Null));
+                assert_eq!(saved, saves, "{key}");
+            });
+        }
     }
 }

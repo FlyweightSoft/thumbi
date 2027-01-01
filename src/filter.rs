@@ -6,10 +6,8 @@
 //! rows are AND-ed. Identifiers are quoted and values travel as bind params
 //! cast to the column's SQL type, so typed values never become SQL.
 
-use gpui_kit::component::IndexPath;
+use crate::ui::select::SelectState;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::SelectState;
 use gpui_kit::*;
 
 use crate::db::{GridColumnMeta, WhereClause};
@@ -245,8 +243,8 @@ pub struct FilterRow {
     pub op: FilterOp,
     pub value: Entity<InputState>,
     /// Items: "Raw SQL", then the columns.
-    pub column_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    pub op_select: Entity<SelectState<Vec<SharedString>>>,
+    pub column_select: Entity<SelectState>,
+    pub op_select: Entity<SelectState>,
 }
 
 impl FilterRow {
@@ -266,21 +264,20 @@ impl FilterRow {
             .chain(names.iter().map(|c| SharedString::from(c.clone())))
             .collect();
         let picked_name = column.and_then(|c| columns.get(c));
-        let selected = Some(IndexPath::new(
+        let selected = Some(
             picked_name
                 .and_then(|n| names.iter().position(|x| x == n))
                 .map_or(0, |i| i + 1),
-        ));
+        );
         let op = FilterOp::ALL
             .into_iter()
             .find(|o| o.label() == prefs.filter_default_operator)
             .unwrap_or(FilterOp::Eq);
-        let column_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(items), selected, window, cx).searchable(true)
-        });
+        let column_select =
+            cx.new(|cx| SelectState::new(items, selected, cx).searchable(window, cx));
         let ops: Vec<SharedString> = FilterOp::ALL.iter().map(|o| o.label().into()).collect();
         let op_ix = FilterOp::ALL.iter().position(|o| *o == op).unwrap_or(0);
-        let op_select = cx.new(|cx| SelectState::new(ops, Some(IndexPath::new(op_ix)), window, cx));
+        let op_select = cx.new(|cx| SelectState::new(ops, Some(op_ix), cx));
         Self {
             enabled: prefs.filter_default_enabled,
             column,
@@ -303,7 +300,7 @@ impl FilterRow {
     }
 
     /// Point the pickers at `column` / `op` (quick filters set them directly).
-    pub fn sync_pickers(&self, columns: &[String], window: &mut Window, cx: &mut App) {
+    pub fn sync_pickers(&self, columns: &[String], cx: &mut App) {
         let name: SharedString = self
             .column
             .and_then(|c| columns.get(c))
@@ -311,10 +308,9 @@ impl FilterRow {
             .unwrap_or_else(|| "Raw SQL".into())
             .into();
         self.column_select
-            .update(cx, |s, cx| s.set_selected_value(&name, window, cx));
+            .update(cx, |s, cx| s.set_value(&name, cx));
         let op: SharedString = self.op.label().into();
-        self.op_select
-            .update(cx, |s, cx| s.set_selected_value(&op, window, cx));
+        self.op_select.update(cx, |s, cx| s.set_value(&op, cx));
     }
 
     pub fn spec(&self, cx: &App) -> FilterSpec {

@@ -6,11 +6,10 @@ use crate::theme::TextCaption as _;
 use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
 use crate::ui::menu::PopupMenuItem;
-use gpui_kit::component::IndexPath;
+use crate::ui::select::{Chosen, Select, SelectState};
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -49,11 +48,11 @@ pub struct ConnDialog {
     opened: db::SavedConnection,
     form: ConnectionForm,
     focus: FocusHandle,
-    /// Tag picker (kit Select): "none" + the environment tags.
-    tag_select: Entity<SelectState<Vec<SharedString>>>,
-    ssl_select: Entity<SelectState<Vec<SharedString>>>,
+    /// Tag picker (a select list): "none" + the environment tags.
+    tag_select: Entity<SelectState>,
+    ssl_select: Entity<SelectState>,
     /// Connection-list group ("No group" + existing groups).
-    group_select: Entity<SelectState<Vec<SharedString>>>,
+    group_select: Entity<SelectState>,
     /// New connection: the engine grid is shown first (the form after a pick).
     choosing: bool,
     /// Highlighted engine in the grid.
@@ -204,16 +203,12 @@ impl ConnDialog {
             .and_then(|t| db::ConnTag::ALL.iter().position(|x| *x == t))
             .map(|i| i + 1)
             .unwrap_or(0);
-        let tag_select =
-            cx.new(|cx| SelectState::new(items, Some(IndexPath::new(selected)), window, cx));
-        let sub = cx.subscribe(
-            &tag_select,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                this.form.tag = value.as_deref().and_then(db::ConnTag::from_label);
-                cx.notify();
-            },
-        );
+        let tag_select = cx.new(|cx| SelectState::new(items, Some(selected), cx));
+        let sub = cx.subscribe(&tag_select, |this, _, ev: &Chosen, cx| {
+            let Chosen(value) = ev;
+            this.form.tag = db::ConnTag::from_label(value);
+            cx.notify();
+        });
         // SSL mode.
         let ssl_items: Vec<SharedString> = SslMode::all()
             .iter()
@@ -223,21 +218,17 @@ impl ConnDialog {
             .iter()
             .position(|m| *m == form.ssl)
             .unwrap_or(1);
-        let ssl_select =
-            cx.new(|cx| SelectState::new(ssl_items, Some(IndexPath::new(ssl_ix)), window, cx));
-        let ssl_sub = cx.subscribe(
-            &ssl_select,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                if let Some(m) = SslMode::all()
-                    .into_iter()
-                    .find(|m| value.as_deref() == Some(ssl_label(*m)))
-                {
-                    this.form.ssl = m;
-                }
-                cx.notify();
-            },
-        );
+        let ssl_select = cx.new(|cx| SelectState::new(ssl_items, Some(ssl_ix), cx));
+        let ssl_sub = cx.subscribe(&ssl_select, |this, _, ev: &Chosen, cx| {
+            let Chosen(value) = ev;
+            if let Some(m) = SslMode::all()
+                .into_iter()
+                .find(|m| value.as_ref() == ssl_label(*m))
+            {
+                this.form.ssl = m;
+            }
+            cx.notify();
+        });
         // Group: existing groups (incl. empty ones) + the profile's own.
         let current_group = ConnectionForm::text(&form.folder, cx).trim().to_string();
         let mut groups = db::load_groups();
@@ -253,24 +244,19 @@ impl ConnDialog {
             .iter()
             .position(|g| !current_group.is_empty() && g.as_ref() == current_group)
             .unwrap_or(0);
-        let group_select =
-            cx.new(|cx| SelectState::new(group_items, Some(IndexPath::new(group_ix)), window, cx));
-        let group_sub = cx.subscribe_in(
-            &group_select,
-            window,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                let v = value
-                    .as_deref()
-                    .filter(|v| *v != NO_GROUP)
-                    .unwrap_or("")
-                    .to_string();
+        let group_select = cx.new(|cx| SelectState::new(group_items, Some(group_ix), cx));
+        let group_sub =
+            cx.subscribe_in(&group_select, window, |this, _, ev: &Chosen, window, cx| {
+                let Chosen(value) = ev;
+                let v = match value.as_ref() {
+                    NO_GROUP => String::new(),
+                    group => group.to_string(),
+                };
                 this.form
                     .folder
                     .update(cx, |s, cx| s.set_value(v, window, cx));
                 cx.notify();
-            },
-        );
+            });
         let choosing = form.editing.is_none() && ConnectionForm::text(&form.name, cx).is_empty();
         let picked = form.engine;
         let mut subs = vec![sub, ssl_sub, group_sub];

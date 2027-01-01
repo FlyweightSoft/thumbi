@@ -75,6 +75,7 @@ fn corner(
 pub struct Placed {
     panel: AnyElement,
     side: Side,
+    wide: bool,
     parent_at: Option<Rc<Cell<Bounds<Pixels>>>>,
     panel_at: Option<Rc<Cell<Bounds<Pixels>>>>,
 }
@@ -84,9 +85,16 @@ impl Placed {
         Self {
             panel: panel.into_any_element(),
             side,
+            wide: false,
             parent_at: None,
             panel_at: None,
         }
+    }
+
+    /// The panel has its parent's width to fill, not only its own.
+    pub fn parent_wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 
     /// Keep where the parent was drawn.
@@ -150,7 +158,11 @@ impl Element for Placed {
         cx: &mut App,
     ) {
         let mut panel = std::mem::replace(&mut self.panel, gpui::Empty.into_any_element());
-        let free = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        let width = match self.wide {
+            true => AvailableSpace::Definite(parent.size.width),
+            false => AvailableSpace::MaxContent,
+        };
+        let free = size(width, AvailableSpace::MaxContent);
         let size = panel.layout_as_root(free, window, cx);
         let origin = corner(self.side, parent, size, window.viewport_size());
         if let Some(at) = &self.parent_at {

@@ -9,13 +9,12 @@ use std::rc::Rc;
 
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
+use crate::ui::select::{Chosen, Select, SelectState};
 use anyhow::Result;
-use gpui_kit::component::IndexPath;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{
     CompletionProvider, Editor, EditorState, InputEvent, InputState, Rope, Textarea, TextareaState,
 };
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
 
 use crate::cell_edit::{NULL_LABEL, choices, is_date_type, replace_parts, split_date, split_time};
@@ -31,7 +30,7 @@ pub(super) enum FieldInput {
     Text(Entity<TextareaState>),
     Json(Entity<EditorState>),
     /// bool / enum: the grid's value list (+ NULL when nullable).
-    Choice(Entity<SelectState<Vec<SharedString>>>),
+    Choice(Entity<SelectState>),
     /// date / timestamp: the value plus a calendar (and a time field).
     DateTime {
         input: Entity<InputState>,
@@ -245,20 +244,16 @@ impl ThumbiApp {
                 } else {
                     items.iter().position(|i| i.as_ref() == text)
                 };
-                let st =
-                    cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx));
-                subs.push(cx.subscribe_here(
-                    &st,
-                    window,
-                    move |this, _, ev: &SelectEvent<Vec<SharedString>>, _, cx| {
-                        let SelectEvent::Confirm(value) = ev;
-                        match value.as_ref().map(|v| v.as_ref()) {
-                            Some(NULL_LABEL) => this.set_detail_null(col, cx),
-                            Some(v) => this.commit_detail_field(col, v.to_string(), cx),
-                            None => {}
+                let st = cx.new(|cx| SelectState::new(items, selected, cx));
+                subs.push(
+                    cx.subscribe_here(&st, window, move |this, _, ev: &Chosen, _, cx| {
+                        let Chosen(value) = ev;
+                        match value.as_ref() {
+                            NULL_LABEL => this.set_detail_null(col, cx),
+                            v => this.commit_detail_field(col, v.to_string(), cx),
                         }
-                    },
-                ));
+                    }),
+                );
                 FieldInput::Choice(st)
             } else if is_date_type(Some(m)) {
                 let with_time = m.pg_type != "date";

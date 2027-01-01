@@ -20,10 +20,11 @@ mod look;
 pub mod menu;
 pub mod place;
 pub mod popover;
+pub mod select;
 pub mod spinner;
 pub mod switch;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub mod tooltip;
 
 use crate::ui::button::Button;
@@ -37,11 +38,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
-/// The keys of menus and popovers. After every other binding: of two that
+/// The keys of menus, popovers and select lists. After every other binding: of two that
 /// fit, GPUI takes the later one.
 pub fn bind_keys(cx: &mut App) {
     menu::bind_keys(cx);
     popover::bind_keys(cx);
+    select::bind_keys(cx);
 }
 
 /// The app's own colour, washed over headers that belong to no connection.

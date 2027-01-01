@@ -7,14 +7,13 @@
 
 use std::sync::{LazyLock, RwLock};
 
+use crate::ui::select::{Chosen, Select, SelectState};
 use crate::ui::switch::Switch;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::setting::{
     NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Root, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, TitleBar};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
@@ -651,7 +650,7 @@ pub fn toggle_group_collapsed(cx: &mut App, name: &str) {
 struct OpenSettings(Option<AnyWindowHandle>);
 impl Global for OpenSettings {}
 
-type FontSelect = Entity<SelectState<SearchableVec<SharedString>>>;
+type FontSelect = Entity<SelectState>;
 
 pub struct SettingsWindow {
     focus: FocusHandle,
@@ -712,25 +711,12 @@ impl SettingsWindow {
         let p = get();
         let mut picker = |current: &str, set: fn(&mut Prefs, String)| {
             let ix = fonts.iter().position(|f| f.as_ref() == current);
-            let state = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(fonts.clone()),
-                    ix.map(IndexPath::new),
-                    window,
-                    cx,
-                )
-                .searchable(true)
+            let state = cx.new(|cx| SelectState::new(fonts.clone(), ix, cx).searchable(window, cx));
+            let sub = cx.subscribe(&state, move |_, _, ev: &Chosen, cx| {
+                let Chosen(v) = ev;
+                let v = v.to_string();
+                update(cx, |p| set(p, v));
             });
-            let sub = cx.subscribe(
-                &state,
-                move |_, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                    let SelectEvent::Confirm(Some(v)) = ev else {
-                        return;
-                    };
-                    let v = v.to_string();
-                    update(cx, |p| set(p, v));
-                },
-            );
             (state, sub)
         };
         let (ui_font, s1) = picker(&p.ui_font_family, |p, v| p.ui_font_family = v);
@@ -776,12 +762,10 @@ impl SettingsWindow {
         SettingField::render(move |_, _, _| Select::new(&render_state).small().w(px(200.)))
             .on_reset(
                 move |_| *family(&mut (*get()).clone()) != dirty_default,
-                move |window, cx| {
+                move |_, cx| {
                     let v = default.clone();
                     update(cx, |p| *family(p) = v.clone());
-                    reset_state.update(cx, |s, cx| {
-                        s.set_selected_value(&SharedString::from(v), window, cx)
-                    });
+                    reset_state.update(cx, |s, cx| s.set_value(&v, cx));
                 },
             )
     }

@@ -6,9 +6,8 @@ use crate::ui::checkbox::Checkbox;
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
+use crate::ui::select::{Chosen, Select};
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{Select, SelectEvent};
 
 use super::*;
 
@@ -389,10 +388,8 @@ impl ThumbiApp {
         let col_sub = cx.subscribe_here(
             &row.column_select,
             window,
-            move |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(Some(v)) = ev else {
-                    return;
-                };
+            move |this, _, ev: &Chosen, window, cx| {
+                let Chosen(v) = ev;
                 if let Some(tab) = this.grid_tab_mut(ix)
                     && let Some(r) = tab
                         .filters
@@ -410,10 +407,8 @@ impl ThumbiApp {
         let op_sub = cx.subscribe_here(
             &row.op_select,
             window,
-            move |this, _, ev: &SelectEvent<Vec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(Some(v)) = ev else {
-                    return;
-                };
+            move |this, _, ev: &Chosen, window, cx| {
+                let Chosen(v) = ev;
                 if let Some(tab) = this.grid_tab_mut(ix)
                     && let Some(r) = tab
                         .filters
@@ -687,7 +682,7 @@ impl ThumbiApp {
         {
             row.column = Some(col_ix);
             row.op = op;
-            row.sync_pickers(&columns, window, cx);
+            row.sync_pickers(&columns, cx);
             let input = row.value.clone();
             input.update(cx, |s, cx| s.set_value(value, window, cx));
         }
@@ -1493,7 +1488,7 @@ impl ThumbiApp {
                         .and_then(|t| t.filters.rows.get(r))
                         .map(|r| r.column_select.clone())
                 {
-                    sel.update(cx, |s, cx| s.open_menu(w, cx));
+                    sel.update(cx, |s, cx| s.open(w, cx));
                 }
             }))
             .on_action(cx.listener(move |this, _: &FilterOperators, w, cx| {
@@ -1503,7 +1498,7 @@ impl ThumbiApp {
                         .and_then(|t| t.filters.rows.get(r))
                         .map(|r| r.op_select.clone())
                 {
-                    sel.update(cx, |s, cx| s.open_menu(w, cx));
+                    sel.update(cx, |s, cx| s.open(w, cx));
                 }
             }))
             .on_action(cx.listener(move |this, _: &FilterToggle, w, cx| {
@@ -1532,8 +1527,8 @@ impl ThumbiApp {
             .border_color(border)
             .bg(t.colors.title_bar);
         for (row_ix, row) in tab.filters.rows.iter().enumerate() {
-            let column_menu = Select::new(&row.column_select).small().menu_width(px(240.));
-            let op_menu = Select::new(&row.op_select).small().menu_width(px(160.));
+            let column_menu = Select::new(&row.column_select).small().list_width(px(240.));
+            let op_menu = Select::new(&row.op_select).small().list_width(px(160.));
             let enabled = row.enabled;
             bar = bar.child(
                 div()
