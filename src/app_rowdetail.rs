@@ -7,12 +7,12 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::ui::calendar::{Calendar, Picked};
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select, SelectState};
 use anyhow::Result;
-use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{
     CompletionProvider, Editor, EditorState, InputEvent as EditorEvent, Rope,
 };
@@ -35,7 +35,7 @@ pub(super) enum FieldInput {
     /// date / timestamp: the value plus a calendar (and a time field).
     DateTime {
         input: Entity<InputState>,
-        calendar: Entity<CalendarState>,
+        calendar: Entity<Calendar>,
         time: Option<Entity<InputState>>,
     },
 }
@@ -293,23 +293,13 @@ impl ThumbiApp {
                         }
                     },
                 ));
-                let calendar = cx.new(|cx| {
-                    let mut c = CalendarState::new(window, cx);
-                    if let Some(d) = date {
-                        c.set_date(d, window, cx);
-                    }
-                    c
-                });
+                let calendar = cx.new(|cx| Calendar::new(date, cx));
                 // A picked day rewrites the date part (and saves it).
                 let target = input.clone();
                 subs.push(cx.subscribe_here(
                     &calendar,
                     window,
-                    move |this, _, ev: &CalendarEvent, window, cx| {
-                        let CalendarEvent::Selected(Date::Single(Some(d))) = ev else {
-                            return;
-                        };
-                        let d = *d;
+                    move |this, _, &Picked(d): &Picked, window, cx| {
                         let v = replace_parts(&target.read(cx).value(), Some(d), None, with_time);
                         target.update(cx, |st, cx| st.set_value(v.clone(), window, cx));
                         this.commit_detail_field(col, v, cx);
@@ -660,7 +650,7 @@ impl ThumbiApp {
                                                     .flex()
                                                     .flex_col()
                                                     .gap_2()
-                                                    .child(Calendar::new(&cal))
+                                                    .child(cal.clone())
                                                     .when_some(time.clone(), |d, t| {
                                                         d.child(
                                                             div()

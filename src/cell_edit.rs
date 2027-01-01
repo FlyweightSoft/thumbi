@@ -10,6 +10,7 @@
 //! input commits on Enter or blur. The host delegate implements
 //! [`CellEditHost`] so the widgets' events can reach its `commit_edit`.
 
+use crate::ui::calendar::{Calendar, Picked};
 use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
@@ -19,7 +20,6 @@ use crate::ui::theme::ActiveTheme as _;
 use chrono::NaiveDate;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::table::{TableDelegate, TableState};
 use serde_json::Value;
 
@@ -47,7 +47,7 @@ enum Widget {
     /// for timestamps, an `HH:MM:SS` field. Both write into `input`.
     DateTime {
         input: Entity<InputState>,
-        calendar: Entity<CalendarState>,
+        calendar: Entity<Calendar>,
         time: Option<Entity<InputState>>,
     },
 }
@@ -168,13 +168,7 @@ impl CellEditor {
                 st.set_value(shown, window, cx);
                 st
             });
-            let calendar = cx.new(|cx| {
-                let mut c = CalendarState::new(window, cx);
-                if let Some(d) = date {
-                    c.set_date(d, window, cx);
-                }
-                c
-            });
+            let calendar = cx.new(|cx| Calendar::new(date, cx));
             let mut subs = Vec::new();
             let enter_commits = |table: &mut TableState<T>,
                                  _: &Entity<InputState>,
@@ -193,11 +187,7 @@ impl CellEditor {
             subs.push(cx.subscribe_in(
                 &calendar,
                 window,
-                move |table: &mut TableState<T>, _, ev: &CalendarEvent, window, cx| {
-                    let CalendarEvent::Selected(Date::Single(Some(d))) = ev else {
-                        return;
-                    };
-                    let d = *d;
+                move |table: &mut TableState<T>, _, &Picked(d): &Picked, window, cx| {
                     target.update(cx, |st, cx| {
                         let v = replace_parts(&st.value(), Some(d), None, with_time);
                         st.set_value(v, window, cx);
@@ -369,7 +359,7 @@ impl CellEditor {
                                 .flex()
                                 .flex_col()
                                 .gap_2()
-                                .child(Calendar::new(&cal))
+                                .child(cal.clone())
                                 .when_some(time.clone(), |this, t| {
                                     this.child(
                                         div()

@@ -1,15 +1,13 @@
 //! Command palette (cmd+shift+p) + table quick-open (cmd+p).
 //!
-//! Built on gpui-kit's `Command` component (verified:
-//! component-0.6.6/src/command/{command,item,state}.rs). The palette dispatches
-//! nothing by itself here — items carry no `Action`; `on_confirm` maps the
-//! confirmed row back to a `RunFn` on the app of the window it is in.
+//! Both are a [`CommandList`]: it tells which row was picked, and that is
+//! mapped back to a `RunFn` on the app of the window it is in.
 
 use crate::ui::SheetIn as _;
+use crate::ui::command::{CommandItem, CommandList};
 use crate::ui::icon::IconName;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
 
 use crate::actions::*;
 use crate::app::{TableRef, ThumbiApp};
@@ -27,8 +25,7 @@ pub enum PaletteMode {
     Tabs,
 }
 
-/// What a confirmed palette row runs. Rows that carry an `Action` get a
-/// no-op here (the kit dispatches the action itself and shows its binding).
+/// What a confirmed palette row runs.
 pub type RunFn = std::rc::Rc<dyn Fn(&mut ThumbiApp, &mut Window, &mut Context<ThumbiApp>)>;
 
 /// Snapshot of app state the palette needs to build dynamic rows.
@@ -53,50 +50,29 @@ pub struct PaletteContext {
 
 pub struct PaletteOverlay {
     pub mode: PaletteMode,
-    pub state: Entity<CommandState>,
+    pub list: Entity<CommandList>,
     pub table_rows: Vec<TableRef>,
-    /// Databases / Connections modes: the names listed, in order.
+    /// Databases mode: the names listed, in order.
     pub names: Vec<String>,
-    /// Connections mode: their ids, as the names.
+    /// Connections mode: their ids.
     pub ids: Vec<String>,
-    /// The rows, built once per open / mode (not on every frame).
-    pub items: std::cell::RefCell<Option<(PaletteMode, Vec<CommandItem>)>>,
-}
-
-impl PaletteOverlay {
-    pub fn open(mode: PaletteMode, window: &mut Window, cx: &mut Context<ThumbiApp>) -> Self {
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let handle = state.read(cx).focus_handle(cx);
-        handle.focus(window, cx);
-        Self {
-            mode,
-            state,
-            table_rows: Vec::new(),
-            items: Default::default(),
-            names: Vec::new(),
-            ids: Vec::new(),
-        }
-    }
 }
 
 /// Command-palette rows. Static commands
-/// carry their `Action`, so the kit renders the live keybinding next to
+/// carry their `Action`, whose live keybinding shows next to
 /// them; dynamic rows (switch database / schema / connection) run closures.
 /// Returns (items, runs) in the same order.
 pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
     let ctx = app.palette_context();
     let mut items = Vec::new();
     let mut runs: Vec<RunFn> = Vec::new();
-    let noop: RunFn = std::rc::Rc::new(|_, _, _| {});
     let mut action = |label: &str, icon: IconName, action: Box<dyn Action>, keywords: &[&str]| {
         items.push(
-            CommandItem::new()
-                .label(label.to_string())
-                .keywords(keywords.iter().map(|k| k.to_string()))
-                .icon(icon)
-                .action(action),
+            CommandItem::new(label.to_string(), icon)
+                .keywords(keywords.iter().copied())
+                .action(action.boxed_clone()),
         );
-        runs.push(noop.clone());
+        runs.push(dispatch(action));
     };
 
     // ---- connection ----
@@ -764,20 +740,13 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         ));
     }
     for (label, icon, run) in dynamic {
-        items.push(CommandItem::new().label(label).icon(icon));
+        items.push(CommandItem::new(label, icon));
         runs.push(run);
     }
     // ---- app ----
     let mut action = |label: &str, icon: IconName, action: Box<dyn Action>| {
-        items.push(
-            CommandItem::new()
-                .label(label.to_string())
-                .icon(icon)
-                .action(action),
-        );
-        runs.push(std::rc::Rc::new(
-            |_: &mut ThumbiApp, _: &mut Window, _: &mut Context<ThumbiApp>| {},
-        ));
+        items.push(CommandItem::new(label.to_string(), icon).action(action.boxed_clone()));
+        runs.push(dispatch(action));
     };
     action("app: settings", IconName::Settings, Box::new(OpenSettings));
     action(
@@ -796,87 +765,113 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
     (items, runs)
 }
 
+fn dispatch(action: Box<dyn Action>) -> RunFn {
+    std::rc::Rc::new(
+        move |_: &mut ThumbiApp, window: &mut Window, cx: &mut Context<ThumbiApp>| {
+            window.dispatch_action(action.boxed_clone(), cx)
+        },
+    )
+}
+
 /// Table rows for quick-open. Order matches `table_rows` stored on the overlay.
 pub fn table_items(tables: &[TableRef]) -> Vec<CommandItem> {
     tables
         .iter()
         .map(|t| {
-            // NOTE: CommandItem only takes monochrome `Icon`; the sidebar tree
-            // uses the full-color DbIcon set, the palette stays Lucide.
             let icon = match t.kind {
                 crate::app::TableKind::Table => IconName::Table,
                 crate::app::TableKind::View => IconName::Eye,
                 crate::app::TableKind::MaterializedView => IconName::Eye,
                 crate::app::TableKind::Function => IconName::Code,
             };
-            CommandItem::new()
-                .label(format!("{}.{}", t.schema, t.name))
-                .keywords([t.name.clone(), t.schema.clone(), t.kind.label().to_string()])
-                .icon(icon)
+            CommandItem::new(format!("{}.{}", t.schema, t.name), icon).keywords([t.kind.label()])
         })
         .collect()
 }
 
 /// Plain name rows (databases / connections); the current one is marked.
-fn name_items(names: &[String], icon: IconName, current: &str) -> Vec<CommandItem> {
+fn name_items(names: &[String], icon: IconName, current: Option<usize>) -> Vec<CommandItem> {
     names
         .iter()
-        .map(|n| {
-            let label = if n == current {
+        .enumerate()
+        .map(|(ix, n)| {
+            let label = if Some(ix) == current {
                 format!("{n}  (current)")
             } else {
                 n.clone()
             };
-            CommandItem::new()
-                .label(label)
-                .keywords([n.clone()])
-                .icon(icon)
+            CommandItem::new(label, icon)
         })
         .collect()
 }
 
 impl ThumbiApp {
+    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        let (mut table_rows, mut names, mut ids) = (Vec::new(), Vec::new(), Vec::new());
+        self.palette_runs.clear();
+        let (hint, items) = match mode {
+            PaletteMode::Commands => {
+                let (items, runs) = command_rows(self);
+                self.palette_runs = runs;
+                ("Type a command…", items)
+            }
+            PaletteMode::Tables => {
+                table_rows = self.tables.clone();
+                ("Search tables…", table_items(&table_rows))
+            }
+            PaletteMode::Databases => {
+                let ctx = self.palette_context();
+                names = ctx.databases;
+                let current = names.iter().position(|n| *n == ctx.current_database);
+                let items = name_items(&names, IconName::Database, current);
+                ("Open a database…", items)
+            }
+            PaletteMode::Connections => {
+                let ctx = self.palette_context();
+                let labels: Vec<String>;
+                (ids, labels) = ctx.saved.into_iter().unzip();
+                let current = ids.iter().position(|id| *id == ctx.active_connection);
+                let items = name_items(&labels, IconName::Server, current);
+                ("Open a connection…", items)
+            }
+            PaletteMode::Tabs => {
+                let labels = self.tab_labels();
+                ("Go to tab…", name_items(&labels, IconName::PanelTop, None))
+            }
+        };
+        let list = cx.new(|cx| {
+            CommandList::new(
+                hint,
+                items,
+                |row, window, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        this.palette_confirm(row, window, cx)
+                    });
+                },
+                |window, cx| {
+                    with_app(app_of(window, cx), cx, |this, cx| {
+                        this.close_palette(window, cx)
+                    });
+                },
+                window,
+                cx,
+            )
+        });
+        self.palette = Some(PaletteOverlay {
+            mode,
+            list,
+            table_rows,
+            names,
+            ids,
+        });
+        cx.notify();
+    }
+
     /// Render the floating palette overlay (top-centered,).
     pub fn render_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let overlay = self.palette.as_ref().expect("palette open");
         let elevated = cx.theme().popover;
         let border = cx.theme().border;
-
-        let placeholder = match overlay.mode {
-            PaletteMode::Commands => "Type a command…",
-            PaletteMode::Tables => "Search tables…",
-            PaletteMode::Databases => "Open a database…",
-            PaletteMode::Connections => "Open a connection…",
-            PaletteMode::Tabs => "Go to tab…",
-        };
-        let cached = overlay
-            .items
-            .borrow()
-            .as_ref()
-            .filter(|(m, _)| *m == overlay.mode)
-            .map(|(_, items)| items.clone());
-        let items = match cached {
-            Some(items) => items,
-            None => {
-                let items = match overlay.mode {
-                    PaletteMode::Commands => command_rows(self).0,
-                    PaletteMode::Tables => table_items(&overlay.table_rows),
-                    PaletteMode::Databases => name_items(
-                        &overlay.names,
-                        IconName::Database,
-                        &self.palette_context().current_database,
-                    ),
-                    PaletteMode::Connections => name_items(
-                        &overlay.names,
-                        IconName::Server,
-                        &self.palette_context().active_connection,
-                    ),
-                    PaletteMode::Tabs => name_items(&overlay.names, IconName::PanelTop, ""),
-                };
-                *overlay.items.borrow_mut() = Some((overlay.mode, items.clone()));
-                items
-            }
-        };
 
         div()
             // Full-window backdrop: a click outside the palette closes it.
@@ -913,21 +908,7 @@ impl ThumbiApp {
                     // Its top is a search box, so a grip above it is
                     // what the palette is dragged by.
                     .child(crate::ui::sheet_grip(cx))
-                    .child(
-                        Command::new(&overlay.state)
-                            .items(items)
-                            .placeholder(placeholder)
-                            .on_confirm(|path, window, cx| {
-                                with_app(app_of(window, cx), cx, |this, cx| {
-                                    this.palette_confirm(path.row, window, cx);
-                                });
-                            })
-                            .on_cancel(|window, cx| {
-                                with_app(app_of(window, cx), cx, |this, cx| {
-                                    this.close_palette(window, cx);
-                                });
-                            }),
-                    ),
+                    .child(overlay.list.clone()),
             )
             .sheet_in("palette-in")
     }

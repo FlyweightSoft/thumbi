@@ -2938,17 +2938,8 @@ impl ThumbiApp {
 
     // ---------- palette + actions ----------
 
-    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
-        // Runs must parallel the rendered command items — build and store together.
-        if mode == PaletteMode::Commands {
-            let (_, runs) = crate::palette::command_rows(self);
-            self.palette_runs = runs;
-        } else {
-            self.palette_runs.clear();
-        }
-        let overlay = PaletteOverlay::open(mode, window, cx);
-        self.palette = Some(overlay);
-        cx.notify();
+    pub(crate) fn tab_labels(&self) -> Vec<String> {
+        self.tabs.iter().map(|t| t.label()).collect()
     }
 
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3786,19 +3777,7 @@ impl ThumbiApp {
             self.close_palette(w, cx);
             return;
         }
-        let names = match mode {
-            PaletteMode::Databases => self.databases.clone(),
-            PaletteMode::Tabs => self.tabs.iter().map(|t| t.label()).collect(),
-            _ => self.connection_labels(),
-        };
-        let ids = self.form.saved.iter().map(|c| c.id.clone()).collect();
         self.open_palette(mode, w, cx);
-        if let Some(p) = self.palette.as_mut() {
-            p.names = names;
-            p.ids = ids;
-            *p.items.borrow_mut() = None;
-        }
-        cx.notify();
     }
 
     fn on_quick_open(&mut self, _: &QuickOpenTables, w: &mut Window, cx: &mut Context<Self>) {
@@ -3811,11 +3790,6 @@ impl ThumbiApp {
             return;
         }
         self.open_palette(PaletteMode::Tables, w, cx);
-        if let Some(p) = self.palette.as_mut() {
-            p.table_rows = self.tables.clone();
-            *p.items.borrow_mut() = None;
-        }
-        cx.notify();
     }
     fn on_close_overlay(&mut self, _: &CloseOverlay, w: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
@@ -5702,10 +5676,9 @@ impl Render for ThumbiApp {
                 self.migrate.is_some().then(|| self.render_migrate(cx)),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),
             )
-            // (Not deferred: the palette's command list dispatches its rows'
-            // actions through the regular element tree.)
             .when_some(
-                self.palette.is_some().then(|| self.render_palette(cx)),
+                (self.palette.is_some())
+                    .then(|| gpui::deferred(self.render_palette(cx)).with_priority(4)),
                 |this, p| this.child(p),
             )
             .when(self.users.is_some(), |this| {

@@ -14,7 +14,10 @@
 //! - sizes are [`zrem`], so they follow the Interface Size setting.
 
 pub mod button;
+pub mod calendar;
+pub mod chat;
 pub mod checkbox;
+pub mod command;
 pub mod fold;
 pub mod icon;
 pub mod input;
@@ -48,12 +51,13 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
-/// The keys of menus, popovers and select lists. After every other binding: of two that
+/// The keys of menus, popovers, select lists and the palette. After every other binding: of two that
 /// fit, GPUI takes the later one.
 pub fn bind_keys(cx: &mut App) {
     menu::bind_keys(cx);
     popover::bind_keys(cx);
     select::bind_keys(cx);
+    command::bind_keys(cx);
 }
 
 /// The app's own colour, washed over headers that belong to no connection.

@@ -3,11 +3,11 @@
 //! its SQL to the user in a query tab — running it stays with the user.
 //! Child module of `app`.
 
+use crate::ui::chat::{Chat, ChatState};
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenu;
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
-use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
 use serde_json::{Value, json};
 
@@ -37,7 +37,7 @@ pub struct AiPanel {
     pub width: f32,
     pub drag: Option<(f32, f32)>,
     pub thread: Option<Entity<AgentThread>>,
-    scroller: Option<Entity<MessageScrollerState>>,
+    scroller: Option<ChatState>,
     input: Option<Entity<InputState>>,
     pub agents: std::rc::Rc<Vec<AgentSpec>>,
     sessions: Vec<SessionSummary>,
@@ -389,7 +389,6 @@ impl ThumbiApp {
         };
         let _ = std::fs::create_dir_all(&cwd);
         let thread = cx.new(|cx| AgentThread::new(spec, mcp, cwd, cx));
-        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let sub = cx.subscribe(&thread, |this, _, ev: &ThreadEvent, cx| match ev {
             ThreadEvent::Changed => this.sync_ai_scroller(cx),
         });
@@ -405,7 +404,7 @@ impl ThumbiApp {
         self.ai._subs.push(sub);
         self.ai._subs.push(obs);
         self.ai.thread = Some(thread);
-        self.ai.scroller = Some(scroller);
+        self.ai.scroller = Some(ChatState::new());
         self.ai.sessions.clear();
     }
 
@@ -414,17 +413,9 @@ impl ThumbiApp {
             return;
         };
         let n = thread.read(cx).entries.len();
-        sc.update(cx, |s, cx| {
-            let have = s.item_count();
-            if n > have {
-                s.append(n - have, cx);
-            } else if n < have {
-                s.reset(n, cx);
-            }
-            // Streaming grows the last rows only (a tool call can update a
-            // few rows back): remeasure those, not the whole transcript.
-            s.remeasure_items(n.saturating_sub(4)..n, cx);
-        });
+        // Streaming grows the last rows only (a tool call can update a few
+        // rows back): measure those again, not the whole transcript.
+        sc.update(n, n.saturating_sub(4));
         cx.notify();
     }
 
@@ -843,6 +834,10 @@ impl ThumbiApp {
             return;
         }
         input.update(cx, |i, cx| i.set_value("", window, cx));
+        // (Scrolled up or not, you want to see your question answered.)
+        if let Some(scroller) = &self.ai.scroller {
+            scroller.to_end();
+        }
         let mut context = self.ai_context(cx);
         let labels: Vec<String> = attachments.iter().map(|a| a.label.clone()).collect();
         for (i, a) in attachments.iter().enumerate() {
@@ -1488,13 +1483,7 @@ impl ThumbiApp {
             _ => {
                 let Some(sc) = self.ai.scroller.clone() else { return div().into_any_element() };
                 let th = thread_e.clone();
-                MessageScroller::new("ai-messages", sc, move |ix, window, cx| render_entry(&th, ix, window, cx))
-                    .jump_button(true)
-                    .with_content_style(StyleRefinement::default().py(px(10.)))
-                    // Rows space themselves (tight between tool calls).
-                    .with_row_style(StyleRefinement::default().pb(px(0.)))
-                    .size_full()
-                    .into_any_element()
+                Chat::new(&sc, move |ix, window, cx| render_entry(&th, ix, window, cx)).into_any_element()
             }
         }
         };

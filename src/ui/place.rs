@@ -15,6 +15,11 @@ pub const MARGIN: Pixels = px(8.);
 /// Between a button and what opened from it.
 const GAP: Pixels = px(4.);
 
+/// What is drawn late is drawn in this order, wherever it is from: a panel
+/// that opens in a side panel (2), a dialog (4) or a message (5) has to come
+/// after them, or it is under them.
+const PRIORITY: usize = 10;
+
 /// Which side of its parent a panel opens on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -171,7 +176,7 @@ impl Element for Placed {
         if let Some(at) = &self.panel_at {
             at.set(Bounds { origin, size });
         }
-        window.defer_draw(panel, origin, 1, None);
+        window.defer_draw(panel, origin, PRIORITY, None);
     }
 
     fn paint(
