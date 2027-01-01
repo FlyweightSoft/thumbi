@@ -2,10 +2,11 @@
 //! Data/Structure switch, filter bar, pending sidebar drops/renames, Delete
 //! key and the ⌘S save that commits everything in one transaction.
 
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent};
 
@@ -28,7 +29,7 @@ pub(super) fn tip(
     keys: &'static str,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |w, cx| {
-        gpui_kit::component::tooltip::Tooltip::new(text)
+        crate::ui::tooltip::Tooltip::new(text)
             .key_binding(crate::kbd::tip(keys))
             .build(w, cx)
     }
@@ -1858,50 +1859,50 @@ impl ThumbiApp {
             .when(view == TabView::Data, |this| {
                 let t = cx.theme();
                 let (fg, muted) = (t.foreground, t.muted_foreground);
-                let settings = Popover::new("page-settings")
-                    .anchor(gpui_kit::Anchor::BottomRight)
-                    .trigger(
-                        Button::new("page-settings-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::SlidersHorizontal).size(px(14.)))
-                            .tooltip("Limit / offset"),
-                    )
-                    .content(move |_, _, _| {
-                        let (l, o) = (limit_in.clone(), offset_in.clone());
-                        let row = |label: &'static str, input: &Entity<InputState>| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().w(px(48.)).text_sm().text_color(fg).child(label))
-                                .child(div().w(px(140.)).child(Input::new(input).small()))
-                        };
+                let settings = Popover::new(
+                    "page-settings",
+                    Button::new("page-settings-btn")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::SlidersHorizontal).size(px(14.)))
+                        .tooltip("Limit / offset"),
+                )
+                .side(Side::Above { end: true })
+                .content(move |_, _| {
+                    let (l, o) = (limit_in.clone(), offset_in.clone());
+                    let row = |label: &'static str, input: &Entity<InputState>| {
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
                             .gap_2()
-                            .p_1()
-                            .child(row("Limit", &l))
-                            .child(row("Offset", &o))
-                            .child(
-                                Button::new("page-go")
-                                    .label("Go")
-                                    .small()
-                                    .w_full()
-                                    .on_click(move |_, window, cx| {
-                                        with_app(app_of(window, cx), cx, |this, cx| {
-                                            this.apply_page_inputs(ix, cx)
-                                        });
-                                    }),
-                            )
-                            .child(div().text_caption().text_color(muted).child(
-                                crate::kbd::rich_colored(
-                                    "[cmd-left] / [cmd-right] previous / next page",
-                                    muted,
-                                ),
-                            ))
-                    });
+                            .child(div().w(px(48.)).text_sm().text_color(fg).child(label))
+                            .child(div().w(px(140.)).child(Input::new(input).small()))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_1()
+                        .child(row("Limit", &l))
+                        .child(row("Offset", &o))
+                        .child(
+                            Button::new("page-go")
+                                .label("Go")
+                                .small()
+                                .w_full()
+                                .on_click(move |_, window, cx| {
+                                    with_app(app_of(window, cx), cx, |this, cx| {
+                                        this.apply_page_inputs(ix, cx)
+                                    });
+                                }),
+                        )
+                        .child(div().text_caption().text_color(muted).child(
+                            crate::kbd::rich_colored(
+                                "[cmd-left] / [cmd-right] previous / next page",
+                                muted,
+                            ),
+                        ))
+                });
                 this.child(
                     pill_frame("grid-filters", tab.filters.visible, cx)
                         .gap_1p5()
@@ -1924,7 +1925,7 @@ impl ThumbiApp {
                         .child(
                             icon_btn("page-prev", IconName::ChevronLeft, has_prev, cx)
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Previous page")
+                                    crate::ui::tooltip::Tooltip::new("Previous page")
                                         .key_binding(crate::kbd::tip("cmd-left"))
                                         .build(w, cx)
                                 })
@@ -1938,7 +1939,7 @@ impl ThumbiApp {
                         .child(
                             icon_btn("page-next", IconName::ChevronRight, has_next, cx)
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Next page")
+                                    crate::ui::tooltip::Tooltip::new("Next page")
                                         .key_binding(crate::kbd::tip("cmd-right"))
                                         .build(w, cx)
                                 })

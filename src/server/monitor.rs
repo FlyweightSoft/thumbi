@@ -4,10 +4,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::*;
 
 use super::live::{self, Live};

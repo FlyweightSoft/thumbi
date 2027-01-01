@@ -3,11 +3,11 @@
 //! its SQL to the user in a query tab — running it stays with the user.
 //! Child module of `app`.
 
-use gpui_kit::component::Selectable as _;
+use crate::ui::menu::PopupMenu;
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::text::TextView;
 use serde_json::{Value, json};
 
@@ -528,9 +528,7 @@ impl ThumbiApp {
             )
             .child("AI")
             .children(dot.map(|c| div().size(px(7.)).rounded_full().bg(c)))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-            })
+            .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.open_ai_signin(window, cx)))
             .into_any_element()
     }
@@ -570,11 +568,7 @@ impl ThumbiApp {
                 .unwrap_or_else(|| "Choose an Agent".into()),
         )
         .dropdown_menu(move |menu, _, _| {
-            agent_choices(
-                menu.max_h(px(420.)).scrollable(true).min_w(px(240.)),
-                &agents,
-                &cur_id,
-            )
+            agent_choices(menu.max_h(px(420.)).min_w(px(240.)), &agents, &cur_id)
         });
         let line = |icon: IconName, color: Hsla, text: String| {
             div()
@@ -595,7 +589,7 @@ impl ThumbiApp {
                 .gap_2()
                 .text_size(zrem(13.))
                 .text_color(muted)
-                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                .child(crate::ui::spinner::Spinner::new().xsmall())
                 .child(if msg.is_empty() {
                     "Starting…".to_string()
                 } else {
@@ -1205,7 +1199,7 @@ impl ThumbiApp {
             // The sparkles fill their box: a size down to match the others.
             .child(Icon::new(IconName::Sparkles).size(px(11.)))
             .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("AI Chat")
+                crate::ui::tooltip::Tooltip::new("AI Chat")
                     .key_binding(crate::kbd::tip("cmd-l"))
                     .build(window, cx)
             })
@@ -1248,7 +1242,7 @@ impl ThumbiApp {
             .icon(IconName::Plus)
             .tooltip("New Chat")
             .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                menu = menu.max_h(px(460.)).scrollable(true).min_w(px(240.));
+                menu = menu.max_h(px(460.)).min_w(px(240.));
                 let cur = current_spec.clone();
                 menu = menu.item(
                     PopupMenuItem::new(format!("New Chat with {}", cur.name))
@@ -1727,12 +1721,10 @@ impl ThumbiApp {
                         .map(|(_, p)| p.clone());
                     let is_open = open.is_some();
                     let (oid, opts, cur) = (id.clone(), options.clone(), current.clone());
-                    let btn = Popover::new(("ai-opt-pop", i))
-                        .anchor(Anchor::BottomLeft)
-                        .open(is_open)
-                        .on_open_change(move |open, window, cx| {
+                    let btn = Popover::new(("ai-opt-pop", i), trigger)
+                        .side(Side::Above { end: false })
+                        .open(is_open, move |open, window, cx| {
                             let (oid, opts, cur) = (oid.clone(), opts.clone(), cur.clone());
-                            let open = *open;
                             with_app(app_of(window, cx), cx, |app, cx| {
                                 if open {
                                     app.open_option_picker(oid, opts, cur, window, cx);
@@ -1742,8 +1734,7 @@ impl ThumbiApp {
                                 }
                             });
                         })
-                        .trigger(trigger)
-                        .content(move |_, _, _| match &open {
+                        .content(move |_, _| match &open {
                             Some(p) => p.clone().into_any_element(),
                             None => div().into_any_element(),
                         })

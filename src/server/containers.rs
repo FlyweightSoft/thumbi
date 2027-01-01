@@ -5,11 +5,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _};
 use gpui_kit::*;
 
 use super::live::{self, Live};

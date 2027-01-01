@@ -8,6 +8,7 @@ pub mod local;
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::ui::button::Button;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point as Cell, Side};
@@ -16,7 +17,6 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor, Processor};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;

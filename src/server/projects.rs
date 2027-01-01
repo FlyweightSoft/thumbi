@@ -3,10 +3,10 @@
 //! Written down by hand and kept with the server's profile, so one large
 //! machine that runs many clients' projects says which is where.
 
+use crate::ui::button::Button;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::db::ServerProject;

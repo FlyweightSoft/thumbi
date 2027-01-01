@@ -7,12 +7,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::ui::button::Button;
+use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -1028,7 +1028,7 @@ impl ErdView {
             // (Too small to read: the name in full.)
             .when(small, |d| {
                 d.tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    crate::ui::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
             })
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {

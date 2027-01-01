@@ -821,5 +821,5 @@ fn choice(
 
 /// A tooltip for something that isn't a button.
 fn tip_of(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| crate::ui::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }

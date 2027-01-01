@@ -6,9 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use gpui_kit::component::Selectable as _;
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::spinner::Spinner;
 use serde::{Deserialize, Serialize};
 
 use super::board_view::{markdown, tag};
@@ -802,7 +801,7 @@ impl ThumbiApp {
             .label(if label { "Labels…" } else { "Assign…" })
             .disabled(names.is_empty())
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.max_h(px(360.)).scrollable(true);
+                menu = menu.max_h(px(360.));
                 for name in &names {
                     let pick = name.clone();
                     menu = menu.item(

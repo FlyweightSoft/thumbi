@@ -4,10 +4,10 @@
 //! in the data folder; a fresh install only records it, a downgrade or an
 //! unchanged version shows nothing.
 
+use crate::ui::button::Button;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::theme::TextCaption as _;

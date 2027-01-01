@@ -392,13 +392,10 @@ pub fn scrim(t: &gpui_kit::component::theme::Theme) -> Hsla {
 pub fn danger_item(
     label: impl Into<gpui::SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui_kit::component::menu::PopupMenuItem {
-    use gpui_kit::component::theme::ActiveTheme as _;
-    let label: gpui::SharedString = label.into();
-    gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
-        div().text_color(cx.theme().red).child(label.clone())
-    })
-    .on_click(on_click)
+) -> crate::ui::menu::PopupMenuItem {
+    crate::ui::menu::PopupMenuItem::new(label)
+        .danger()
+        .on_click(on_click)
 }
 
 /// Background of the window chrome around the content: the sidebar shares

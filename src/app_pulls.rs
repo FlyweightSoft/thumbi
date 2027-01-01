@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::reviewing::need_color;
 use super::board_view::{cure, face, own_gh, tag};
@@ -18,8 +18,8 @@ use crate::github::create::{self, Made};
 use crate::github::open::{self, Checks, Item, Need, Open, Review};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
+use crate::ui::checkbox::Checkbox;
 use crate::workspaces::Workspace;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Textarea, TextareaState};
 
 /// How old the list gets before it is read again.
@@ -641,7 +641,7 @@ impl ThumbiApp {
                             .child(Icon::new(IconName::TriangleAlert).size(px(13.)))
                             .child("Both changed")
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
+                                crate::ui::tooltip::Tooltip::new(
                                     "It has commits of its own and GitHub has new ones: \
                                      merge or rebase them in a terminal or your editor.",
                                 )
@@ -1313,7 +1313,7 @@ impl ThumbiApp {
             .child(Icon::new(IconName::GitPullRequest).size(px(13.)))
             .child(format!("{total} need you"))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -2565,7 +2565,7 @@ fn pull_row(
                     .text_color(color)
                     .child(waited_for(hours))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
             });
             div()

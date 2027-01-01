@@ -6,9 +6,9 @@
 
 use std::path::PathBuf;
 
+use crate::ui::button::Button;
+use crate::ui::menu::PopupMenuItem;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Icon, Root, TitleBar};
 use serde_json::{Map, Value};
 

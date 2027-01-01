@@ -16,8 +16,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
+use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1655,8 +1655,7 @@ impl TableDelegate for GridDelegate {
                         .group_hover(group, |d| d.opacity(1.))
                         .hover(|d| d.bg(muted.opacity(0.2)).text_color(fg))
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                .build(window, cx)
+                            crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
                         .child(
                             gpui_kit::component::Icon::new(

@@ -162,7 +162,7 @@ impl ThumbiApp {
             .tooltip("All the changes, one commit's, or those since your last review")
             .loading(page.scope_loading)
             .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.max_h(px(420.)).scrollable(true).min_w(px(320.));
+                let mut menu = menu.max_h(px(420.)).min_w(px(320.));
                 let pick = |scope: Scope| {
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let scope = scope.clone();

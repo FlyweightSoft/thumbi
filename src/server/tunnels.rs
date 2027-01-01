@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
+use crate::ui::button::Button;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::db::Forward;

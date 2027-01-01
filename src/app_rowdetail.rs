@@ -7,13 +7,14 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
 use anyhow::Result;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{
     CompletionProvider, Editor, EditorState, InputEvent, InputState, Rope, Textarea, TextareaState,
 };
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
 
@@ -658,12 +659,8 @@ impl ThumbiApp {
                                         ),
                                     )
                                     .child(
-                                        Popover::new(("detail-cal", col))
-                                            .anchor(Anchor::TopRight)
-                                            .trigger(
-                                                crate::ui::icon_button(("detail-cal-btn", col), IconName::Calendar, "Pick a Date"),
-                                            )
-                                            .content(move |_, _, cx| {
+                                        Popover::new(("detail-cal", col), crate::ui::icon_button(("detail-cal-btn", col), IconName::Calendar, "Pick a Date")).side(Side::Below { end: true })
+                                            .content(move |_, cx| {
                                                 let muted = cx.theme().muted_foreground;
                                                 div()
                                                     .flex()
@@ -815,7 +812,7 @@ impl ThumbiApp {
             })
             .child(Icon::new(IconName::PanelRight).size(px(13.)))
             .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Row Detail")
+                crate::ui::tooltip::Tooltip::new("Row Detail")
                     .key_binding(crate::kbd::tip("cmd-shift-j"))
                     .build(window, cx)
             })

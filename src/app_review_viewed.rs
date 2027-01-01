@@ -140,9 +140,7 @@ pub(super) fn tick_box(file: &File, ix: usize, app: &Entity<ThumbiApp>, cx: &App
                 .border_color(border)
                 .hover(|d| d.border_color(green)),
         })
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-        })
+        .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(tip).build(window, cx))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             app.update(cx, |this, cx| {

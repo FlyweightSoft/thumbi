@@ -10,8 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 
 #[path = "app_card.rs"]

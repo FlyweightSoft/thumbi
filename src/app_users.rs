@@ -6,7 +6,7 @@
 //! roles per database (see `crate::mongo_users`). New / Drop / Save for all.
 
 use crate::ui::SheetIn as _;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::checkbox::Checkbox;
 use gpui_kit::component::input::InputEvent;
 
 use super::*;

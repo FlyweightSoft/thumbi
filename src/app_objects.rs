@@ -2,8 +2,8 @@
 //! and scripts, new query / table, export, import CSV, rename, duplicate,
 //! truncate, delete, refresh. Child module of `app`.
 
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::objects::{self, ObjKind, Script};

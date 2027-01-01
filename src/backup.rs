@@ -17,13 +17,13 @@ use crate::ui::ButtonPresets as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenuItem;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Root, Sizable as _, TitleBar};
+use gpui_kit::component::{Icon, Root, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -1612,22 +1612,19 @@ impl BackupWindow {
                 for &o in all {
                     let v = view.clone();
                     menu = menu.item(
-                        // Literal flags: no `--` → `—` ligature.
-                        PopupMenuItem::element(move |_, _| {
-                            div().font_features(crate::theme::no_ligatures()).child(o)
-                        })
-                        .checked(picked.iter().any(|p| p == o))
-                        .on_click(move |_, _, cx| {
-                            v.update(cx, |this, cx| {
-                                match this.options.iter().position(|x| x == o) {
-                                    Some(p) => {
-                                        this.options.remove(p);
+                        PopupMenuItem::new(o)
+                            .checked(picked.iter().any(|p| p == o))
+                            .on_click(move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    match this.options.iter().position(|x| x == o) {
+                                        Some(p) => {
+                                            this.options.remove(p);
+                                        }
+                                        None => this.options.push(o.to_string()),
                                     }
-                                    None => this.options.push(o.to_string()),
-                                }
-                                cx.notify();
-                            });
-                        }),
+                                    cx.notify();
+                                });
+                            }),
                     );
                 }
                 menu

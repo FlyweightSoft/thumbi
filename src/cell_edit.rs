@@ -10,6 +10,8 @@
 //! input commits on Enter or blur. The host delegate implements
 //! [`CellEditHost`] so the widgets' events can reach its `commit_edit`.
 
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
 use chrono::NaiveDate;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
@@ -17,7 +19,6 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{TableDelegate, TableState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -369,40 +370,40 @@ impl CellEditor {
                         ),
                     )
                     .child(
-                        Popover::new("cell-datetime")
-                            .anchor(Anchor::TopRight)
-                            .trigger(crate::ui::icon_button_dense(
+                        Popover::new(
+                            "cell-datetime",
+                            crate::ui::icon_button_dense(
                                 "cell-datetime-cal",
                                 IconName::Calendar,
                                 "Pick a Date",
-                            ))
-                            .content(move |_, _, cx| {
-                                let muted = cx.theme().muted_foreground;
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(Calendar::new(&cal))
-                                    .when_some(time.clone(), |this, t| {
-                                        this.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .px_1()
-                                                .child(
-                                                    div().text_sm().text_color(muted).child("Time"),
-                                                )
-                                                .child(
-                                                    div().flex_1().child(
-                                                        Input::new(&t).small().font_family(
-                                                            crate::settings::table_font(),
-                                                        ),
-                                                    ),
+                            ),
+                        )
+                        .side(Side::Below { end: true })
+                        .content(move |_, cx| {
+                            let muted = cx.theme().muted_foreground;
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(Calendar::new(&cal))
+                                .when_some(time.clone(), |this, t| {
+                                    this.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .px_1()
+                                            .child(div().text_sm().text_color(muted).child("Time"))
+                                            .child(
+                                                div().flex_1().child(
+                                                    Input::new(&t)
+                                                        .small()
+                                                        .font_family(crate::settings::table_font()),
                                                 ),
-                                        )
-                                    })
-                            }),
+                                            ),
+                                    )
+                                })
+                        }),
                     )
                     .into_any_element()
             }

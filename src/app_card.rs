@@ -550,7 +550,7 @@ impl ThumbiApp {
                 .tooltip("Put labels on it or take them off")
                 .disabled(self.card_busy(card))
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.max_h(px(360.)).scrollable(true);
+                    let mut menu = menu.max_h(px(360.));
                     let labels = match &offers {
                         Some(Ok(o)) if o.labels.is_empty() => {
                             return menu.label("The repository has no labels.");
@@ -596,7 +596,7 @@ impl ThumbiApp {
                 .tooltip("Assign it to someone, or take that back")
                 .disabled(self.card_busy(card))
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.max_h(px(360.)).scrollable(true);
+                    let mut menu = menu.max_h(px(360.));
                     let mut people = match &offers {
                         Some(Ok(offers)) => offers.people.clone(),
                         Some(Err(why)) => return menu.label(why.clone()),

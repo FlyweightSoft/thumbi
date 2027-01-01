@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
 
 use super::*;
 use crate::migrate::{Plan, Source};

@@ -116,6 +116,7 @@ fn main() {
         dialog_keys::bind_keys(cx);
         term::bind_keys(cx);
         tool_window::bind_keys(cx);
+        ui::bind_keys(cx);
         updater::init(cx);
         // A notification clicked: open what it was about.
         if let Some(mut clicked) = notices::start() {

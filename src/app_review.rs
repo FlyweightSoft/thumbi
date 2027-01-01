@@ -8,10 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::Selectable as _;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::{Copy, InputEvent};
-use gpui_kit::component::spinner::Spinner;
 
 use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
 use crate::github::review::{self as said_back, Event};
@@ -2369,10 +2368,8 @@ impl ThumbiApp {
                     .text_color(muted)
                     .child(read)
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(
-                            "Files you ticked as viewed on GitHub",
-                        )
-                        .build(window, cx)
+                        crate::ui::tooltip::Tooltip::new("Files you ticked as viewed on GitHub")
+                            .build(window, cx)
                     })
             }))
             .child(
@@ -3304,9 +3301,7 @@ fn file_row(
                 }),
         )
         .child(tick)
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-        })
+        .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .on_click(move |_, _, cx| {
             app.update(cx, |this, cx| {
                 if let Some(page) = &mut this.review {

@@ -4,11 +4,10 @@
 //! contexts, add them all at once, or keep reading the file each time.
 
 use crate::ui::ButtonPresets as _;
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenuItem;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;
 
@@ -282,7 +281,7 @@ impl ConnDialog {
                 .dropdown_caret(true)
                 .disabled(busy)
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.scrollable(true).max_h(px(380.));
+                    let mut menu = menu.max_h(px(380.));
                     for c in &contexts {
                         let this = this.clone();
                         let name = c.name.clone();

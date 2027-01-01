@@ -5,8 +5,8 @@
 //! The search has the focus, so typing finds: ↑ and ↓ choose, Enter opens
 //! and Escape empties it. ⌘1–⌘5 open the workspaces used last.
 
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
-use gpui_kit::component::spinner::Spinner;
 
 use super::*;
 use crate::tool_window::ToolKind;
@@ -546,9 +546,7 @@ impl ThumbiApp {
             trailing,
             cx,
         )
-        .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
-        })
+        .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(full.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_found(Found::Connection(ix), window, cx);
         }))

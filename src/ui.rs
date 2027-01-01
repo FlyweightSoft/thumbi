@@ -13,8 +13,21 @@
 //!   icon-only ones [`icon_button`];
 //! - sizes are [`zrem`], so they follow the Interface Size setting.
 
+pub mod button;
+pub mod checkbox;
+pub mod keycap;
+mod look;
+pub mod menu;
+pub mod place;
+pub mod popover;
+pub mod spinner;
+pub mod switch;
+#[cfg(test)]
+mod testing;
+pub mod tooltip;
+
+use crate::ui::button::Button;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, TitleBar};
@@ -23,6 +36,13 @@ use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
+
+/// The keys of menus and popovers. After every other binding: of two that
+/// fit, GPUI takes the later one.
+pub fn bind_keys(cx: &mut App) {
+    menu::bind_keys(cx);
+    popover::bind_keys(cx);
+}
 
 /// The app's own colour, washed over headers that belong to no connection.
 pub const APP_TINT: u32 = 0x4F7CF7;
@@ -618,13 +638,11 @@ pub trait ButtonPresets: Sized {
 
 impl ButtonPresets for Button {
     fn footer(self) -> Self {
-        self.with_size(gpui_kit::component::Size::Medium)
-            .px_3()
-            .min_w(px(64.))
+        self.medium().px_3().min_w(px(64.))
     }
 
     fn beside_field(self) -> Self {
-        self.with_size(gpui_kit::component::Size::Medium).px_3()
+        self.medium().px_3()
     }
 
     fn toolbar(self) -> Self {
@@ -652,7 +670,7 @@ impl ButtonPresets for Button {
 pub fn select_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     // (The height of the text boxes it sits among.)
     Button::new(id)
-        .with_size(gpui_kit::component::Size::Medium)
+        .medium()
         .outline()
         .w_full()
         .justify_between()

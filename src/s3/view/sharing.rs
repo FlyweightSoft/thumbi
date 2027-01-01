@@ -207,7 +207,7 @@ impl StoreView {
                     .dropdown_caret(true)
                     .tooltip("Bookmarks and Recent Folders")
                     .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu.scrollable(true).max_h(px(460.)).label("Bookmarks");
+                        let mut menu = menu.max_h(px(460.)).label("Bookmarks");
                         let item = |place: &Place, menu: PopupMenu| {
                             let (this, place) = (this.clone(), place.clone());
                             menu.item(

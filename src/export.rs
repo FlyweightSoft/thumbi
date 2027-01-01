@@ -6,13 +6,13 @@
 use crate::theme::TextCaption as _;
 use std::path::PathBuf;
 
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenuItem;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Root, Sizable as _, TitleBar};
+use gpui_kit::component::{Icon, Root, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

@@ -4,9 +4,9 @@
 //! the editor: a name field, a checkbox per saved connection, and the code
 //! links with their editors.
 
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenu;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::PopupMenu;
 
 use super::*;
 use crate::workspaces::{self, Editor, Workspace};
@@ -1169,7 +1169,7 @@ impl ThumbiApp {
             .cursor_pointer()
             .hover(move |d| d.border_color(primary.opacity(0.6)))
             .child(if opening {
-                gpui_kit::component::spinner::Spinner::new()
+                crate::ui::spinner::Spinner::new()
                     .xsmall()
                     .color(muted)
                     .into_any_element()
@@ -1194,7 +1194,7 @@ impl ThumbiApp {
                     .bg(crate::theme::on_surface(tag.color()))
             }))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1918,7 +1918,7 @@ impl ThumbiApp {
                         .label("Add Connection")
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.scrollable(true).max_h(px(420.)).item(
+                            let mut menu = menu.max_h(px(420.)).item(
                                 PopupMenuItem::new("New Connection…")
                                     .icon(IconName::Plus)
                                     .on_click({

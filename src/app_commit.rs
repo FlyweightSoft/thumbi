@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::spinner::Spinner;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::spinner::Spinner;
 
 use super::pulls_view::{count_of, login_of};
 use super::*;

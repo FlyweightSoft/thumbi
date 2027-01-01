@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ui::button::Button;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;

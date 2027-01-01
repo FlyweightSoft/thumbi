@@ -12,14 +12,12 @@ mod vitals;
 
 use std::sync::Arc;
 
+use crate::ui::button::Button;
+use crate::ui::menu::PopupMenuItem;
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;
@@ -637,7 +635,7 @@ impl ServerView {
                 .dropdown_caret(true)
                 .tooltip("Run a Saved Command in the Terminal")
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.scrollable(true).max_h(px(420.));
+                    let mut menu = menu.max_h(px(420.));
                     for (ix, snippet) in list.iter().enumerate() {
                         let this = this.clone();
                         menu = menu.item(PopupMenuItem::new(snippet.name.clone()).on_click(

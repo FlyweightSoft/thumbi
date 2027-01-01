@@ -3,16 +3,15 @@
 //! successful connect it hands the pool to the main view and closes itself.
 
 use crate::theme::TextCaption as _;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenuItem;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -900,7 +899,7 @@ impl ConnDialog {
                 }))
                 // A long error is cut at two lines: the whole of it on hover.
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    crate::ui::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
                 .child(text)
         });
@@ -1544,7 +1543,7 @@ impl ConnDialog {
                             gpui_kit::assets::IconName::Close,
                             "Close",
                         )
-                        .with_size(gpui_kit::component::Size::Medium)
+                        .medium()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.url = None;
                             this.form.notice = None;

@@ -10,8 +10,8 @@
 //!   Move to Group ▸ · Delete…; right-click a group: New Connection · Rename ·
 //!   Delete Group (members become ungrouped).
 
+use crate::ui::menu::PopupMenu;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::PopupMenu;
 
 use super::*;
 use crate::dialog::ConnDialog;

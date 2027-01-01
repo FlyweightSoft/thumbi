@@ -7,6 +7,7 @@
 
 use std::sync::{LazyLock, RwLock};
 
+use crate::ui::switch::Switch;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -744,6 +745,25 @@ impl SettingsWindow {
         }
     }
 
+    /// A yes-or-no setting: the switch, and the way back to its default.
+    fn switch_field(
+        name: &'static str,
+        value: fn(&Prefs) -> bool,
+        set: fn(&mut Prefs, bool),
+        default: bool,
+    ) -> SettingField<SharedString> {
+        SettingField::render(move |_, _, _| {
+            Switch::new(name, name, value(&get()), move |on: &bool, _, cx| {
+                let on = *on;
+                update(cx, |p| set(p, on))
+            })
+        })
+        .on_reset(
+            move |_| value(&get()) != default,
+            move |_, cx| update(cx, |p| set(p, default)),
+        )
+    }
+
     /// A font picker row: the Select plus a reset to the default family.
     fn font_field(
         state: &FontSelect,
@@ -888,7 +908,7 @@ impl SettingsWindow {
     /// folder, and say which files could not be read.
     fn custom_themes() -> SettingItem {
         use crate::theme::TextCaption as _;
-        use gpui_kit::component::button::Button;
+        use crate::ui::button::Button;
         SettingItem::render(move |_, _, cx| {
             let t = cx.theme();
             let (muted, danger) = (t.muted_foreground, t.danger);
@@ -1118,11 +1138,12 @@ impl SettingsWindow {
                     .item(
                         SettingItem::new(
                             "Group by Name Prefix",
-                            SettingField::switch(
-                                |_| get().sidebar_group_by_prefix,
-                                |v, cx| update(cx, |p| p.sidebar_group_by_prefix = v),
-                            )
-                            .default_value(d.sidebar_group_by_prefix),
+                            Self::switch_field(
+                                "Group by Name Prefix",
+                                |p| p.sidebar_group_by_prefix,
+                                |p, v| p.sidebar_group_by_prefix = v,
+                                d.sidebar_group_by_prefix,
+                            ),
                         )
                         .description(
                             "Gather tables and collections that share a name prefix, such \
@@ -1175,15 +1196,8 @@ impl SettingsWindow {
                       get_v: fn(&Prefs) -> bool,
                       set_v: fn(&mut Prefs, bool),
                       default: bool| {
-            SettingItem::new(
-                title,
-                SettingField::switch(
-                    move |_| get_v(&get()),
-                    move |v, cx| update(cx, |p| set_v(p, v)),
-                )
-                .default_value(default),
-            )
-            .description(desc)
+            SettingItem::new(title, Self::switch_field(title, get_v, set_v, default))
+                .description(desc)
         };
         let general_group = SettingGroup::new()
             .title("Startup & Connections")

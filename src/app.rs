@@ -6,14 +6,14 @@
 
 use crate::theme::TextCaption as _;
 use crate::ui::ButtonPresets as _;
+use crate::ui::button::Button;
+use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_resizable, resizable_panel};
+use gpui_kit::component::{Icon, Sizable as _, h_resizable, resizable_panel};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -812,7 +812,7 @@ impl ThumbiApp {
             current_db.clone(),
         )
         .dropdown_menu(move |menu, window, cx| {
-            let mut menu = menu.max_h(px(360.)).scrollable(true);
+            let mut menu = menu.max_h(px(360.));
             let app = app_of(window, cx);
             let dbs = app
                 .map(|a| a.read(cx).databases.clone())
@@ -840,7 +840,7 @@ impl ThumbiApp {
             current_schema.clone(),
         )
         .dropdown_menu(move |menu, window, cx| {
-            let mut menu = menu.max_h(px(360.)).scrollable(true);
+            let mut menu = menu.max_h(px(360.));
             let app = app_of(window, cx);
             let schemas = app.map(|a| a.read(cx).schemas.clone()).unwrap_or_default();
             for name in &schemas {
@@ -1040,7 +1040,7 @@ impl ThumbiApp {
             .child(Icon::new(IconName::ArrowDownToLine).size(px(12.)))
             .child(label)
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(|_, _, cx| crate::app::restart_to_update_guarded(cx))
             .into_any_element()
@@ -1218,7 +1218,7 @@ impl ThumbiApp {
                                             .child(query_glyph),
                                     )
                                     .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new("New Query")
+                                        crate::ui::tooltip::Tooltip::new("New Query")
                                             .key_binding(crate::kbd::tip("cmd-t"))
                                             .build(window, cx)
                                     })
@@ -1275,7 +1275,7 @@ impl ThumbiApp {
                     })
                     .child(panel.mono_icon().size(px(14.)))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(panel.title()).build(window, cx)
+                        crate::ui::tooltip::Tooltip::new(panel.title()).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.sidebar_panel == panel {
@@ -1759,8 +1759,8 @@ impl ThumbiApp {
     fn tab_menu(
         ix: usize,
         count: usize,
-        menu: gpui_kit::component::menu::PopupMenu,
-    ) -> gpui_kit::component::menu::PopupMenu {
+        menu: crate::ui::menu::PopupMenu,
+    ) -> crate::ui::menu::PopupMenu {
         let close = |label: &'static str, which: TabsToClose| {
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                 with_app(app_of(window, cx), cx, |this, cx| {
@@ -2781,8 +2781,7 @@ impl ThumbiApp {
                                 .child(text)
                                 .when(!tip.is_empty(), |this| {
                                     this.tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                            .build(w, cx)
+                                        crate::ui::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                                     })
                                 })
                         })
@@ -3924,11 +3923,7 @@ impl ThumbiApp {
                 .gap_1p5()
                 .text_caption()
                 .text_color(muted)
-                .child(
-                    gpui_kit::component::spinner::Spinner::new()
-                        .xsmall()
-                        .color(muted),
-                )
+                .child(crate::ui::spinner::Spinner::new().xsmall().color(muted))
                 .child("Connecting…")
                 .into_any_element()
         } else {
@@ -4053,7 +4048,7 @@ impl ThumbiApp {
                                     .child(Icon::new(IconName::Layers).size(px(11.)))
                                     .child(label)
                                     .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(names.clone())
+                                        crate::ui::tooltip::Tooltip::new(names.clone())
                                             .build(window, cx)
                                     })
                             })),
@@ -4447,7 +4442,7 @@ impl ThumbiApp {
                         .hover(|this| this.bg(muted.opacity(0.12)))
                         .child(Icon::new(IconName::Search).size(px(13.)))
                         .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Filter")
+                            crate::ui::tooltip::Tooltip::new("Filter")
                                 .key_binding(crate::kbd::tip("cmd-f"))
                                 .build(window, cx)
                         })
@@ -4787,7 +4782,7 @@ impl ThumbiApp {
                     .hover(|this| this.bg(muted.opacity(0.15)).text_color(foreground))
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("New Query")
+                        crate::ui::tooltip::Tooltip::new("New Query")
                             .key_binding(crate::kbd::tip("cmd-t"))
                             .build(window, cx)
                     })

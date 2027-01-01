@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::console::{self, HistoryItem, Source};
@@ -295,7 +295,7 @@ impl ThumbiApp {
                                 .hover(|d| d.text_color(fg).bg(muted.opacity(0.12)))
                                 .child(Icon::new(IconName::Play).size(px(11.)))
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Run in New Tab")
+                                    crate::ui::tooltip::Tooltip::new("Run in New Tab")
                                         .build(window, cx)
                                 })
                                 .on_click(move |_, window, cx| {
@@ -858,9 +858,7 @@ impl ThumbiApp {
             .hover(|d| d.bg(muted.opacity(0.12)).text_color(fg))
             .child(count(IconName::CircleX, errors, red))
             .child(count(IconName::TriangleAlert, warnings, yellow))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Problems").build(window, cx)
-            })
+            .tooltip(|window, cx| crate::ui::tooltip::Tooltip::new("Problems").build(window, cx))
             .on_click(
                 cx.listener(|this, _, _, cx| this.toggle_bottom_panel(BottomPanel::Problems, cx)),
             )
@@ -907,7 +905,7 @@ impl ThumbiApp {
             })
             .child(icon)
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip)
+                crate::ui::tooltip::Tooltip::new(tip)
                     .key_binding(crate::kbd::tip(keys))
                     .build(window, cx)
             })

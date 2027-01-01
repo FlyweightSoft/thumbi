@@ -1,9 +1,10 @@
 //! Shortcut key caps (⌘⇧O) wherever a shortcut is shown, in the system
 //! font: it has the modifier glyphs whatever the UI font is.
 
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::ui::keycap::KeyCap;
 
 fn parse_key(key: &str) -> Option<Keystroke> {
     let portable = key
@@ -27,16 +28,10 @@ pub fn caps_sized(keys: &str, size: Pixels) -> AnyElement {
 /// sentence of that color.
 fn caps_styled(keys: &str, color: Option<Hsla>, size: Pixels) -> AnyElement {
     let caps = keys.split_whitespace().filter_map(parse_key).map(|k| {
-        let kbd = Kbd::new(k)
-            .outline()
-            .font_family(".SystemUIFont")
-            .text_size(size);
+        let cap = KeyCap::new(k).size(size);
         match color {
-            Some(c) => kbd
-                .text_color(c)
-                .border_color(c.opacity(0.4))
-                .bg(gpui_kit::transparent_black()),
-            None => kbd,
+            Some(c) => cap.color(c),
+            None => cap,
         }
     });
     div()
@@ -76,8 +71,8 @@ fn rich_in(text: &str, color: Option<Hsla>) -> Div {
 }
 
 /// For tooltips: `Tooltip::new(..).key_binding(kbd::tip("cmd-t"))`.
-pub fn tip(keys: &str) -> Option<Kbd> {
-    parse_key(keys).map(Kbd::new)
+pub fn tip(keys: &str) -> Option<KeyCap> {
+    parse_key(keys).map(KeyCap::new)
 }
 
 #[cfg(test)]

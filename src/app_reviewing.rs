@@ -153,7 +153,7 @@ pub(super) fn review_chip(
             .cursor_pointer()
             .hover(move |d| d.bg(color.opacity(0.3)))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(move |_, window, cx| {
                 // (Not the card's click, which opens its details.)

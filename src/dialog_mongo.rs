@@ -4,13 +4,13 @@
 //! rewrites the string.
 
 use crate::ui::ButtonPresets as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::menu::PopupMenuItem;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::*;
 
 use super::ConnDialog;
@@ -319,7 +319,7 @@ impl ConnDialog {
                 .truncate()
                 .text_color(note_color)
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(note_tip.clone()).build(window, cx)
+                    crate::ui::tooltip::Tooltip::new(note_tip.clone()).build(window, cx)
                 })
                 .child(note)
                 .into_any_element(),
@@ -357,7 +357,7 @@ impl ConnDialog {
                             gpui_kit::assets::IconName::Minus,
                             "Remove This Host",
                         )
-                        .with_size(gpui_kit::component::Size::Medium)
+                        .medium()
                         .disabled(!many)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.remove_mongo_host(i, window, cx)

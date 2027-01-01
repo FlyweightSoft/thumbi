@@ -7,6 +7,9 @@ description = "Databases, SSH servers, Kubernetes and S3 in one native app"
 repository = "https://github.com/flyweightsoft/thumbi"
 
 [dependencies]
+# The UI engine itself, which Thumbi's own components (src/ui) are built on.
+# The same version gpui-kit uses, until the kit is gone.
+gpui = { package = "gpui-pre", version = "=0.3.6" }
 gpui-kit = { version = "0.6", features = ["tree-sitter-sql"] }
 anyhow = "1"
 futures = "0.3"
@@ -46,6 +49,10 @@ rust-s3 = { version = "0.37", default-features = false, features = ["tokio-rustl
 k8s-openapi = { version = "0.23", features = ["latest"] }
 thiserror = "1"
 base64 = "0.22"
+
+# Headless windows, to test the components of src/ui.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.6", features = ["test-support"] }
 
 # Local patch of gpui-component 0.6.6: Zed-style LSP completion rows
 # (kind glyph, kind-colored label, bold match, non-italic detail).
