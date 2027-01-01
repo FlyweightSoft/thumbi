@@ -165,8 +165,8 @@ mod tests {
                     danger_hover drag_border drop_target foreground input link list_active
                     list_active_border muted muted_foreground popover popover_foreground primary
                     primary_active primary_foreground primary_hover ring scrollbar_thumb
-                    selection tab tab_bar table_active table_active_border title_bar
-                    title_bar_border status_bar warning red green blue yellow magenta
+                    selection tab tab_bar table_active table_active_border table_head
+                    table_hover table_row_border title_bar title_bar_border status_bar warning red green blue yellow magenta
                 );
                 assert!(same(ours.table, kit.tokens.table.color), "{} table", p.name);
                 assert!(

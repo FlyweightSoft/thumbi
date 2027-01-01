@@ -12,11 +12,11 @@ use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::ui::split::{Split, SplitState};
+use crate::ui::table::{TableEvent, TableState};
 use crate::ui::theme::ActiveTheme as _;
 use crate::ui::titlebar::TitleBar;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{TableEvent, TableState};
 
 use crate::actions::*;
 use crate::conn::ConnectionForm;
@@ -255,7 +255,7 @@ impl TabsToClose {
     }
 }
 
-/// An open grid tab: the table identity + its live DataTable state.
+/// An open grid tab: the table identity + its live table.
 pub struct DataTab {
     pub table: TableRef,
     pub state: Entity<TableState<GridDelegate>>,
@@ -1657,7 +1657,6 @@ impl ThumbiApp {
                     let widths = widths.clone();
                     state.update(cx, |st, _| st.delegate_mut().remember_widths(&widths));
                 }
-                _ => {}
             },
         );
         DataTab {
@@ -2691,11 +2690,7 @@ impl ThumbiApp {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(crate::sql::result_element(&tab.result)),
-                )
+                .child(div().flex_1().child(tab.result.clone()))
                 .child(
                     div()
                         .h(px(crate::settings::bar_h()))
@@ -4866,13 +4861,13 @@ impl ThumbiApp {
         match tab_ix.and_then(|ix| self.tabs.get(ix).map(|t| (ix, t))) {
             Some((ix, WorkspaceTab::Grid(g))) => {
                 let body = match (g.view, &g.structure) {
-                    (TabView::Structure, Some(st)) => structure::element(st).into_any_element(),
+                    (TabView::Structure, Some(st)) => st.clone().into_any_element(),
                     (TabView::Index, _) => match &g.indexes {
-                        Some(st) => crate::indexes::element(st).into_any_element(),
+                        Some(st) => st.clone().into_any_element(),
                         None => div().into_any_element(),
                     },
                     (TabView::Triggers, _) => match &g.triggers {
-                        Some(st) => crate::sql::result_element(st).into_any_element(),
+                        Some(st) => st.clone().into_any_element(),
                         None => div().into_any_element(),
                     },
                     (TabView::Ddl, _) => match &g.ddl {
@@ -4895,7 +4890,7 @@ impl ThumbiApp {
                             .text_color(cx.theme().red)
                             .child(err)
                             .into_any_element(),
-                        _ => grid::grid_element(&g.state).into_any_element(),
+                        _ => g.state.clone().into_any_element(),
                     },
                 };
                 div()
@@ -5408,7 +5403,10 @@ impl Render for ThumbiApp {
                     }
                 }
                 this.with_active_grid(w, cx, |st, w, cx| {
-                    st.delegate_mut().edit_neighbour(1, w, cx)
+                    st.delegate_mut().edit_neighbour(1, w, cx);
+                    if let Some((r, c)) = st.delegate().editing_cell() {
+                        st.set_selected_cell(r, c, cx);
+                    }
                 })
             }))
             .on_action(cx.listener(|this, _: &GridEditPrev, w, cx| {
@@ -5440,7 +5438,10 @@ impl Render for ThumbiApp {
                     }
                 }
                 this.with_active_grid(w, cx, |st, w, cx| {
-                    st.delegate_mut().edit_neighbour(-1, w, cx)
+                    st.delegate_mut().edit_neighbour(-1, w, cx);
+                    if let Some((r, c)) = st.delegate().editing_cell() {
+                        st.set_selected_cell(r, c, cx);
+                    }
                 })
             }))
             .on_action(cx.listener(|this, _: &PrevPage, w, cx| {

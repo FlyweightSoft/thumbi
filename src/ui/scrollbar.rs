@@ -7,7 +7,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     Along as _, App, Axis, Bounds, ElementId, HitboxBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Window, canvas, fill, px, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, UniformListScrollHandle, Window,
+    canvas, fill, px, size,
 };
 
 use super::look::look;
@@ -43,6 +44,20 @@ impl Scrolls for ScrollHandle {
     }
 }
 
+impl Scrolls for UniformListScrollHandle {
+    fn scrolled(&self) -> Point<Pixels> {
+        self.0.borrow().base_handle.scrolled()
+    }
+
+    fn most(&self) -> Point<Pixels> {
+        self.0.borrow().base_handle.most()
+    }
+
+    fn go(&self, part: f32, axis: Axis) {
+        self.0.borrow().base_handle.go(part, axis);
+    }
+}
+
 /// To be a child of what does not scroll itself, after what does (which by
 /// then knows how long it is).
 #[derive(IntoElement)]
@@ -59,6 +74,12 @@ impl<S: Scrolls> ScrollBar<S> {
             of: of.clone(),
             axis: Axis::Vertical,
         }
+    }
+
+    /// Along the bottom, for what is too wide.
+    pub fn horizontal(mut self) -> Self {
+        self.axis = Axis::Horizontal;
+        self
     }
 }
 

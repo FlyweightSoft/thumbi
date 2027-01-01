@@ -1,4 +1,4 @@
-//! Data grid (Phase 6): virtualized DataTable over real Postgres windows.
+//! Data grid (Phase 6): a virtual table over real Postgres windows.
 //!
 //! Strategy: `row_to_json` windows (`LIMIT/OFFSET`) cached in a BTreeMap, with
 //! `rows_count` set to the real total once COUNT lands. Missing cells render a
@@ -18,10 +18,10 @@ use std::time::Instant;
 
 use crate::ui::icon::IconName;
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::table::{Column, ColumnSort, TableDelegate, TableState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use serde_json::Value;
 
 use crate::cell_edit::{self, CellEditHost, CellEditor};
@@ -310,6 +310,12 @@ impl GridDelegate {
             );
         }
         cx.notify();
+    }
+
+    /// The cell that is being edited.
+    pub fn editing_cell(&self) -> Option<(usize, usize)> {
+        let ed = &self.editing.as_ref()?.editor;
+        Some((ed.row, ed.col))
     }
 
     /// Tab / ⇧Tab while editing: save, then edit the neighbouring cell.
@@ -801,7 +807,64 @@ impl GridDelegate {
         }
     }
 
+    /// The columns in the order the database has (and sends) them.
+    fn table_columns(&self) -> &[GridColumnMeta] {
+        match self.table_metas.is_empty() {
+            true => &self.metas,
+            false => &self.table_metas,
+        }
+    }
+
+    /// See `move_column`.
+    fn reorder(&mut self, col_ix: usize, to_ix: usize) {
+        let n = self.columns.len();
+        if col_ix >= n || to_ix >= n || col_ix == to_ix {
+            return;
+        }
+        fn shift<T>(v: &mut Vec<T>, from: usize, to: usize) {
+            if from < v.len() && to < v.len() {
+                let x = v.remove(from);
+                v.insert(to, x);
+            }
+        }
+        // new_ix[old] = where the column at `old` ends up.
+        let mut order: Vec<usize> = (0..n).collect();
+        shift(&mut order, col_ix, to_ix);
+        let mut new_ix = vec![0; n];
+        for (pos, old) in order.iter().enumerate() {
+            new_ix[*old] = pos;
+        }
+        shift(&mut self.columns, col_ix, to_ix);
+        if self.metas.len() == n {
+            shift(&mut self.metas, col_ix, to_ix);
+        }
+        for row in self.rows.values_mut() {
+            shift(row, col_ix, to_ix);
+        }
+        for e in self.edits.values_mut() {
+            shift(&mut e.original, col_ix, to_ix);
+            e.changes = std::mem::take(&mut e.changes)
+                .into_iter()
+                .map(|(c, v)| (new_ix.get(c).copied().unwrap_or(c), v))
+                .collect();
+        }
+        for row in self.deleted.values_mut() {
+            shift(row, col_ix, to_ix);
+        }
+        self.editing = None;
+        self.history.clear();
+    }
+
+    /// For every column as shown, which one of the table's it is. None while
+    /// none was moved.
+    fn shown_order(&self) -> Option<Vec<usize>> {
+        let place = |m: &GridColumnMeta| self.table_metas.iter().position(|t| t.name == m.name);
+        let order: Vec<usize> = self.metas.iter().map(place).collect::<Option<_>>()?;
+        (!order.is_sorted()).then_some(order)
+    }
+
     fn store_window(&mut self, offset: i64, rows: Vec<Value>) {
+        let order = self.shown_order();
         for (i, row) in rows.into_iter().enumerate() {
             let mut values = match row {
                 Value::Object(map) => map.into_values().collect::<Vec<_>>(),
@@ -818,7 +881,7 @@ impl GridDelegate {
                 }
             } else if self.editable {
                 let pk: Vec<&Value> = self
-                    .metas
+                    .table_columns()
                     .iter()
                     .enumerate()
                     .filter(|(_, m)| m.is_pk)
@@ -830,6 +893,11 @@ impl GridDelegate {
                         format!("pk:{}", serde_json::to_string(&pk).unwrap_or_default()),
                     );
                 }
+            }
+            if let Some(order) = &order
+                && order.len() == values.len()
+            {
+                values = order.iter().map(|c| values[*c].take()).collect();
             }
             self.rows.insert(ix, values);
         }
@@ -1175,8 +1243,7 @@ pub fn apply_initial(state: &Entity<TableState<GridDelegate>>, data: InitialData
             d.store_window(0, data.first);
         }
         d.fit_columns();
-        // Columns arrive after TableState::new snapshotted zero of them;
-        // rebuild the header layout or headers/cells never render.
+        // (The widths: the table took them when there were no columns.)
         state.refresh(cx);
         cx.notify();
     });
@@ -1443,25 +1510,16 @@ impl TableDelegate for GridDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         let col = &self.columns[col_ix];
-        let mut c = Column::new(col.name.clone(), col.name.clone());
-        // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
-        c = c.p_0();
-        if col.right_align {
-            c.align = gpui::TextAlign::Right;
-        }
-        c.width = col.width;
-        c.resizable = true;
-        c.sort = Some(match &self.sort {
-            Some((name, desc)) if *name == col.name => {
-                if *desc {
-                    ColumnSort::Descending
-                } else {
-                    ColumnSort::Ascending
-                }
-            }
+        let sort = match &self.sort {
+            Some((name, true)) if *name == col.name => ColumnSort::Descending,
+            Some((name, false)) if *name == col.name => ColumnSort::Ascending,
             _ => ColumnSort::Default,
-        });
-        c
+        };
+        // (Its name only: the types are in the Structure view.)
+        Column::new(col.name.clone(), col.width)
+            .right(col.right_align)
+            .movable()
+            .sort(sort)
     }
 
     /// A column header dragged to another spot: reorder the columns and
@@ -1476,80 +1534,7 @@ impl TableDelegate for GridDelegate {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) {
-        let n = self.columns.len();
-        if col_ix >= n || to_ix >= n || col_ix == to_ix {
-            return;
-        }
-        fn shift<T>(v: &mut Vec<T>, from: usize, to: usize) {
-            if from < v.len() && to < v.len() {
-                let x = v.remove(from);
-                v.insert(to, x);
-            }
-        }
-        // new_ix[old] = where the column at `old` ends up.
-        let mut order: Vec<usize> = (0..n).collect();
-        shift(&mut order, col_ix, to_ix);
-        let mut new_ix = vec![0; n];
-        for (pos, old) in order.iter().enumerate() {
-            new_ix[*old] = pos;
-        }
-        shift(&mut self.columns, col_ix, to_ix);
-        if self.metas.len() == n {
-            shift(&mut self.metas, col_ix, to_ix);
-        }
-        for row in self.rows.values_mut() {
-            shift(row, col_ix, to_ix);
-        }
-        for e in self.edits.values_mut() {
-            shift(&mut e.original, col_ix, to_ix);
-            e.changes = std::mem::take(&mut e.changes)
-                .into_iter()
-                .map(|(c, v)| (new_ix.get(c).copied().unwrap_or(c), v))
-                .collect();
-        }
-        for row in self.deleted.values_mut() {
-            shift(row, col_ix, to_ix);
-        }
-        self.editing = None;
-        self.history.clear();
-    }
-
-    fn render_last_empty_col(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        // No filler column after the last one.
-        div()
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        let col = &self.columns[col_ix];
-        let t = cx.theme();
-        // Name only (types live in the Structure view), medium weight;
-        // numeric columns right-align the header with their values.
-        div()
-            .when(col.right_align, |this| this.w_full().text_right())
-            .px_2()
-            .text_size(px(crate::settings::table_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .font_family(crate::settings::table_font())
-            .text_color(t.foreground)
-            .child(col.name.clone())
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        div().id(("grid-row", row_ix))
+        self.reorder(col_ix, to_ix);
     }
 
     /// Deleted / inserted / edited rows keep their color when selected
@@ -1670,9 +1655,7 @@ impl TableDelegate for GridDelegate {
             }
             _ => cell,
         };
-        // The context menu hangs off the cell itself: in cell-selection mode
-        // DataTable stops right-click propagation at the cell, so a
-        // table-level menu would never open. Views get the read-only part.
+        // Views get the read-only part of the menu.
         let entity = cx.entity();
         cell.context_menu(move |menu, window, cx| {
             let deleted = entity.read(cx).delegate().is_row_deleted(row_ix);
@@ -2017,30 +2000,86 @@ fn cell_menu(
     menu
 }
 
-/// Build the grid element for a tab state.
-pub fn grid_element(state: &Entity<TableState<GridDelegate>>) -> DataTable<GridDelegate> {
-    DataTable::new(state)
-        // The pane frames the grid; no second rounded border inside it.
-        .bordered(false)
-        .stripe(crate::settings::get().grid_stripes)
-}
-
 /// Create the table state for a grid tab (cell selection so double-click edits).
 pub fn new_state(
     delegate: GridDelegate,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TableState<GridDelegate>> {
-    cx.new(|cx| {
-        TableState::new(delegate, window, cx)
-            .cell_selectable(true)
-            .row_selectable(true)
-            // No whole-column (vertical) selection highlight.
-            .col_selectable(false)
-            // No empty row-header gutter on the left; re-clicking a selected
-            // cell still escalates to whole-row selection.
-            .row_header(false)
-    })
+    cx.new(|cx| TableState::new(delegate, window, cx))
+}
+
+#[cfg(test)]
+mod moved_column_tests {
+    use gpui::px;
+    use serde_json::{Value, json};
+
+    use super::{GridColumn, GridDelegate};
+    use crate::db;
+    use crate::engine::Engine;
+
+    /// Rows that are fetched after a column was moved are in the order of
+    /// the table, and have to be put in the one on screen: what is under a
+    /// header is what an edit there is saved to.
+    #[test]
+    fn rows_fetched_later_are_under_their_headers() {
+        let file = format!("thumbi-grid-moved-{}.db", std::process::id());
+        let path = std::env::temp_dir().join(file);
+        std::fs::write(&path, "").unwrap();
+        let mut conn = db::dev_default();
+        conn.engine = Engine::Sqlite;
+        conn.database = path.display().to_string();
+        let rt = db::runtime();
+        let sqlite = rt.block_on(crate::drivers::sqlite::connect(&conn)).unwrap();
+        for sql in [
+            "CREATE TABLE t (a INTEGER, b TEXT, c TEXT, PRIMARY KEY (a, b))",
+            "INSERT INTO t VALUES (1, 'b1', 'c1'), (2, 'b2', 'c2')",
+        ] {
+            rt.block_on(sqlite.driver().exec(sql.into())).unwrap();
+        }
+        let metas = rt
+            .block_on(db::fetch_columns(&sqlite, "main", "t"))
+            .unwrap();
+        let fetch = |offset| {
+            let window = db::fetch_window(&sqlite, "main", "t", None, None, true, 1, offset);
+            rt.block_on(window).unwrap()
+        };
+        let mut grid = GridDelegate::new(sqlite.clone(), "main".into(), "t".into(), true);
+        grid.columns = metas
+            .iter()
+            .map(|m| GridColumn {
+                name: m.name.clone(),
+                pg_type: m.pg_type.clone(),
+                width: px(100.),
+                right_align: false,
+            })
+            .collect();
+        (grid.metas, grid.table_metas) = (metas.clone(), metas);
+        let key_before = {
+            grid.store_window(1, fetch(1));
+            grid.ctids.get(&1).cloned()
+        };
+        grid.store_window(0, fetch(0));
+        grid.reorder(0, 2);
+        grid.store_window(1, fetch(1));
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
+
+        assert_eq!(grid.column_names(), ["b", "c", "a"]);
+        let row = |values: [Value; 3]| Some(values.to_vec());
+        assert_eq!(
+            grid.rows.get(&0).cloned(),
+            row([json!("b1"), json!("c1"), json!(1)])
+        );
+        assert_eq!(
+            grid.rows.get(&1).cloned(),
+            row([json!("b2"), json!("c2"), json!(2)])
+        );
+        // And it is still known as the same row.
+        assert!(key_before.is_some());
+        assert_eq!(grid.ctids.get(&1).cloned(), key_before);
+    }
 }
 
 /// A grid save on non-SQL engines, end to end: the statements the grid

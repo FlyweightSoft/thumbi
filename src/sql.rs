@@ -16,11 +16,10 @@ use crate::cell_edit::{self, CellEditHost, CellEditor};
 use crate::db::{EditSource, Stmt};
 use crate::grid;
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use crate::ui::theme::ActiveTheme as _;
+use crate::ui::table::{Column, TableDelegate, TableState};
 use crate::windows::{app_of, with_app};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
 use serde_json::Value;
 
 /// Max rows fetched for one SELECT (100k-row acceptance query fits).
@@ -605,61 +604,19 @@ impl TableDelegate for QueryDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         let col = &self.columns[col_ix];
-        let mut c = Column::new(col.name.clone(), col.name.clone());
-        // Fixed column order: this delegate keeps its data by position.
-        c.movable = false;
-        // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
-        c = c.p_0();
-        if col.right {
-            c.align = gpui::TextAlign::Right;
-        }
-        c.width = self.widths.get(col_ix).copied().unwrap_or(px(180.));
-        c.resizable = true;
-        c.sort = None;
-        c
+        let width = self.widths.get(col_ix).copied().unwrap_or(px(180.));
+        Column::new(col.name.clone(), width).right(col.right)
     }
 
-    fn render_last_empty_col(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        // No filler column after the last one.
-        div()
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .when(self.columns[col_ix].right, |this| {
-                this.w_full().text_right()
-            })
-            .px_2()
-            .text_size(px(crate::settings::table_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .font_family(crate::settings::table_font())
-            .text_color(cx.theme().foreground)
-            .child(self.columns[col_ix].name.clone())
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        let tr = div().id(("result-row", row_ix));
-        if self.deleted.contains(&row_ix) {
-            tr.bg(crate::theme::Change::Deleted.row(false))
+    fn row_tint(&self, row_ix: usize, selected: bool, _cx: &App) -> Option<Hsla> {
+        let change = if self.deleted.contains(&row_ix) {
+            crate::theme::Change::Deleted
         } else if self.edits.contains_key(&row_ix) {
-            tr.bg(crate::theme::Change::Edited.row(false))
+            crate::theme::Change::Edited
         } else {
-            tr
-        }
+            return None;
+        };
+        Some(change.row(selected))
     }
 
     fn render_td(
@@ -710,9 +667,7 @@ impl TableDelegate for QueryDelegate {
                 right,
                 cx,
             ));
-        // Menu on the cell itself: cell-selection mode stops right-click
-        // propagation at the cell (see grid.rs). Read-only results get
-        // the copy part.
+        // Read-only results get the copy part of the menu.
         let entity = cx.entity();
         cell.context_menu(move |menu, window, cx| {
             let deleted = entity.read(cx).delegate().is_row_deleted(row_ix);
@@ -741,34 +696,11 @@ impl TableDelegate for QueryDelegate {
             .map(|v| grid::cell_text(self.dialect, v))
             .unwrap_or_default()
     }
-
-    fn perform_sort(
-        &mut self,
-        _col_ix: usize,
-        _sort: ColumnSort,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) {
-    }
-}
-
-pub fn result_element(state: &Entity<TableState<QueryDelegate>>) -> DataTable<QueryDelegate> {
-    DataTable::new(state)
-        // The pane frames the grid; no second rounded border inside it.
-        .bordered(false)
-        .stripe(crate::settings::get().grid_stripes)
 }
 
 /// Result grid state: cell selection (double-click edits), no row gutter.
 pub fn new_result_state(window: &mut Window, cx: &mut App) -> Entity<TableState<QueryDelegate>> {
-    cx.new(|cx| {
-        TableState::new(QueryDelegate::empty(), window, cx)
-            .cell_selectable(true)
-            .row_selectable(true)
-            // No whole-column (vertical) selection highlight.
-            .col_selectable(false)
-            .row_header(false)
-    })
+    cx.new(|cx| TableState::new(QueryDelegate::empty(), window, cx))
 }
 
 /// Build typed columns from JSON rows: numeric-only columns right-align.

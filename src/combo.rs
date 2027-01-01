@@ -2,10 +2,10 @@
 //! index_algorithm, is_unique): ten rows tall, scrolls with the wheel and
 //! keeps the highlighted entry in view through its `ScrollHandle`.
 
+use crate::ui::table::{TableDelegate, TableState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{TableDelegate, TableState};
 
 const SHOWN: f32 = 10.;
 

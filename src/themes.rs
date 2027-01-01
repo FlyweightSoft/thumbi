@@ -471,17 +471,18 @@ pub fn visible_input(p: &Pal) -> u32 {
         .unwrap_or(p.input)
 }
 
-fn grid_rule(p: &Pal) -> String {
+/// `0xrrggbbaa`.
+pub fn grid_rule(p: &Pal) -> u32 {
     let lum = |c: u32| {
         let ch = |s: u32| ((c >> s) & 0xFF) as f32;
         0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
     };
     let span = lum(p.fg) - lum(p.bg);
     if span.abs() < 1. {
-        return hex(grid_line(p));
+        return grid_line(p) << 8 | 0xFF;
     }
     let t = ((lum(grid_line(p)) - lum(p.bg)) / span).clamp(0.04, 0.6);
-    hexa(p.fg, (t * 255.).round() as u8)
+    p.fg << 8 | (t * 255.).round() as u32
 }
 
 /// Row / column rules: the theme border, unless it is too close to the
@@ -563,7 +564,7 @@ pub fn config_json(p: &Pal) -> Value {
         ("table.hover.background", hex(p.hover)),
         ("table.active.background", hex(p.selection)),
         ("table.active.border", hex(p.accent)),
-        ("table.row.border", grid_rule(p)),
+        ("table.row.border", format!("#{:08x}", grid_rule(p))),
         ("selection.background", hexa(p.accent, 0x55)),
         ("caret", hex(p.accent)),
         ("ring", hex(p.accent)),
@@ -674,6 +675,8 @@ const WORKSPACE_DARK_EXTRA: &[(&str, &str)] = &[
     ("table_active", "#1E40AF33"),
     ("table_active_border", "#1D4ED8"),
     ("warning", "#FACC15"),
+    ("table_head", "#17171766"),
+    ("table_hover", "#26262699"),
     ("table_row_border", "#FFFFFF1C"),
     ("tokens.table", "#000000"),
     ("tokens.table_even", "#0C0C0C"),

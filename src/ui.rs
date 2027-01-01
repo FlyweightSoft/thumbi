@@ -35,6 +35,7 @@ pub mod shimmer;
 pub mod spinner;
 pub mod split;
 pub mod switch;
+pub mod table;
 pub mod tabs;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -55,14 +56,15 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
-/// The keys of menus, popovers, select lists, the palette and formatted text. After every other binding: of two that
-/// fit, GPUI takes the later one.
+/// The keys of menus, popovers, select lists, the palette, formatted text and
+/// tables. After every other binding: of two that fit, GPUI takes the later one.
 pub fn bind_keys(cx: &mut App) {
     menu::bind_keys(cx);
     popover::bind_keys(cx);
     select::bind_keys(cx);
     command::bind_keys(cx);
     markdown::bind_keys(cx);
+    table::bind_keys(cx);
 }
 
 /// The app's own colour, washed over headers that belong to no connection.

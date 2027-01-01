@@ -10,10 +10,10 @@ use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::table::{Column, TableDelegate, TableState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 
 use crate::db::{GridColumnMeta, Stmt};
 use crate::icons::DbIcon;
@@ -22,21 +22,12 @@ use crate::windows::{app_of, with_app};
 /// Structure grid columns.
 const FIELDS: [(&str, f32); 6] = [
     // Narrow enough that Comment is in view without scrolling sideways.
-    ("column_name", 170.),
-    ("data_type", 150.),
-    ("is_nullable", 84.),
-    ("column_default", 160.),
-    ("foreign_key", 170.),
-    ("comment", 226.),
-];
-/// What each column is called on screen (the keys above are the catalog's).
-const LABELS: [&str; 6] = [
-    "Name",
-    "Type",
-    "Nullable",
-    "Default",
-    "Foreign Key",
-    "Comment",
+    ("Name", 170.),
+    ("Type", 150.),
+    ("Nullable", 84.),
+    ("Default", 160.),
+    ("Foreign Key", 170.),
+    ("Comment", 226.),
 ];
 const F_NAME: usize = 0;
 const F_TYPE: usize = 1;
@@ -626,47 +617,7 @@ impl TableDelegate for StructureDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         let (name, width) = FIELDS[col_ix];
-        let mut c = Column::new(name, name);
-        // Fixed column order: this delegate keeps its data by position.
-        c.movable = false;
-        // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
-        c = c.p_0();
-        c.width = px(width);
-        c.resizable = true;
-        c
-    }
-
-    fn render_last_empty_col(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        // No filler column after the last one.
-        div()
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .px_2()
-            .text_size(px(crate::settings::table_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .font_family(crate::settings::table_font())
-            .text_color(cx.theme().foreground)
-            .child(LABELS[col_ix])
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        div().id(("struct-row", row_ix))
+        Column::new(name, px(width))
     }
 
     /// Pending colors stay visible on the selected row (a stronger shade).
@@ -899,22 +850,7 @@ pub fn new_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TableState<StructureDelegate>> {
-    cx.new(|cx| {
-        TableState::new(delegate, window, cx)
-            .cell_selectable(true)
-            .row_selectable(true)
-            // No whole-column (vertical) selection highlight.
-            .col_selectable(false)
-            .row_header(false)
-            .sortable(false)
-    })
-}
-
-pub fn element(state: &Entity<TableState<StructureDelegate>>) -> DataTable<StructureDelegate> {
-    DataTable::new(state)
-        // The pane frames the grid; no second rounded border inside it.
-        .bordered(false)
-        .stripe(crate::settings::get().grid_stripes)
+    cx.new(|cx| TableState::new(delegate, window, cx))
 }
 
 #[cfg(test)]

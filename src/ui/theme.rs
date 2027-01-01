@@ -74,6 +74,9 @@ theme! {
     table_active
     table_active_border
     table_even
+    table_head
+    table_hover
+    table_row_border
     title_bar
     title_bar_border
     status_bar
@@ -157,6 +160,9 @@ impl Theme {
             )),
             table_active: c(p.selection).opacity(0.2),
             table_active_border: accent,
+            table_head: surface,
+            table_hover: c(p.hover),
+            table_row_border: rgba(crate::themes::grid_rule(p)).into(),
             title_bar: surface,
             title_bar_border: border,
             status_bar: surface,

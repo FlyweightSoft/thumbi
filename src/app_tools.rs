@@ -187,7 +187,7 @@ impl ThumbiApp {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .child(crate::sql::result_element(&st)),
+                            .child(st.clone()),
                     ),
             )
             .sheet_in("process-backdrop-in")

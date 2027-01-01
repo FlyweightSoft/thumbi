@@ -16,11 +16,11 @@ use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select, SelectState};
+use crate::ui::table::{TableDelegate, TableState};
 use crate::ui::theme::ActiveTheme as _;
 use chrono::NaiveDate;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::table::{TableDelegate, TableState};
 use serde_json::Value;
 
 use crate::db::GridColumnMeta;
@@ -464,9 +464,9 @@ pub fn invalid_for(sql_type: &str, text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{EditValue, change_for, invalid_for, split_date, split_time};
+    use crate::ui::table::{Column, TableDelegate, TableState};
     use gpui::prelude::*;
-    use gpui::{Focusable as _, div, px};
-    use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+    use gpui::{div, px};
 
     #[test]
     fn numeric_columns_reject_text() {
@@ -563,7 +563,7 @@ mod tests {
             1
         }
         fn column(&self, _: usize, _: &gpui::App) -> Column {
-            Column::new("active", "active").width(px(200.))
+            Column::new("active", px(200.))
         }
         fn render_td(
             &mut self,
@@ -584,14 +584,13 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl IntoElement {
-            div().size_full().child(DataTable::new(&self.0))
+            div().size_full().child(self.0.clone())
         }
     }
 
     #[gpui::test]
     fn a_list_in_a_cell_gives_the_keyboard_back_to_the_table(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
             crate::ui::bind_keys(cx);
         });
         let (page, cx) = cx.add_window_view(|window, cx| {
