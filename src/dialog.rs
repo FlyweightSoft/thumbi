@@ -12,7 +12,6 @@ use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::Root;
-use gpui_kit::component::TitleBar;
 
 use crate::ui::ButtonPresets as _;
 
@@ -472,7 +471,7 @@ impl ConnDialog {
                 is_resizable: false,
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let initial = conn.clone().unwrap_or_else(Self::blank);

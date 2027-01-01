@@ -511,6 +511,7 @@ impl ThumbiApp {
         };
         div()
             .id("bar-ai")
+            .occlude()
             .h(px(26.))
             .px(px(8.))
             .flex()

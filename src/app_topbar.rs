@@ -29,7 +29,7 @@ pub(super) struct BarItem {
 impl BarItem {
     pub(super) fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            base: div().id(id),
+            base: div().id(id).occlude(),
             menu: None,
         }
     }
@@ -115,6 +115,7 @@ pub(super) fn icon_button(
     let hover = hover_bg(cx);
     div()
         .id(id)
+        .occlude()
         .size(px(26.))
         .flex()
         .flex_none()

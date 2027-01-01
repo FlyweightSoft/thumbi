@@ -26,7 +26,7 @@ use crate::ui::menu::PopupMenuItem;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::component::Root;
 
 use crate::db::{self, SavedConnection, SslMode};
 use crate::engine::Engine;
@@ -851,7 +851,7 @@ impl BackupWindow {
                 window_min_size: Some(size(px(660.), px(380.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| Self::new(mode, preselect, session, window, cx));

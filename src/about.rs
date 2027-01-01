@@ -4,7 +4,7 @@
 
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::component::Root;
 
 use crate::icons::DbIcon;
 
@@ -34,7 +34,7 @@ impl AboutWindow {
                 is_minimizable: false,
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let view = cx.new(|cx| AboutWindow {

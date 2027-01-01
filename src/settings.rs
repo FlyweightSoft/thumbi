@@ -15,7 +15,7 @@ use gpui::*;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::component::{Root, Sizable as _, TitleBar};
+use gpui_kit::component::{Root, Sizable as _};
 use serde::{Deserialize, Serialize};
 
 use crate::themes;
@@ -680,7 +680,7 @@ impl SettingsWindow {
                 window_min_size: Some(size(px(560.), px(360.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let view = cx.new(|cx| SettingsWindow::new(window, cx));

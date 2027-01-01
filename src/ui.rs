@@ -25,18 +25,20 @@ pub mod popover;
 pub mod select;
 pub mod spinner;
 pub mod switch;
+pub mod tabs;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod theme;
+pub mod titlebar;
 pub mod tooltip;
 
 use self::input::{Input, InputState};
+use self::titlebar::TitleBar;
 use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::TitleBar;
 
 use gpui::prelude::FluentBuilder as _;
 
@@ -98,7 +100,7 @@ pub fn window_title_bar(title: impl Into<SharedString>, cx: &App) -> TitleBar {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.into()),
         )
-        // (Balances the traffic lights, so the title is truly centred.)
+        // (Balances the traffic lights, so that the title is centred.)
         .child(div().w(px(60.)))
 }
 

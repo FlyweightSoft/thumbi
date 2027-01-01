@@ -5,7 +5,6 @@
 use crate::ui::icon::Assets;
 use gpui::*;
 use gpui_kit::component::Root;
-use gpui_kit::component::TitleBar;
 
 mod about;
 mod acp;
@@ -214,7 +213,7 @@ fn open_main_window(cx: &mut App, start: Start) {
             window_min_size: Some(size(px(720.), px(440.))),
             focus: !crate::background(),
             display_id,
-            ..TitleBar::window_options()
+            ..crate::ui::titlebar::window_options()
         },
         |window, cx| {
             let initial = db::load_connections()

@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use crate::ui::input::InputState;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::component::Root;
 
 use crate::app::ThumbiApp;
 use crate::windows;
@@ -272,7 +272,7 @@ fn open_new(kind: ToolKind, app: Entity<ThumbiApp>, cx: &mut App) -> Option<AnyW
             display_id,
             focus: !crate::background(),
             kind: crate::theme::secondary_window_kind(),
-            ..TitleBar::window_options()
+            ..crate::ui::titlebar::window_options()
         },
         |window, cx| {
             app.update(cx, |app, cx| app.tool_opened(kind, window, cx));

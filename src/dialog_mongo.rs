@@ -8,10 +8,9 @@ use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenuItem;
+use crate::ui::tabs::Tabs;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::tab::TabBar;
 
 use super::ConnDialog;
 use crate::conn_mongo::{DEFAULT_URI, MongoAuth, MongoForm, TABS};
@@ -594,15 +593,15 @@ impl ConnDialog {
             }
         }
 
-        let tabs = TabBar::new("mg-tabs")
-            .underline()
-            .small()
-            .selected_index(m.tab)
-            .children(TABS)
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+        let tabs = Tabs::new(
+            "mg-tabs",
+            TABS,
+            m.tab,
+            cx.listener(|this, ix: &usize, _, cx| {
                 this.form.mongo.tab = *ix;
                 cx.notify();
-            }));
+            }),
+        );
 
         div()
             .flex()

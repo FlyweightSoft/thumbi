@@ -15,7 +15,7 @@ use crate::ui::menu::PopupMenuItem;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::component::Root;
 
 use crate::ui::ButtonPresets as _;
 use serde_json::Value;
@@ -369,7 +369,7 @@ impl ExportWindow {
                 window_min_size: Some(size(px(500.), px(480.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| ExportWindow::new(pool, source, window, cx));

@@ -12,9 +12,9 @@ use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use crate::ui::theme::ActiveTheme as _;
+use crate::ui::titlebar::TitleBar;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::TitleBar;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{h_resizable, resizable_panel};
 
@@ -757,7 +757,7 @@ impl ThumbiApp {
         }
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
         use topbar::BarItem;
         let (fg, muted) = topbar::colors(cx);
         if self.screen == AppScreen::Server {
@@ -1026,6 +1026,7 @@ impl ThumbiApp {
         };
         div()
             .id("status-update")
+            .occlude()
             .flex()
             .items_center()
             .gap_1()
@@ -5663,7 +5664,15 @@ impl Render for ThumbiApp {
             .bg(t.background)
             .text_color(t.foreground)
             .font_family(crate::settings::ui_font())
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(cx).on_close({
+                let app = cx.weak_entity();
+                move |window, cx| {
+                    let close = app.update(cx, |this, cx| this.on_close_request(window, cx));
+                    if close.unwrap_or(true) {
+                        window.remove_window();
+                    }
+                }
+            }))
             .child(match self.screen {
                 AppScreen::Connection => self.render_connection(window, cx),
                 AppScreen::Workspace => self.render_workspace(window, cx).into_any_element(),
