@@ -11,12 +11,12 @@ use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
+use crate::ui::split::{Split, SplitState};
 use crate::ui::theme::ActiveTheme as _;
 use crate::ui::titlebar::TitleBar;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::{h_resizable, resizable_panel};
 
 use crate::actions::*;
 use crate::conn::ConnectionForm;
@@ -389,6 +389,7 @@ pub struct ThumbiApp {
     synced_tab: Option<(TableKind, String)>,
     sidebar_panel: SidebarPanel,
     sidebar_open: bool,
+    sidebar_split: Entity<SplitState>,
     sidebar_focus: FocusHandle,
     /// Objects marked for DROP (red until ⌘S).
     pending_drops: Vec<(TableKind, String)>,
@@ -628,6 +629,7 @@ impl ThumbiApp {
             synced_tab: None,
             sidebar_panel: SidebarPanel::Tables,
             sidebar_open: true,
+            sidebar_split: cx.new(|_| SplitState::default()),
             sidebar_focus: cx.focus_handle(),
             pending_drops: Vec::new(),
             pending_renames: Vec::new(),
@@ -5107,15 +5109,11 @@ impl ThumbiApp {
             return div().flex_1().min_h_0().flex().flex_col().child(main);
         }
         div().flex_1().min_h_0().flex().flex_col().child(
-            h_resizable("workspace-split")
-                .child(
-                    resizable_panel()
-                        .size(px(240.))
-                        .size_range(px(180.)..px(400.))
-                        .flex_none()
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(resizable_panel().child(main)),
+            Split::new(&self.sidebar_split, main).left(
+                px(240.),
+                px(180.)..px(400.),
+                self.render_sidebar(cx),
+            ),
         )
     }
 }

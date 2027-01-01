@@ -15,6 +15,7 @@
 
 pub mod button;
 pub mod checkbox;
+pub mod fold;
 pub mod icon;
 pub mod input;
 pub mod keycap;
@@ -23,7 +24,9 @@ pub mod menu;
 pub mod place;
 pub mod popover;
 pub mod select;
+pub mod shimmer;
 pub mod spinner;
+pub mod split;
 pub mod switch;
 pub mod tabs;
 #[cfg(test)]

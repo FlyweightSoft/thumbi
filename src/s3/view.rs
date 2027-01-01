@@ -33,11 +33,11 @@ use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::split::{Split, SplitState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use crate::ui::ButtonPresets as _;
 
@@ -144,7 +144,7 @@ struct Preview {
 pub struct StoreView {
     store: Arc<Store>,
     /// Where the line between the list and the preview pane was dragged.
-    preview_split: Entity<ResizableState>,
+    preview_split: Entity<SplitState>,
     /// The saved connection it was opened with.
     conn: crate::db::SavedConnection,
     /// The buckets, as last listed (made and deleted ones included).
@@ -308,7 +308,7 @@ impl StoreView {
             filter: String::new(),
             search: None,
             preview_open: true,
-            preview_split: cx.new(|_| ResizableState::default()),
+            preview_split: cx.new(|_| SplitState::default()),
             viewer: false,
             preview: None,
             jobs: Vec::new(),
@@ -3129,13 +3129,7 @@ impl Render for StoreView {
                 .into_any_element()
         } else {
             // The line between the list and the preview pane can be dragged.
-            let mut split = h_resizable("s3-preview-split")
-                .with_state(&self.preview_split)
-                .child(
-                    resizable_panel()
-                        .size_range(px(320.)..Pixels::MAX)
-                        .child(list_pane),
-                );
+            let mut split = Split::new(&self.preview_split, list_pane).main_min(px(320.));
             if self.preview_open {
                 let tab = |id: &'static str,
                            label: &'static str,
@@ -3159,18 +3153,16 @@ impl Render for StoreView {
                     .border_color(border)
                     .child(tab("s3-tab-preview", "Preview", false, cx))
                     .child(tab("s3-tab-info", "Info", true, cx));
-                split = split.child(
-                    resizable_panel()
-                        .size(px(440.))
-                        .size_range(px(280.)..px(1600.))
-                        .flex_none()
-                        .child(div().size_full().flex().flex_col().child(tabs).child(
-                            div().flex_1().min_h_0().child(if self.info_pane {
-                                self.render_info(cx)
-                            } else {
-                                self.render_preview(false, cx)
-                            }),
-                        )),
+                split = split.right(
+                    px(440.),
+                    px(280.)..px(1600.),
+                    div().size_full().flex().flex_col().child(tabs).child(
+                        div().flex_1().min_h_0().child(if self.info_pane {
+                            self.render_info(cx)
+                        } else {
+                            self.render_preview(false, cx)
+                        }),
+                    ),
                 );
             }
             div()

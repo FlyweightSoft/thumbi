@@ -1053,27 +1053,26 @@ impl ThumbiApp {
                     // Folding draws the tiles up under the heading and
                     // unfolding lets them down, so the cards below move
                     // rather than jump.
-                    .child(
-                        gpui_kit::component::collapsible::Collapsible::new()
-                            .open(!folded)
-                            .motion_id(SharedString::from(format!("fold-{}", ws_group_key(group))))
-                            .content(if empty {
-                                div()
-                                    .px(px(4.))
-                                    .py(px(10.))
-                                    .text_size(zrem(13.))
-                                    .font_family(ui.clone())
-                                    .text_color(muted)
-                                    .child(if group.is_some() {
-                                        "Nothing here yet. Drag a workspace onto this group, or \
+                    .child(crate::ui::fold::Fold::new(
+                        SharedString::from(format!("fold-{}", ws_group_key(group))),
+                        !folded,
+                        if empty {
+                            div()
+                                .px(px(4.))
+                                .py(px(10.))
+                                .text_size(zrem(13.))
+                                .font_family(ui.clone())
+                                .text_color(muted)
+                                .child(if group.is_some() {
+                                    "Nothing here yet. Drag a workspace onto this group, or \
                                          right-click one and choose Move to Group."
-                                    } else {
-                                        "Drop a workspace here to take it out of its group."
-                                    })
-                            } else {
-                                tile_grid(rows).pt(px(8.))
-                            }),
-                    ),
+                                } else {
+                                    "Drop a workspace here to take it out of its group."
+                                })
+                        } else {
+                            tile_grid(rows).pt(px(8.))
+                        },
+                    )),
             );
         }
         if query.is_empty() {

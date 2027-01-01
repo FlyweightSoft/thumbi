@@ -1791,11 +1791,11 @@ impl ThumbiApp {
                 .gap_2()
                 .text_caption()
                 .text_color(muted)
-                .child(
-                    gpui_kit::component::shimmer::ShimmerText::new("Working…")
-                        .id("ai-working")
-                        .highlight_color(fg),
-                )
+                .child(crate::ui::shimmer::Shimmer::new(
+                    "ai-working",
+                    "Working…",
+                    fg,
+                ))
         });
         let composer = self.ai.input.clone().map(|input| {
             div()
@@ -2138,9 +2138,7 @@ fn render_entry(
                     )
                     .child(Icon::new(IconName::Brain).size(px(12.)))
                     .child(if thinking {
-                        gpui_kit::component::shimmer::ShimmerText::new("Thinking")
-                            .id(("ai-thinking", ix))
-                            .highlight_color(fg)
+                        crate::ui::shimmer::Shimmer::new(("ai-thinking", ix), "Thinking", fg)
                             .into_any_element()
                     } else {
                         "Thought".into_any_element()

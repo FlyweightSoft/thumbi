@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
+use crate::ui::split::{Split, SplitState};
 
 use super::changes::ChangeAction;
 use super::*;
@@ -60,7 +60,7 @@ pub(super) struct Browser {
     pub note: Option<(bool, String)>,
     /// Bumped on each read, so a slow older answer is dropped.
     pub epoch: u64,
-    pub split: Entity<ResizableState>,
+    pub split: Entity<SplitState>,
     pub _refresh: Option<Task<()>>,
 }
 
@@ -86,7 +86,7 @@ impl Browser {
             scaling: None,
             note: None,
             epoch: 0,
-            split: cx.new(|_| ResizableState::default()),
+            split: cx.new(|_| SplitState::default()),
             _refresh: None,
         }
     }
@@ -1377,21 +1377,9 @@ impl ClusterView {
                 .into_any_element();
         }
         let table = self.render_table(cx);
-        let mut split = h_resizable("kube-detail-split")
-            .with_state(&self.browser.split)
-            .child(
-                resizable_panel()
-                    .size_range(px(360.)..Pixels::MAX)
-                    .child(table),
-            );
+        let mut split = Split::new(&self.browser.split, table).main_min(px(360.));
         if let Some(details) = self.render_details(cx) {
-            split = split.child(
-                resizable_panel()
-                    .size(px(420.))
-                    .size_range(px(300.)..px(1200.))
-                    .flex_none()
-                    .child(details),
-            );
+            split = split.right(px(420.), px(300.)..px(1200.), details);
         }
         div()
             .flex_1()

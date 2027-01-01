@@ -8,7 +8,6 @@ use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::{h_flex, v_flex};
 
 use crate::theme::TextCaption as _;
 
@@ -85,12 +84,16 @@ fn card(version: &str, url: &str, close: crate::ui::toast::Close, cx: &App) -> A
     let t = cx.theme();
     let (accent, muted) = (t.accent, t.muted_foreground);
     let url = url.to_string();
-    v_flex()
+    div()
+        .flex()
+        .flex_col()
         .w_full()
         .gap_1()
         .font_family(crate::settings::ui_font())
         .child(
-            h_flex()
+            div()
+                .flex()
+                .items_center()
                 .gap_1()
                 .text_caption()
                 .font_weight(FontWeight::MEDIUM)
