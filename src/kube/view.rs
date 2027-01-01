@@ -1312,7 +1312,7 @@ impl Render for ClusterView {
 
 #[cfg(test)]
 mod tests {
-    // (Not `super::*`: the kit's glob brings its own `test` macro.)
+    // (Not `super::*`: gpui's glob brings its own `test` macro.)
     use super::{CommandOutput, Kind, output_lines, table_lines};
 
     fn strings(items: &[&str]) -> Vec<String> {

@@ -789,7 +789,6 @@ mod tests {
 
     fn page(cx: &mut TestAppContext) -> (Entity<Page>, Picked, &mut VisualTestContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
             bind_keys(cx);
         });
         let picked = Picked::default();

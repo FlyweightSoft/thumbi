@@ -10,7 +10,6 @@ use crate::ui::button::Button;
 use crate::ui::icon::Icon;
 use crate::ui::icon::IconName;
 use crate::ui::menu::PopupMenuItem;
-use gpui_kit::component::Root;
 use serde_json::{Map, Value};
 
 use super::*;
@@ -362,7 +361,7 @@ impl ImportFileWindow {
                 let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
                 windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

@@ -2,11 +2,11 @@
 //! editable SQL results:
 //!
 //! - `bool` and enum columns → a select list (values + `NULL` when nullable)
-//! - `date` / `timestamp[tz]` → kit `DatePicker`; a timestamp keeps its
+//! - `date` / `timestamp[tz]` → a calendar; a timestamp keeps its
 //!   original time-of-day + zone, only the date part changes
 //! - everything else → a plain text `Input`
 //!
-//! Choosing a value in a Select / DatePicker commits immediately; a text
+//! Choosing a value in a list or a calendar commits immediately; a text
 //! input commits on Enter or blur. The host delegate implements
 //! [`CellEditHost`] so the widgets' events can reach its `commit_edit`.
 

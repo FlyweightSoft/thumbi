@@ -235,7 +235,7 @@ pub fn display_sql(dialect: crate::engine::Dialect, w: &WhereClause) -> String {
     sql
 }
 
-/// One live filter row in the bar: column + operator pickers (kit Selects,
+/// One live filter row in the bar: column + operator pickers (select lists,
 /// so ⌘← / ⌘→ can open them) and the value field.
 pub struct FilterRow {
     pub enabled: bool,
@@ -334,7 +334,7 @@ pub struct FilterBar {
 
 #[cfg(test)]
 mod tests {
-    // Not `super::*`: gpui_kit's glob exports its own `test` attribute macro.
+    // Not `super::*`: gpui's glob exports its own `test` attribute macro.
     use super::{FilterOp, FilterSpec, GridColumnMeta, build_where};
 
     fn col(name: &str, ty: &str) -> GridColumnMeta {

@@ -156,7 +156,6 @@ mod tests {
         disabled: bool,
         cx: &mut TestAppContext,
     ) -> (gpui::Entity<Page>, &mut VisualTestContext) {
-        cx.update(gpui_kit::init);
         cx.add_window_view(|_, _| Page {
             on: false,
             disabled,

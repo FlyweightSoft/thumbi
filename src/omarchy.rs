@@ -206,9 +206,8 @@ fn parse(text: &str, light_marker: bool) -> Option<Pal> {
         variable: bright_fg,
         property: get(&["bright_blue", "color12"]).unwrap_or(blue),
         comment: dark_fg,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     })
 }
@@ -302,14 +301,5 @@ color4 = "#0000ff"
         )
         .unwrap();
         assert!(!p.light);
-    }
-
-    #[test]
-    fn built_theme_config_parses() {
-        let p = parse(TOKYO, false).unwrap();
-        let cfg = serde_json::from_value::<gpui_kit::component::theme::ThemeConfig>(
-            crate::themes::config_json(&p),
-        );
-        assert!(cfg.is_ok(), "{:?}", cfg.err());
     }
 }

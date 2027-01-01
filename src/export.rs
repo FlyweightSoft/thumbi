@@ -15,7 +15,6 @@ use crate::ui::menu::PopupMenuItem;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::Root;
 
 use crate::ui::ButtonPresets as _;
 use serde_json::Value;
@@ -377,7 +376,7 @@ impl ExportWindow {
                 let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
                 crate::windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

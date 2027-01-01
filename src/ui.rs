@@ -21,6 +21,7 @@ pub mod code;
 pub mod command;
 pub mod editor;
 pub mod fold;
+pub mod frame;
 pub mod icon;
 pub mod input;
 pub mod keycap;
@@ -57,9 +58,10 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
-/// The keys of menus, popovers, select lists, the palette, formatted text and
+/// The keys of windows, menus, popovers, select lists, the palette, formatted text and
 /// tables. After every other binding: of two that fit, GPUI takes the later one.
 pub fn bind_keys(cx: &mut App) {
+    frame::bind_keys(cx);
     menu::bind_keys(cx);
     popover::bind_keys(cx);
     select::bind_keys(cx);

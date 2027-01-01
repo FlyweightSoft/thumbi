@@ -26,7 +26,6 @@ use crate::ui::menu::PopupMenuItem;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::Root;
 
 use crate::db::{self, SavedConnection, SslMode};
 use crate::engine::Engine;
@@ -856,7 +855,7 @@ impl BackupWindow {
             move |window, cx| {
                 let view = cx.new(|cx| Self::new(mode, preselect, session, window, cx));
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

@@ -460,7 +460,6 @@ mod tests {
 
     fn page(searchable: bool, cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
             crate::ui::input::bind_keys(cx);
             bind_keys(cx);
         });

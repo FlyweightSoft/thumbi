@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use crate::ui::input::InputState;
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::Root;
 
 use crate::app::ThumbiApp;
 use crate::windows;
@@ -277,7 +276,7 @@ fn open_new(kind: ToolKind, app: Entity<ThumbiApp>, cx: &mut App) -> Option<AnyW
         |window, cx| {
             app.update(cx, |app, cx| app.tool_opened(kind, window, cx));
             let view = cx.new(|cx| ToolWindow::new(kind, app, window, cx));
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.new(|_| crate::ui::frame::Frame::new(view))
         },
     );
     match result {

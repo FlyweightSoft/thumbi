@@ -12,7 +12,6 @@ use crate::ui::select::{Chosen, Select, SelectState};
 use crate::ui::settings::{Control, Group, Item, Page, Settings, SettingsState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::Root;
 use serde::{Deserialize, Serialize};
 
 use crate::themes;
@@ -695,7 +694,7 @@ impl SettingsWindow {
                         }
                     })
                     .detach();
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

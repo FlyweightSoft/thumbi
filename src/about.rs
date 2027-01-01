@@ -4,7 +4,6 @@
 
 use crate::ui::theme::ActiveTheme as _;
 use gpui::*;
-use gpui_kit::component::Root;
 
 use crate::icons::DbIcon;
 
@@ -41,7 +40,7 @@ impl AboutWindow {
                     focus: cx.focus_handle(),
                 });
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

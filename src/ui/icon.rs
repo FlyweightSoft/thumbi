@@ -188,20 +188,15 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         match FILES.iter().find(|(name, _)| *name == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
-            // What is left of the kit draws icons of its own.
-            None => gpui_kit::assets::AllAssets.load(path),
+            None => Ok(None),
         }
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        let mut found = gpui_kit::assets::AllAssets.list(path)?;
-        found.extend(
-            FILES
-                .iter()
-                .filter(|(name, _)| name.starts_with(path))
-                .map(|(name, _)| SharedString::new_static(name)),
-        );
-        Ok(found)
+        let found = FILES.iter().filter(|(name, _)| name.starts_with(path));
+        Ok(found
+            .map(|(name, _)| SharedString::new_static(name))
+            .collect())
     }
 }
 
@@ -270,13 +265,6 @@ impl RenderOnce for IconName {
     }
 }
 
-// The kit's menus of commands and settings pages still take its own icon.
-impl From<IconName> for gpui_kit::component::Icon {
-    fn from(name: IconName) -> Self {
-        Self::default().path(name.path())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Assets, FILES, Icon, IconName};
@@ -296,7 +284,8 @@ mod tests {
             assert_eq!(Assets.load(path).unwrap().as_deref(), Some(*bytes));
         }
         assert_eq!(IconName::Table2.path(), "lucide/table-2.svg");
-        assert!(Assets.load("lucide/none.svg").ok().flatten().is_none());
+        assert!(Assets.load("lucide/none.svg").unwrap().is_none());
+        assert_eq!(Assets.list("lucide/").unwrap().len(), FILES.len());
     }
 
     struct Page;

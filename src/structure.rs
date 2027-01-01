@@ -855,7 +855,7 @@ pub fn new_state(
 
 #[cfg(test)]
 mod tests {
-    // Not `super::*`: gpui_kit's glob exports its own `test` attribute macro.
+    // Not `super::*`: gpui's glob exports its own `test` attribute macro.
     use super::{GridColumnMeta, StructureDelegate};
 
     fn meta(name: &str, ty: &str, pk: bool) -> GridColumnMeta {

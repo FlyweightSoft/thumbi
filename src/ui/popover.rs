@@ -232,7 +232,6 @@ mod tests {
 
     fn page(controls: bool, cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
             bind_keys(cx);
         });
         cx.add_window_view(move |window, cx| {

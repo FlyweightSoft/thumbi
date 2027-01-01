@@ -4,7 +4,6 @@
 
 use crate::ui::icon::Assets;
 use gpui::*;
-use gpui_kit::component::Root;
 
 mod about;
 mod acp;
@@ -42,7 +41,6 @@ mod icons;
 mod indexes;
 mod installed;
 mod kbd;
-mod kit_theme;
 mod kube;
 mod local;
 mod lsp;
@@ -104,13 +102,12 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg(target_os = "linux")]
     settings::apply_gpu_preference();
-    let app = gpui_kit::application().with_assets(Assets);
+    let app = gpui_platform::application().with_assets(Assets);
     // Dock click / relaunch while running: bring the main window back, or
     // reopen it on the welcome screen if it was closed.
     app.on_reopen(show_main_window);
     dock::set_process_name();
     app.run(move |cx: &mut App| {
-        gpui_kit::init(cx);
         ui::input::bind_keys(cx);
         actions::bind_keys(cx);
         dialog_keys::bind_keys(cx);
@@ -267,7 +264,7 @@ fn open_main_window(cx: &mut App, start: Start) {
                     }
                 }),
             }
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.new(|_| crate::ui::frame::Frame::new(view))
         },
     );
     match result {

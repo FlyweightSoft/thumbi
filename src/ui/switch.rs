@@ -122,7 +122,6 @@ mod tests {
 
     #[gpui::test]
     fn mouse_and_keyboard_flip_it(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
         let (page, cx) = cx.add_window_view(|_, _| Page(false));
         click("target", cx);
         page.read_with(cx, |p, _| assert!(p.0));

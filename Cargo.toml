@@ -8,8 +8,9 @@ repository = "https://github.com/flyweightsoft/thumbi"
 
 [dependencies]
 # The UI engine itself, which Thumbi's own components (src/ui) are built on.
-# The same version gpui-kit uses, until the kit is gone.
 gpui = { package = "gpui-pre", version = "=0.3.6" }
+# What it runs on: windows, text and drawing on macOS, Windows and Linux.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.6", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 gpui-kit = { version = "0.6", features = ["tree-sitter-sql"] }
 anyhow = "1"
 unicode-segmentation = "1"

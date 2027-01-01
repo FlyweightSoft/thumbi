@@ -20,8 +20,7 @@ macro_rules! theme {
         impl Theme {
             /// The color of this name (see `Pal::extra`).
             fn named(&mut self, name: &str) -> Option<&mut Hsla> {
-                // (`tokens.`: the kit has two of some.)
-                match name.trim_start_matches("tokens.") {
+                match name {
                     $(stringify!($color) => Some(&mut self.$color),)*
                     _ => None,
                 }

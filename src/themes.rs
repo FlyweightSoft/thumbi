@@ -53,14 +53,11 @@ pub struct Pal {
     pub property: u32,
     pub comment: u32,
     /// Hand-tuned: `extra` holds the shades that would else be made from
-    /// this palette, and the kit's parts start from its stock theme.
-    pub kit_base: bool,
+    /// this palette.
+    pub hand_tuned: bool,
     /// Theme colors set as given once the theme is made: a color name
-    /// (`tab_bar`; `tokens.table` where the kit has two of it) and `#rrggbb[aa]`.
+    /// (`tab_bar`) and `#rrggbb[aa]`.
     pub extra: &'static [(&'static str, &'static str)],
-    /// The editor's whole highlight theme as JSON (the kit's schema),
-    /// instead of the one made from the syntax colors above.
-    pub highlight: Option<&'static str>,
     /// The file a custom theme was read from.
     pub source: Option<&'static std::path::Path>,
 }
@@ -353,9 +350,8 @@ pub fn from_json(text: &str, file_stem: &str) -> Result<Pal, String> {
         variable: get("variable").unwrap_or(fg),
         property: get("property").unwrap_or(blue),
         comment: get("comment").unwrap_or(muted_fg),
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     };
     match bad {
@@ -510,115 +506,6 @@ pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     m(16) | m(8) | m(0)
 }
 
-fn hexa(c: u32, alpha: u8) -> String {
-    format!("#{c:06x}{alpha:02x}")
-}
-
-/// The kit's `ThemeConfig` JSON for a palette (see `kit_theme`).
-pub fn config_json(p: &Pal) -> Value {
-    let syn = |c: u32| json!({ "color": hex(c) });
-    let colors: serde_json::Map<String, Value> = [
-        ("background", hex(p.bg)),
-        ("foreground", hex(p.fg)),
-        ("border", hex(p.border)),
-        ("input.border", hex(p.input)),
-        ("muted.background", hex(p.elevated)),
-        ("muted.foreground", hex(p.muted_fg)),
-        ("primary.background", hex(p.accent)),
-        ("primary.foreground", hex(p.accent_fg)),
-        ("secondary.background", hex(p.input)),
-        ("secondary.foreground", hex(p.fg)),
-        ("accent.background", hex(p.accent)),
-        ("accent.foreground", hex(p.accent_fg)),
-        ("popover.background", hex(p.elevated)),
-        ("popover.foreground", hex(p.fg)),
-        ("group_box.background", hex(p.surface)),
-        // Window chrome (title bar, sidebar, tab bar, status bar) shares the
-        // quiet surface shade; the content (grid, editor) is the page color.
-        ("title_bar.background", hex(p.surface)),
-        ("title_bar.border", hex(p.border)),
-        ("status_bar.background", hex(p.surface)),
-        ("status_bar.border", hex(p.border)),
-        ("tab_bar.background", hex(p.surface)),
-        ("tab.background", hex(p.surface)),
-        ("tab.active.background", hex(p.bg)),
-        ("tab.foreground", hex(p.muted_fg)),
-        ("tab.active.foreground", hex(p.fg)),
-        ("sidebar.background", hex(p.bg)),
-        ("sidebar.border", hex(p.border)),
-        ("sidebar.foreground", hex(p.fg)),
-        ("sidebar.accent.background", hex(p.selection)),
-        ("sidebar.accent.foreground", hex(p.fg)),
-        ("list.background", hex(p.bg)),
-        ("list.hover.background", hex(p.hover)),
-        ("list.active.background", hexa(p.accent, 0x33)),
-        ("list.active.border", hex(p.accent)),
-        ("table.background", hex(p.bg)),
-        // Stripe: the background nudged toward the text color.
-        (
-            "table.even.background",
-            hex(mix(p.bg, p.fg, if p.light { 0.035 } else { 0.03 })),
-        ),
-        ("table.head.background", hex(p.surface)),
-        ("table.head.foreground", hex(p.muted_fg)),
-        ("table.hover.background", hex(p.hover)),
-        ("table.active.background", hex(p.selection)),
-        ("table.active.border", hex(p.accent)),
-        ("table.row.border", format!("#{:08x}", grid_rule(p))),
-        ("selection.background", hexa(p.accent, 0x55)),
-        ("caret", hex(p.accent)),
-        ("ring", hex(p.accent)),
-        ("link", hex(p.accent)),
-        ("scrollbar.thumb.background", hexa(p.accent, 0x99)),
-        ("switch.background", hex(p.input)),
-        ("window.border", hex(p.border)),
-        ("base.red", hex(p.red)),
-        ("base.green", hex(p.green)),
-        ("base.yellow", hex(p.yellow)),
-        ("base.blue", hex(p.blue)),
-        ("base.magenta", hex(p.magenta)),
-        ("base.cyan", hex(p.cyan)),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), Value::String(v)))
-    .collect();
-    json!({
-        "name": p.name,
-        "mode": if p.light { "light" } else { "dark" },
-        "colors": colors,
-        "highlight": {
-            "editor.background": hex(p.bg),
-            "editor.foreground": hex(p.fg),
-            "editor.active_line.background": hex(p.hover),
-            "editor.line_number": hex(p.comment),
-            "editor.active_line_number": hex(p.fg),
-            "syntax": {
-                "keyword": syn(p.keyword),
-                "function": syn(p.function),
-                "constructor": syn(p.function),
-                "string": syn(p.string),
-                "string.escape": syn(p.constant),
-                "string.special": syn(p.string),
-                "number": syn(p.number),
-                "boolean": syn(p.constant),
-                "constant": syn(p.constant),
-                "type": syn(p.type_),
-                "operator": syn(p.operator),
-                "punctuation": syn(p.punct),
-                "punctuation.bracket": syn(p.punct),
-                "punctuation.delimiter": syn(p.punct),
-                "variable": syn(p.variable),
-                "variable.special": syn(p.constant),
-                "property": syn(p.property),
-                "attribute": syn(p.property),
-                "comment": syn(p.comment),
-                "comment.doc": syn(p.comment),
-                "tag": syn(p.keyword),
-            }
-        }
-    })
-}
-
 /// Workspace Dark: "Le Blackque orange" with every shade named.
 /// Controls sit lighter than the page (inputs and default buttons derive
 /// from `input`); the status colors are softer than the terminal's; the
@@ -678,8 +565,8 @@ const WORKSPACE_DARK_EXTRA: &[(&str, &str)] = &[
     ("table_head", "#17171766"),
     ("table_hover", "#26262699"),
     ("table_row_border", "#FFFFFF1C"),
-    ("tokens.table", "#000000"),
-    ("tokens.table_even", "#0C0C0C"),
+    ("table", "#000000"),
+    ("table_even", "#0C0C0C"),
 ];
 
 pub static PALETTES: &[Pal] = &[
@@ -716,9 +603,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xFFDC96,
         property: 0xFFDC96,
         comment: 0x637777,
-        kit_base: true,
+        hand_tuned: true,
         extra: WORKSPACE_DARK_EXTRA,
-        highlight: Some(include_str!("../assets/zed-theme.json")),
         source: None,
     },
     // Database Light — default light theme: Database's blue accent, neutral whites,
@@ -755,9 +641,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x8A6414,
         property: 0x4A4A4A,
         comment: 0x8A9696,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://github.com/atom/atom/tree/master/packages/one-light-syntax
@@ -792,9 +677,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xE45649,
         property: 0xE45649,
         comment: 0xA0A1A7,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // kanagawa.nvim (lotus)
@@ -829,9 +713,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x545464,
         property: 0x77713F,
         comment: 0x8A8980,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // folke/tokyonight.nvim (day)
@@ -866,9 +749,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x3760BF,
         property: 0x387068,
         comment: 0x848CB5,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // morhetz/gruvbox (light, medium)
@@ -903,9 +785,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x076678,
         property: 0x427B58,
         comment: 0x928374,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // rosepinetheme.com (dawn)
@@ -940,9 +821,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x575279,
         property: 0x907AA9,
         comment: 0x9893A5,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // ethanschoonover.com/solarized (light)
@@ -977,9 +857,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x268BD2,
         property: 0x6C71C4,
         comment: 0x93A1A1,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://github.com/rebelot/kanagawa.nvim (wave)
@@ -1014,9 +893,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xDCD7BA,
         property: 0xE6C384,
         comment: 0x727169,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // kanagawa.nvim (dragon)
@@ -1051,9 +929,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xC5C9C5,
         property: 0xC4B28A,
         comment: 0x737C73,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://catppuccin.com/palette (mocha)
@@ -1088,9 +965,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xCDD6F4,
         property: 0xB4BEFE,
         comment: 0x6C7086,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // catppuccin (macchiato)
@@ -1125,9 +1001,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xCAD3F5,
         property: 0xB7BDF8,
         comment: 0x6E738D,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // catppuccin (frappé)
@@ -1162,9 +1037,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xC6D0F5,
         property: 0xBABBF1,
         comment: 0x737994,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // catppuccin (latte) — light
@@ -1199,9 +1073,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x4C4F69,
         property: 0x7287FD,
         comment: 0x9CA0B0,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://github.com/folke/tokyonight.nvim (night)
@@ -1236,9 +1109,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xC0CAF5,
         property: 0x73DACA,
         comment: 0x565F89,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://github.com/morhetz/gruvbox (dark, medium)
@@ -1273,9 +1145,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x83A598,
         property: 0x8EC07C,
         comment: 0x928374,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://github.com/joshdick/onedark.vim
@@ -1310,9 +1181,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xE06C75,
         property: 0xE06C75,
         comment: 0x5C6370,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://rosepinetheme.com/palette
@@ -1347,9 +1217,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xE0DEF4,
         property: 0xC4A7E7,
         comment: 0x6E6A86,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // https://www.nordtheme.com
@@ -1384,9 +1253,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xD8DEE9,
         property: 0x8FBCBB,
         comment: 0x616E88,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "ethereal" (github.com/basecamp/omarchy, themes/ethereal/colors.toml)
@@ -1421,9 +1289,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xFFCEAD,
         property: 0xA3BFD1,
         comment: 0x6D7DB6,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "everforest" (github.com/basecamp/omarchy, themes/everforest/colors.toml)
@@ -1458,9 +1325,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xD3C6AA,
         property: 0x83C092,
         comment: 0x475258,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "flexoki-light" (github.com/basecamp/omarchy, themes/flexoki-light/colors.toml)
@@ -1495,9 +1361,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x100F0F,
         property: 0x3AA99F,
         comment: 0xB7B5AC,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "hackerman" (github.com/basecamp/omarchy, themes/hackerman/colors.toml)
@@ -1532,9 +1397,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xDDF7FF,
         property: 0x7CF8F7,
         comment: 0x2D3450,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "last-horizon" (github.com/basecamp/omarchy, themes/last-horizon/colors.toml)
@@ -1569,9 +1433,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xFAFCFB,
         property: 0xA5A0B6,
         comment: 0x584E51,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "lumon" (github.com/basecamp/omarchy, themes/lumon/colors.toml)
@@ -1606,9 +1469,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xD6E2EE,
         property: 0xB4E4F6,
         comment: 0x304860,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "lupine" (github.com/basecamp/omarchy, themes/lupine/colors.toml)
@@ -1643,9 +1505,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x212121,
         property: 0x0C67DE,
         comment: 0x9E9E9E,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "matte-black" (github.com/basecamp/omarchy, themes/matte-black/colors.toml)
@@ -1680,9 +1541,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xBEBEBE,
         property: 0xBEBEBE,
         comment: 0x333333,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "miasma" (github.com/basecamp/omarchy, themes/miasma/colors.toml)
@@ -1717,9 +1577,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xC2C2B0,
         property: 0xC9A554,
         comment: 0x666666,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "osaka-jade" (github.com/basecamp/omarchy, themes/osaka-jade/colors.toml)
@@ -1754,9 +1613,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xC1C497,
         property: 0x2DD5B7,
         comment: 0x53685B,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "retro-82" (github.com/basecamp/omarchy, themes/retro-82/colors.toml)
@@ -1791,9 +1649,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xF6DCAC,
         property: 0x8CBFB8,
         comment: 0x2A6B78,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "ristretto" (github.com/basecamp/omarchy, themes/ristretto/colors.toml)
@@ -1828,9 +1685,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xE6D9DB,
         property: 0x85DACC,
         comment: 0x72696A,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "solitude" (github.com/basecamp/omarchy, themes/solitude/colors.toml)
@@ -1865,9 +1721,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xCACCCC,
         property: 0x707070,
         comment: 0x4B4E55,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "vantablack" (github.com/basecamp/omarchy, themes/vantablack/colors.toml)
@@ -1902,9 +1757,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0xFFFFFF,
         property: 0xB0B0B0,
         comment: 0x7A7A7A,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
     // Omarchy "white" (github.com/basecamp/omarchy, themes/white/colors.toml)
@@ -1939,9 +1793,8 @@ pub static PALETTES: &[Pal] = &[
         variable: 0x000000,
         property: 0x3E3E3E,
         comment: 0x808080,
-        kit_base: false,
+        hand_tuned: false,
         extra: &[],
-        highlight: None,
         source: None,
     },
 ];
@@ -1968,15 +1821,8 @@ pub fn clashes_with_changes(c: gpui::Hsla) -> bool {
 mod tests {
     use super::*;
 
-    /// Every palette must parse as a kit ThemeConfig (colors + highlight).
     #[test]
-    fn palettes_parse_as_kit_theme_configs() {
-        for p in PALETTES {
-            let v = config_json(p);
-            let cfg: Result<gpui_kit::component::theme::ThemeConfig, _> = serde_json::from_value(v);
-            assert!(cfg.is_ok(), "{}: {:?}", p.name, cfg.err());
-            assert!(cfg.unwrap().highlight.is_some(), "{} highlight", p.name);
-        }
+    fn the_default_themes_come_first() {
         assert_eq!(names(false)[0], DEFAULT_DARK);
         assert_eq!(names(true)[0], DEFAULT_LIGHT);
         assert!(names(true).iter().all(|n| find(n).is_some_and(|p| p.light)));
@@ -2007,9 +1853,6 @@ mod tests {
         assert_eq!((p.name, p.light, p.bg), ("mine", false, 0x101418));
         assert!(contrast(p.muted_fg, p.bg) >= 3.);
         assert_ne!(p.surface, p.bg);
-        let cfg: Result<gpui_kit::component::theme::ThemeConfig, _> =
-            serde_json::from_value(config_json(&p));
-        assert!(cfg.is_ok());
         // Mode follows the page unless it is named.
         let light = from_json(r##"{"background": "#fafafa", "foreground": "#222"}"##, "l").unwrap();
         assert!(light.light);

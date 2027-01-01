@@ -378,7 +378,6 @@ mod tests {
         make: fn(Button) -> Button,
         cx: &mut TestAppContext,
     ) -> (gpui::Entity<Page>, &mut VisualTestContext) {
-        cx.update(gpui_kit::init);
         cx.add_window_view(move |_, _| Page { make, clicks: 0 })
     }
 

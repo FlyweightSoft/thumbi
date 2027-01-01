@@ -1769,11 +1769,10 @@ impl ThumbiApp {
             .id("review-page")
             .track_focus(&page.focus)
             .on_key_down(cx.listener(Self::review_key))
-            .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                // (Words picked in a comment come first: the window copies
-                // them.)
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                // (Words picked in a comment never get here: it copies them.)
                 let picked = this.review.as_ref().is_some_and(|p| p.picked.is_some());
-                if picked && selected_text(window, cx).trim().is_empty() {
+                if picked {
                     this.copy_lines(cx);
                 } else {
                     cx.propagate();
@@ -3098,13 +3097,6 @@ impl ReviewPage {
         self.line_scroll
             .scroll_to_item_strict(line.unwrap_or(0), ScrollStrategy::Top);
     }
-}
-
-/// The words picked with the mouse, in a comment say.
-#[allow(deprecated)] // (What replaces it isn't in reach from here.)
-fn selected_text(window: &mut Window, cx: &mut App) -> String {
-    use gpui_kit::component::WindowExt as _;
-    window.selected_text(cx)
 }
 
 /// Keeps how wide its parent is, for the next time it is drawn.

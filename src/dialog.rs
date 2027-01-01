@@ -11,7 +11,6 @@ use crate::ui::select::{Chosen, Select, SelectState};
 use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_kit::component::Root;
 
 use crate::ui::ButtonPresets as _;
 
@@ -82,7 +81,7 @@ fn ssl_label(m: SslMode) -> &'static str {
 /// Width of the right-aligned label column.
 const LABEL_W: f32 = crate::ui::FIELD_LABEL_W;
 const DIALOG_W: f32 = 600.;
-/// Title bar height (the kit's `TITLE_BAR_HEIGHT`).
+/// Title bar height (as in `ui::titlebar`).
 const TITLE_H: f32 = 34.;
 /// Room kept above the buttons for the status line (two lines), so a
 /// "Connecting…" or an error never moves anything.
@@ -491,7 +490,7 @@ impl ConnDialog {
                 );
                 let focus = view.read(cx).focus.clone();
                 focus.focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

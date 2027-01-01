@@ -130,7 +130,7 @@ impl Change {
 /// the user's settings: `settings::ui_font()` / `ui_text()` (sidebar rows,
 /// tabs — one step below the UI size) and `settings::table_font()` /
 /// `table_text()` (grid, structure, SQL editor). `text_xs` / `text_sm` are
-/// rem-based, and the kit Root sets rem = the UI font size.
+/// rem-based, and every window (`ui::frame`) sets rem = the UI font size.
 ///
 /// The interface and the data grid use the platform's own UI font (SF Pro
 /// on macOS); the SQL editor and other code a monospace one.
@@ -207,7 +207,7 @@ pub fn apply(cx: &mut App) {
     LIGHT.store(pal.light, std::sync::atomic::Ordering::Relaxed);
 
     let mut theme = Theme::of(pal);
-    if !pal.kit_base {
+    if !pal.hand_tuned {
         // Edges that would vanish on the surfaces they sit on are
         // lifted toward the text (buttons keep the palette's own shade).
         theme.input = rgb(crate::themes::visible_input(pal)).into();
@@ -235,7 +235,6 @@ pub fn apply(cx: &mut App) {
     // The selected cell's frame.
     theme.table_active_border = sel;
 
-    crate::kit_theme::apply(pal, &theme, cx);
     cx.set_global(theme);
 }
 
@@ -267,7 +266,7 @@ fn set_accent(t: &mut Theme, raw: u32) {
 }
 
 /// Secondary text (captions, hints, metadata): 0.8125 rem — 11.4 px at the
-/// default 14 px UI size. The kit's `text_xs` (0.75 rem, 10.5 px) reads too
+/// default 14 px UI size. `text_xs` (0.75 rem, 10.5 px) reads too
 /// small in the thin UI font.
 pub trait TextCaption: Styled + Sized {
     fn text_caption(self) -> Self {

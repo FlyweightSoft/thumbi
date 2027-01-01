@@ -41,7 +41,6 @@ type Made = fn(InputState) -> InputState;
 /// A page with one box, which has the focus.
 fn page(make: Made, cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
     cx.update(|cx| {
-        gpui_kit::init(cx);
         bind_keys(cx);
         cx.bind_keys([
             KeyBinding::new("enter", OuterEnter, Some("Outer")),
