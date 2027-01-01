@@ -23,6 +23,8 @@ chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"
+# Reads Markdown; src/ui/markdown draws it.
+markdown = "1"
 lsp-types = { version = "0.97", features = ["proposed"] }
 russh = "0.63"
 # Agent registry checksums (acp_registry), backup compression (backup).

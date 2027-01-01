@@ -1,41 +1,30 @@
 //! A conversation: it stays at the newest message while that grows, unless
 //! you scrolled up to read. Then a button leads back down.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, FollowMode, HitboxBehavior, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window, canvas, div, fill,
-    list, point, px, size,
+    AnyElement, App, Axis, FollowMode, ListAlignment, ListOffset, ListState, Pixels, Point, Window,
+    div, list, point, px,
 };
 
 use super::button::Button;
 use super::icon::{Icon, IconName};
-use super::look::look;
-use super::theme::ActiveTheme as _;
+use super::scrollbar::{ScrollBar, Scrolls};
 
 /// Drawn beyond the edges, so that scrolling has it ready.
 const AHEAD: Pixels = px(400.);
-const THUMB: Pixels = px(6.);
 
 /// Which messages there are and where it is scrolled to.
 #[derive(Clone)]
 pub struct ChatState {
     list: ListState,
-    /// While its scroll bar is dragged: where on the thumb.
-    held: Rc<Cell<Option<Pixels>>>,
 }
 
 impl ChatState {
     pub fn new() -> Self {
         let list = ListState::new(0, ListAlignment::Top, AHEAD);
         list.set_follow_mode(FollowMode::Tail);
-        Self {
-            list,
-            held: Rc::default(),
-        }
+        Self { list }
     }
 
     /// There are this many messages now, and those from `changed` on may
@@ -56,6 +45,37 @@ impl ChatState {
     /// Go to the newest message and stay there.
     pub fn to_end(&self) {
         self.list.set_follow_mode(FollowMode::Tail);
+    }
+}
+
+impl Scrolls for ChatState {
+    fn scrolled(&self) -> Point<Pixels> {
+        -self.list.scroll_px_offset_for_scrollbar()
+    }
+
+    fn most(&self) -> Point<Pixels> {
+        self.list.max_offset_for_scrollbar()
+    }
+
+    fn go(&self, part: f32, _: Axis) {
+        // (What was never drawn has no height yet, so the two ends are not
+        // reached by counting.)
+        if part <= 0. {
+            self.list.pause_following_tail();
+            self.list.scroll_to(ListOffset::default());
+        } else if part >= 1. {
+            self.to_end();
+        } else {
+            let to = point(px(0.), -self.most().y * part);
+            self.list.set_offset_from_scrollbar(to);
+        }
+    }
+
+    fn held(&self, held: bool) {
+        match held {
+            true => self.list.scrollbar_drag_started(),
+            false => self.list.scrollbar_drag_ended(),
+        }
     }
 }
 
@@ -95,7 +115,7 @@ impl RenderOnce for Chat {
             .relative()
             .size_full()
             .child(list(state.list.clone(), row).size_full().py(px(18.)))
-            .child(scroll_bar(state))
+            .child(ScrollBar::new("chat-bar", &state))
             .when(away, |d| {
                 d.child(
                     div()
@@ -123,105 +143,14 @@ impl RenderOnce for Chat {
     }
 }
 
-/// Where the thumb is in a bar this high.
-fn thumb(bar: Bounds<Pixels>, scrolled: Pixels, most: Pixels) -> Option<Bounds<Pixels>> {
-    let high = bar.size.height;
-    if most <= px(0.) || high <= px(0.) {
-        return None;
-    }
-    let length = (high * (high / (high + most))).max(px(28.)).min(high);
-    let top = bar.top() + (high - length) * (scrolled / most).clamp(0., 1.);
-    Some(Bounds {
-        origin: point(bar.left(), top),
-        size: size(THUMB, length),
-    })
-}
-
-/// (After the list, which by then knows how long it is.)
-fn scroll_bar(state: ChatState) -> impl IntoElement {
-    let drawn = state.list.clone();
-    canvas(
-        move |bar, window, _| {
-            let most = drawn.max_offset_for_scrollbar().y;
-            let scrolled = -drawn.scroll_px_offset_for_scrollbar().y;
-            let thumb = thumb(bar, scrolled, most)?;
-            let hitbox = window.insert_hitbox(thumb, HitboxBehavior::BlockMouse);
-            Some((thumb, hitbox))
-        },
-        move |bar, shown, window, cx| {
-            let Some((thumb, hitbox)) = shown else {
-                return;
-            };
-            let color = match state.held.get().is_some() || hitbox.is_hovered(window) {
-                true => cx.theme().scrollbar_thumb,
-                false => look(cx).muted.opacity(0.35),
-            };
-            window.paint_quad(fill(thumb, color).corner_radii(THUMB / 2.));
-            let (taken, moving, done) = (state.clone(), state.clone(), state);
-            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                if phase.bubble() && ev.button == MouseButton::Left && hitbox.is_hovered(window) {
-                    taken.held.set(Some(ev.position.y - thumb.top()));
-                    taken.list.scrollbar_drag_started();
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-            });
-            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
-                let Some(held) = moving.held.get().filter(|_| phase.capture()) else {
-                    return;
-                };
-                let room = bar.size.height - thumb.size.height;
-                if room > px(0.) {
-                    let part = (ev.position.y - held - bar.top()) / room;
-                    // (What was never drawn has no height yet, so the two
-                    // ends are not reached by counting.)
-                    if part <= 0. {
-                        moving.list.pause_following_tail();
-                        moving.list.scroll_to(ListOffset::default());
-                    } else if part >= 1. {
-                        moving.to_end();
-                    } else {
-                        let most = moving.list.max_offset_for_scrollbar().y;
-                        let to = point(px(0.), -most * part);
-                        moving.list.set_offset_from_scrollbar(to);
-                    }
-                }
-                cx.stop_propagation();
-                window.refresh();
-            });
-            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
-                if phase.capture() && done.held.take().is_some() {
-                    done.list.scrollbar_drag_ended();
-                    window.refresh();
-                }
-            });
-        },
-    )
-    .absolute()
-    .top(px(2.))
-    .bottom(px(2.))
-    .right(px(2.))
-    .w(THUMB)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Chat, ChatState, thumb};
+    use super::{Chat, ChatState};
     use gpui::prelude::*;
     use gpui::{
-        Bounds, Context, Entity, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent,
-        TestAppContext, VisualTestContext, Window, div, point, px, size,
+        Context, Entity, Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, Window, div, point, px, size,
     };
-
-    #[test]
-    fn the_thumb_shows_how_much_there_is() {
-        let bar = Bounds::new(point(px(0.), px(10.)), size(px(6.), px(200.)));
-        assert!(thumb(bar, px(0.), px(0.)).is_none());
-        let half = thumb(bar, px(200.), px(200.)).unwrap();
-        assert_eq!((half.top(), half.bottom()), (px(110.), px(210.)));
-        let long = thumb(bar, px(0.), px(90000.)).unwrap();
-        assert_eq!((long.top(), long.size.height), (px(10.), px(28.)));
-    }
 
     struct Page {
         state: ChatState,

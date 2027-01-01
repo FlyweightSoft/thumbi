@@ -18,7 +18,7 @@ use lsp_types::{
 use crate::drivers::Db;
 use crate::engine::Engine;
 
-const SQL_KEYWORDS: &[&str] = &[
+pub(crate) const SQL_KEYWORDS: &[&str] = &[
     "SELECT",
     "FROM",
     "WHERE",

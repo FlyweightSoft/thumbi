@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use crate::ui::input::InputEvent;
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::text::TextView;
 
 #[path = "app_card.rs"]
 pub(super) mod card;
@@ -2483,30 +2482,10 @@ impl ThumbiApp {
     }
 }
 
-/// GitHub's Markdown as GitHub shows it: inline code on a quiet grey
-/// chip, not the accent (dark words on bright blue are hard to read). A
-/// middle grey, faint, suits light and dark themes alike.
-fn github_text() -> gpui_kit::component::text::TextViewStyle {
-    gpui_kit::component::text::TextViewStyle::default().inline_code(HighlightStyle {
-        background_color: Some(hsla(0., 0., 0.5, 0.16)),
-        ..Default::default()
-    })
-}
-
 pub(super) fn markdown(id: String, text: &str) -> AnyElement {
     div()
         .text_size(zrem(13.))
-        .child(
-            TextView::markdown(SharedString::from(id), text.to_string())
-                .style(github_text())
-                .selectable(true)
-                // Text from GitHub, written by anyone: only web links open.
-                .on_link_click(|url, _, _, cx| {
-                    if url.starts_with("https://") || url.starts_with("http://") {
-                        cx.open_url(url);
-                    }
-                }),
-        )
+        .child(crate::ui::markdown::markdown(SharedString::from(id), text))
         .into_any_element()
 }
 

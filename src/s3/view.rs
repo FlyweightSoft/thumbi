@@ -3026,7 +3026,7 @@ impl Render for StoreView {
         }
         self.ensure_info_inputs(window, cx);
         self.ensure_settings_inputs(window, cx);
-        self.ensure_rich();
+        self.ensure_rich(cx);
         let t = cx.theme();
         let (muted, border, red, background) = (t.muted_foreground, t.border, t.red, t.background);
         let count = self.rows.len();

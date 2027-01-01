@@ -83,6 +83,12 @@ theme! {
     blue
     yellow
     magenta
+    code_keyword
+    code_function
+    code_string
+    code_number
+    code_constant
+    code_comment
 }
 
 impl Global for Theme {}
@@ -160,6 +166,12 @@ impl Theme {
             yellow: c(p.yellow),
             magenta: c(p.magenta),
             warning: c(p.yellow),
+            code_keyword: c(p.keyword),
+            code_function: c(p.function),
+            code_string: c(p.string),
+            code_number: c(p.number),
+            code_constant: c(p.constant),
+            code_comment: c(p.comment),
         };
         for (name, hex) in p.extra {
             if let Some((slot, color)) = theme.named(name).zip(parse(hex)) {

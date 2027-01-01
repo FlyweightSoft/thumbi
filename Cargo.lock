@@ -9658,6 +9658,7 @@ dependencies = [
  "libc",
  "log",
  "lsp-types",
+ "markdown",
  "md5",
  "mongodb",
  "objc2 0.6.4",

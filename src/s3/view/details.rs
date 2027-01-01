@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use crate::ui::input::{Input, InputState};
-use gpui_kit::component::text::TextView;
+use crate::ui::markdown::{Markdown, MarkdownText};
 
 use super::*;
 use crate::s3::filter::{self, Filters};
@@ -55,7 +55,7 @@ pub(super) struct UsageState {
 #[derive(Default)]
 pub(super) struct RichCache {
     pub table: Option<Vec<Vec<String>>>,
-    pub markdown: Option<SharedString>,
+    pub markdown: Option<Entity<Markdown>>,
     pub json: Option<Result<serde_json::Value, String>>,
     pub open: HashSet<String>,
 }
@@ -567,7 +567,7 @@ impl StoreView {
     // ---- richer previews ----
 
     /// Parse what the rich form of a text preview needs (once).
-    pub(super) fn ensure_rich(&mut self) {
+    pub(super) fn ensure_rich(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.preview.as_mut() else {
             return;
         };
@@ -582,7 +582,7 @@ impl StoreView {
                 p.cache.table = Some(preview::parse_table(text, sep, ROWS_MAX));
             }
             Rich::Markdown if p.cache.markdown.is_none() => {
-                p.cache.markdown = Some(text.clone().into());
+                p.cache.markdown = Some(cx.new(|cx| Markdown::open(text.clone(), cx)));
             }
             Rich::Json if p.cache.json.is_none() => {
                 let parsed = serde_json::from_str::<serde_json::Value>(text)
@@ -619,13 +619,9 @@ impl StoreView {
                 let text = p.cache.markdown.clone()?;
                 Some(
                     div()
-                        .id("s3-md")
                         .size_full()
-                        .overflow_y_scroll()
-                        .px_5()
-                        .py_4()
                         .text_sm()
-                        .child(TextView::markdown("s3-md-text", text))
+                        .child(MarkdownText::new(&text).scroll(px(20.), px(16.)))
                         .into_any_element(),
                 )
             }

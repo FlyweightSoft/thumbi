@@ -5,10 +5,10 @@
 
 use crate::ui::chat::{Chat, ChatState};
 use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::markdown::MarkdownText;
 use crate::ui::menu::PopupMenu;
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
-use gpui_kit::component::text::TextView;
 use serde_json::{Value, json};
 
 use super::*;
@@ -2073,36 +2073,25 @@ fn render_entry(
             .into_any_element(),
         Entry::Agent { md, .. } => row
             .text_size(ui)
-            .child(
-                TextView::new(md)
-                    .selectable(true)
-                    .stream_fade(true)
-                    .style(text_style(&t))
-                    .code_block_actions(|code, _, _| {
-                        let sql = code.code().to_string();
-                        let is_sql = code.lang().is_none_or(|l| {
-                            let l = l.to_lowercase();
-                            l == "sql" || l == "postgresql" || l == "pgsql" || l == "psql"
-                        });
-                        div().when(is_sql, move |d| {
-                            d.child(
-                                Button::new("code-open-tab")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::ArrowUpRight)
-                                    .tooltip("Open in a query tab")
-                                    .on_click(move |_, window, cx| {
-                                        let sql = sql.clone();
-                                        with_app(app_of(window, cx), cx, |app, cx| {
-                                            if app.pool.is_some() {
-                                                app.open_sql_tab_with(Some(sql), window, cx);
-                                            }
-                                        });
-                                    }),
-                            )
+            .child(MarkdownText::new(md).fade().code_action(|lang, code| {
+                let sql = code.to_string();
+                lang.is_none_or(crate::ui::code::is_sql).then(|| {
+                    Button::new("code-open-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ArrowUpRight)
+                        .tooltip("Open in a query tab")
+                        .on_click(move |_, window, cx| {
+                            let sql = sql.clone();
+                            with_app(app_of(window, cx), cx, |app, cx| {
+                                if app.pool.is_some() {
+                                    app.open_sql_tab_with(Some(sql), window, cx);
+                                }
+                            });
                         })
-                    }),
-            )
+                        .into_any_element()
+                })
+            }))
             .into_any_element(),
         Entry::Thought { md, expanded } => {
             let expanded = *expanded;
@@ -2143,7 +2132,7 @@ fn render_entry(
                         .border_color(border)
                         .text_caption()
                         .text_color(muted)
-                        .child(TextView::new(md).selectable(true).style(text_style(&t))),
+                        .child(MarkdownText::new(md)),
                 )
             })
             .into_any_element()
@@ -2199,7 +2188,7 @@ fn render_entry(
                             div()
                                 .text_caption()
                                 .text_color(muted)
-                                .child(TextView::new(md).selectable(true))
+                                .child(MarkdownText::new(md))
                                 .into_any_element(),
                         ),
                         ToolContent::Diff { path, old, new } => {
@@ -2369,16 +2358,6 @@ impl Palette {
             yellow: t.yellow,
         }
     }
-}
-
-/// Chat Markdown: inline code on a quiet chip instead of the accent.
-fn text_style(t: &Palette) -> gpui_kit::component::text::TextViewStyle {
-    gpui_kit::component::text::TextViewStyle::default()
-        .paragraph_gap(rems(0.6))
-        .inline_code(HighlightStyle {
-            background_color: Some(t.muted_foreground.opacity(0.14)),
-            ..Default::default()
-        })
 }
 
 fn code_box(text: &str, t: &Palette) -> AnyElement {

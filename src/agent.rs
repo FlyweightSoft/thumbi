@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::ui::markdown::Markdown;
 use gpui::*;
-use gpui_kit::component::text::TextViewState;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -98,7 +98,7 @@ pub struct Permission {
 }
 
 pub enum ToolContent {
-    Text(Entity<TextViewState>),
+    Text(Entity<Markdown>),
     Diff {
         path: String,
         old: Option<String>,
@@ -125,11 +125,11 @@ pub enum Entry {
         text: String,
     },
     Agent {
-        md: Entity<TextViewState>,
+        md: Entity<Markdown>,
         id: Option<String>,
     },
     Thought {
-        md: Entity<TextViewState>,
+        md: Entity<Markdown>,
         expanded: bool,
     },
     Tool(ToolCall),
@@ -963,9 +963,9 @@ impl AgentThread {
         }
     }
 
-    fn markdown(&self, text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+    fn markdown(&self, text: &str, cx: &mut Context<Self>) -> Entity<Markdown> {
         let text = text.to_string();
-        cx.new(|cx| TextViewState::markdown(&text, cx))
+        cx.new(|cx| Markdown::new(text, cx))
     }
 
     fn update(&mut self, u: &Value, cx: &mut Context<Self>) {

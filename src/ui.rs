@@ -17,16 +17,20 @@ pub mod button;
 pub mod calendar;
 pub mod chat;
 pub mod checkbox;
+pub mod code;
 pub mod command;
 pub mod fold;
 pub mod icon;
 pub mod input;
 pub mod keycap;
 mod look;
+pub mod markdown;
 pub mod menu;
 pub mod place;
 pub mod popover;
+pub mod scrollbar;
 pub mod select;
+pub mod settings;
 pub mod shimmer;
 pub mod spinner;
 pub mod split;
@@ -51,13 +55,14 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
-/// The keys of menus, popovers, select lists and the palette. After every other binding: of two that
+/// The keys of menus, popovers, select lists, the palette and formatted text. After every other binding: of two that
 /// fit, GPUI takes the later one.
 pub fn bind_keys(cx: &mut App) {
     menu::bind_keys(cx);
     popover::bind_keys(cx);
     select::bind_keys(cx);
     command::bind_keys(cx);
+    markdown::bind_keys(cx);
 }
 
 /// The app's own colour, washed over headers that belong to no connection.
