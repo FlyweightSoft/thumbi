@@ -26,10 +26,6 @@ pub fn apply(pal: &Pal, ours: &Theme, cx: &mut App) {
     theme.mono_font_size = px(prefs.editor_font_size);
     theme.radius = ours.radius;
     theme.radius_lg = crate::theme::RADIUS_LG;
-    // Toasts bottom-right, clear of the status bar.
-    theme.notification.placement = gpui::Anchor::BottomRight;
-    theme.notification.margins.bottom = px(40.);
-    theme.notification.margins.right = px(12.);
 
     let c = &mut theme.colors;
     c.input = ours.input;

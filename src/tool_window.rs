@@ -392,7 +392,7 @@ impl Render for ToolWindow {
             (app.take_tool_toasts(kind), app.render_tool(kind, cx))
         });
         for (ok, msg) in toasts {
-            crate::toast::push(window, cx, ok, msg);
+            crate::ui::toast::push(window, cx, ok, msg);
         }
         let title = self.title(cx);
         if self.title != title {
@@ -420,6 +420,6 @@ impl Render for ToolWindow {
             .font_family(crate::settings::ui_font())
             .child(crate::ui::window_title_bar(title, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .children(Root::render_notification_layer(window, cx))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }

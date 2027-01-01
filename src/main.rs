@@ -68,7 +68,6 @@ mod structure;
 mod term;
 mod theme;
 mod themes;
-mod toast;
 mod tool_window;
 mod ui;
 mod undo;

@@ -30,6 +30,7 @@ pub mod tabs;
 pub(crate) mod testing;
 pub mod theme;
 pub mod titlebar;
+pub mod toast;
 pub mod tooltip;
 
 use self::input::{Input, InputState};

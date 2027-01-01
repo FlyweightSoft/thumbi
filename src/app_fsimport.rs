@@ -678,6 +678,6 @@ impl Render for ImportWindow {
             .size_full()
             .relative()
             .child(self.render_inner(cx))
-            .children(Root::render_notification_layer(window, cx))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }

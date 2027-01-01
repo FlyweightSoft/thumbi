@@ -1364,15 +1364,13 @@ impl Render for ExportWindow {
         if !self.busy
             && let Some((ok, msg)) = self.notice.take()
         {
-            crate::toast::push_top(window, cx, Some(ok), msg);
+            crate::ui::toast::push_top(window, cx, Some(ok), msg);
         }
         div()
             .size_full()
             .relative()
             .child(self.render_inner(window, cx))
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }
 

@@ -5280,7 +5280,7 @@ impl Render for ThumbiApp {
             self.toast(false, why);
         }
         for (ok, msg) in std::mem::take(&mut self.toasts) {
-            crate::toast::push(window, cx, ok, msg);
+            crate::ui::toast::push(window, cx, ok, msg);
         }
         self.sync_row_detail(window, cx);
         self.sync_fs(cx);
@@ -5725,9 +5725,7 @@ impl Render for ThumbiApp {
             .when(self.audit_list.is_some(), |this| {
                 this.child(gpui::deferred(self.render_audit_list(cx)).with_priority(4))
             })
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }
 

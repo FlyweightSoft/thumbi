@@ -1684,8 +1684,6 @@ impl Render for ConnDialog {
             .size_full()
             .relative()
             .child(self.render_inner(window, cx))
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }
