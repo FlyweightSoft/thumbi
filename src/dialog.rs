@@ -5,11 +5,11 @@
 use crate::theme::TextCaption as _;
 use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::Input;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::select::{Chosen, Select, SelectState};
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -58,7 +58,7 @@ pub struct ConnDialog {
     /// Highlighted engine in the grid.
     picked: crate::engine::Engine,
     /// "Import from URL": the URL field, shown once the button is pressed.
-    url: Option<Entity<gpui_kit::component::input::InputState>>,
+    url: Option<Entity<crate::ui::input::InputState>>,
     /// MongoDB host inputs' change subscriptions, by position.
     mongo_host_subs: Vec<Subscription>,
     /// The last (layout, height) the window was asked to take: asked once,
@@ -316,7 +316,7 @@ impl ConnDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let set = |e: &Entity<gpui_kit::component::input::InputState>,
+        let set = |e: &Entity<crate::ui::input::InputState>,
                    v: String,
                    window: &mut Window,
                    cx: &mut App| {
@@ -1607,7 +1607,7 @@ impl ConnDialog {
             .filter(|t| crate::engine::parse_url(t).is_some())
             .unwrap_or_default();
         let input = cx.new(|cx| {
-            let mut st = gpui_kit::component::input::InputState::new(window, cx)
+            let mut st = crate::ui::input::InputState::new(window, cx)
                 .placeholder("postgresql://user@host:5432/database");
             st.set_value(clip, window, cx);
             st
@@ -1635,7 +1635,7 @@ impl ConnDialog {
         };
         self.url = None;
         self.choose_engine(parsed.engine, window, cx);
-        let set = |e: &Entity<gpui_kit::component::input::InputState>,
+        let set = |e: &Entity<crate::ui::input::InputState>,
                    v: String,
                    window: &mut Window,
                    cx: &mut App| {

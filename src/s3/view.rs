@@ -29,13 +29,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizableState, Sizable as _, h_resizable, resizable_panel,
-};
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::{ActiveTheme as _, Icon, ResizableState, h_resizable, resizable_panel};
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;

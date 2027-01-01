@@ -3,7 +3,7 @@
 //! a list of them for one database (see `crate::audit`).
 
 use crate::ui::SheetIn as _;
-use gpui_kit::component::input::{Input, InputEvent};
+use crate::ui::input::{Input, InputEvent};
 
 use super::*;
 

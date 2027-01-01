@@ -4,7 +4,7 @@
 //! issue assigned and moved along. See [`crate::github::issue`] and
 //! [`crate::github::checkout::start`].
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+use crate::ui::input::{Input, InputState};
 
 use super::*;
 use crate::github::checkout;
@@ -23,13 +23,13 @@ pub(super) struct Tending {
 /// opening another card or leaving the board doesn't lose it.)
 #[derive(Default)]
 pub(in crate::app) struct Draft {
-    comment: Option<Entity<TextareaState>>,
+    comment: Option<Entity<InputState>>,
     edit: Option<Edit>,
 }
 
 struct Edit {
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     /// What they were when the editing began.
     was: (String, String),
 }
@@ -244,7 +244,7 @@ impl ThumbiApp {
             return;
         };
         let words = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            InputState::new(window, cx)
                 .auto_grow(3, 12)
                 .placeholder("Markdown works.")
         });
@@ -295,7 +295,7 @@ impl ThumbiApp {
             s
         });
         let body = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx)
+            let mut s = InputState::new(window, cx)
                 .auto_grow(8, 24)
                 .placeholder("What it is about, why, and what counts as done. Markdown works.");
             s.set_value(was.1.clone(), window, cx);
@@ -661,7 +661,7 @@ impl ThumbiApp {
                         .rounded(crate::theme::RADIUS_MD)
                         .border_1()
                         .border_color(border)
-                        .child(Textarea::new(&edit.body).appearance(false).bordered(false)),
+                        .child(Input::new(&edit.body).bare()),
                 )
                 .child(
                     div()
@@ -735,7 +735,7 @@ impl ThumbiApp {
                         .rounded(crate::theme::RADIUS_MD)
                         .border_1()
                         .border_color(border)
-                        .child(Textarea::new(words).appearance(false).bordered(false)),
+                        .child(Input::new(words).bare()),
                 )
                 .child(
                     div()

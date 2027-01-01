@@ -14,7 +14,8 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, px, rems, svg, uniform_list,
 };
 
-use super::look::{self, TextState, caret_icon, check_icon, look, ui_font};
+use super::input::{InputEvent, InputState};
+use super::look::{caret_icon, check_icon, look, ui_font};
 use super::place::{Placed, Side};
 
 actions!(
@@ -57,7 +58,7 @@ pub struct SelectState {
     matches: Vec<usize>,
     /// The highlighted one of `matches`.
     at: usize,
-    search: Option<Entity<TextState>>,
+    search: Option<Entity<InputState>>,
     open: bool,
     focus: FocusHandle,
     /// What had the focus before it opened.
@@ -89,8 +90,12 @@ impl SelectState {
     }
 
     pub fn searchable(mut self, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = look::text_state("Search", window, cx);
-        self._typed = Some(look::on_typed(&search, cx, Self::refilter));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        self._typed = Some(cx.subscribe(&search, |this, _, ev, cx| {
+            if let InputEvent::Change = ev {
+                this.refilter(cx);
+            }
+        }));
         self.search = Some(search);
         self
     }
@@ -112,8 +117,10 @@ impl SelectState {
         self.open = true;
         self.back = window.focused(cx);
         if let Some(search) = self.search.clone() {
-            look::set_text(&search, "", window, cx);
-            look::focus_text(&search, window, cx);
+            search.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
         } else {
             self.focus.focus(window, cx);
         }
@@ -141,7 +148,7 @@ impl SelectState {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = match &self.search {
-            Some(search) => look::text_of(search, cx).trim().to_lowercase(),
+            Some(search) => search.read(cx).value().trim().to_lowercase(),
             None => String::new(),
         };
         // What starts with it before what only contains it.
@@ -250,7 +257,7 @@ impl SelectState {
         let n = s.matches.len();
         let height = window.rem_size() * ROW * n.min(SHOWN) as f32;
         let (focus, scroll, field) = (s.focus.clone(), s.scroll.clone(), s.field.clone());
-        let search = s.search.clone().map(|s| look::search_box(&s, cx));
+        let search = s.search.clone().map(|s| super::search_input_dense(&s, cx));
         let list = this.clone();
         let list = uniform_list("rows", n, move |range, _, cx| Self::rows(&list, range, cx))
             .track_scroll(&scroll)
@@ -454,6 +461,7 @@ mod tests {
     fn page(searchable: bool, cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::ui::input::bind_keys(cx);
             bind_keys(cx);
         });
         cx.add_window_view(move |window, cx| {
@@ -558,7 +566,7 @@ mod tests {
         cx.simulate_input("z z");
         page.read_with(cx, |p, cx| {
             let search = p.select.read(cx).search.as_ref().unwrap();
-            assert_eq!(look::text_of(search, cx), "z z", "a space is typed");
+            assert_eq!(search.read(cx).value(), "z z", "a space is typed");
         });
         press("enter", cx);
         assert!(open(&page, cx), "nothing to pick");

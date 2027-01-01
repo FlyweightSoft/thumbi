@@ -5,8 +5,8 @@
 //! links with their editors.
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
 use crate::ui::menu::PopupMenu;
-use gpui_kit::component::input::InputEvent;
 
 use super::*;
 use crate::workspaces::{self, Editor, Workspace};

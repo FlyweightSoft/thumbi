@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+use crate::ui::input::{Input, InputState};
 use gpui_kit::component::text::TextView;
 
 use super::*;
@@ -40,7 +40,7 @@ pub(super) struct InfoInputs {
     content_type: Entity<InputState>,
     cache_control: Entity<InputState>,
     disposition: Entity<InputState>,
-    tags: Entity<TextareaState>,
+    tags: Entity<InputState>,
 }
 
 /// A size being worked out (or worked out).
@@ -177,7 +177,7 @@ impl StoreView {
             cache_control: field(&cc, "max-age=3600", window, cx),
             disposition: field(&cd, "attachment; filename=…", window, cx),
             tags: cx.new(|cx| {
-                let mut st = TextareaState::new(window, cx)
+                let mut st = InputState::new(window, cx)
                     .auto_grow(3, 8)
                     .placeholder("env=dev\nowner=me");
                 st.set_value(tags_text, window, cx);
@@ -990,7 +990,7 @@ impl StoreView {
                             )
                             .child(section("Tags"));
                         body = match &info.tags {
-                            Ok(_) => body.child(Textarea::new(&inputs.tags)).child(
+                            Ok(_) => body.child(Input::new(&inputs.tags)).child(
                                 div()
                                     .flex()
                                     .items_center()

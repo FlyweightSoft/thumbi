@@ -2,7 +2,7 @@
 //! region, and for stores other than Amazon's an endpoint.
 
 use crate::ui::checkbox::Checkbox;
-use gpui_kit::component::input::Input;
+use crate::ui::input::Input;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;
 

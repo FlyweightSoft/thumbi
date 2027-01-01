@@ -3,11 +3,11 @@
 //! key and the ⌘S save that commits everything in one transaction.
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select};
-use gpui_kit::component::input::InputEvent;
 
 use super::*;
 

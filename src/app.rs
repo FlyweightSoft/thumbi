@@ -7,10 +7,10 @@
 use crate::theme::TextCaption as _;
 use crate::ui::ButtonPresets as _;
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_resizable, resizable_panel};

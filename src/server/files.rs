@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;

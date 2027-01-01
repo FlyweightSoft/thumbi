@@ -112,6 +112,7 @@ fn main() {
     dock::set_process_name();
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        ui::input::bind_keys(cx);
         actions::bind_keys(cx);
         dialog_keys::bind_keys(cx);
         term::bind_keys(cx);
@@ -220,15 +221,12 @@ fn open_main_window(cx: &mut App, start: Start) {
                 .next()
                 .unwrap_or_else(db::dev_default);
             let form = conn::ConnectionForm::new(window, cx, &initial);
-            let filter = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx).placeholder("Filter…")
-            });
-            let conn_search = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx).placeholder("Search…")
-            });
+            let filter =
+                cx.new(|cx| crate::ui::input::InputState::new(window, cx).placeholder("Filter…"));
+            let conn_search =
+                cx.new(|cx| crate::ui::input::InputState::new(window, cx).placeholder("Search…"));
             let history_search = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx)
-                    .placeholder("Search history…")
+                crate::ui::input::InputState::new(window, cx).placeholder("Search history…")
             });
             let view =
                 cx.new(|cx| app::ThumbiApp::new(form, filter, conn_search, history_search, cx));

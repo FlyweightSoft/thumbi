@@ -6,8 +6,7 @@
 //! `CREATE INDEX` / `DROP INDEX` / `ALTER INDEX` / `COMMENT ON INDEX`, run
 //! in the same transaction as the other pending changes of the tab.
 
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use crate::ui::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -686,8 +685,7 @@ impl TableDelegate for IndexDelegate {
             let editor = div().size_full().flex().items_center().px_1().child(
                 Input::new(&ed.input)
                     .xsmall()
-                    .appearance(false)
-                    .bordered(false)
+                    .bare()
                     .w_full()
                     .when(col_ix == F_ALGO || col_ix == F_UNIQUE, |i| {
                         i.text_align(TextAlign::Center)

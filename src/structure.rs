@@ -6,11 +6,10 @@
 //! drop (red), "+ Column" appends a new one (green). ⌘S turns every pending
 //! change into `ALTER TABLE` / `COMMENT ON` DDL run in one transaction.
 
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -722,8 +721,7 @@ impl TableDelegate for StructureDelegate {
                 .child(
                     Input::new(&ed.input)
                         .xsmall()
-                        .appearance(false)
-                        .bordered(false)
+                        .bare()
                         .w_full()
                         .when(col_ix == F_NULLABLE, |i| i.text_align(TextAlign::Center))
                         // Same size as the cell text (the data grid's editor too).

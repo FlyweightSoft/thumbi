@@ -2,12 +2,8 @@
 //! this is the only file of theirs that touches it: when the theme and the
 //! icons are ours too, only the bodies here change.
 
-use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement as _,
-    Pixels, SharedString, Subscription, Window,
-};
+use gpui::{App, Hsla, Pixels, SharedString};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::theme::ActiveTheme as _;
 
 /// The theme's colors a component needs, by what they are for.
@@ -27,6 +23,9 @@ pub struct Look {
     pub on_accent: Hsla,
     /// Around what the keyboard is on.
     pub ring: Hsla,
+    /// Behind selected text.
+    pub selection: Hsla,
+    pub caret: Hsla,
     pub radius: Pixels,
 
     pub button: Hsla,
@@ -59,6 +58,8 @@ pub fn look(cx: &App) -> Look {
         accent: t.primary,
         on_accent: t.primary_foreground,
         ring: t.ring,
+        selection: t.selection,
+        caret: t.caret,
         radius: t.radius,
         button: t.button,
         button_hover: t.button_hover,
@@ -96,38 +97,18 @@ pub fn ui_font(cx: &App) -> SharedString {
     cx.theme().font_family.clone()
 }
 
-// A box to type in: the kit's until ours exists.
-pub use gpui_kit::component::input::InputState as TextState;
-
-pub fn text_state(hint: &'static str, window: &mut Window, cx: &mut App) -> Entity<TextState> {
-    cx.new(|cx| TextState::new(window, cx).placeholder(hint))
+/// `hidden`: the button that shows it, else the one that hides it.
+pub fn eye_icon(hidden: bool) -> SharedString {
+    match hidden {
+        true => IconName::Eye.path(),
+        false => IconName::EyeOff.path(),
+    }
 }
 
-pub fn text_of(state: &Entity<TextState>, cx: &App) -> SharedString {
-    state.read(cx).value()
+pub fn clear_icon() -> SharedString {
+    IconName::CircleX.path()
 }
 
-pub fn set_text(state: &Entity<TextState>, text: &'static str, window: &mut Window, cx: &mut App) {
-    state.update(cx, |s, cx| s.set_value(text, window, cx));
-}
-
-pub fn focus_text(state: &Entity<TextState>, window: &mut Window, cx: &mut App) {
-    state.read(cx).focus_handle(cx).focus(window, cx);
-}
-
-/// `f` after each change to its text.
-pub fn on_typed<T: 'static>(
-    state: &Entity<TextState>,
-    cx: &mut Context<T>,
-    f: fn(&mut T, &mut Context<T>),
-) -> Subscription {
-    cx.subscribe(state, move |this, _, ev: &InputEvent, cx| {
-        if let InputEvent::Change = ev {
-            f(this, cx);
-        }
-    })
-}
-
-pub fn search_box(state: &Entity<TextState>, cx: &App) -> AnyElement {
-    super::search_input_dense(state, cx).into_any_element()
-}
+// What the Edit menu sends: the kit's while the SQL editor is, as that
+// listens to them as well.
+pub use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};

@@ -15,6 +15,7 @@
 
 pub mod button;
 pub mod checkbox;
+pub mod input;
 pub mod keycap;
 mod look;
 pub mod menu;
@@ -27,11 +28,11 @@ pub mod switch;
 pub(crate) mod testing;
 pub mod tooltip;
 
+use self::input::{Input, InputState};
 use crate::ui::button::Button;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{Icon, TitleBar};
 use gpui_kit::*;
 
 use gpui_kit::prelude::FluentBuilder as _;

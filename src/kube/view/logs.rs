@@ -5,9 +5,9 @@
 use std::collections::VecDeque;
 
 use crate::ui::button::Button;
+use crate::ui::input::{InputEvent, InputState};
 use gpui::prelude::FluentBuilder as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::*;
 use kube::Client;

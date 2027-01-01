@@ -7,13 +7,14 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select, SelectState};
 use anyhow::Result;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{
-    CompletionProvider, Editor, EditorState, InputEvent, InputState, Rope, Textarea, TextareaState,
+    CompletionProvider, Editor, EditorState, InputEvent as EditorEvent, Rope,
 };
 use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
 
@@ -27,7 +28,7 @@ const DEFAULT_W: f32 = 380.;
 
 pub(super) enum FieldInput {
     Line(Entity<InputState>),
-    Text(Entity<TextareaState>),
+    Text(Entity<InputState>),
     Json(Entity<EditorState>),
     /// bool / enum: the grid's value list (+ NULL when nullable).
     Choice(Entity<SelectState>),
@@ -364,26 +365,24 @@ impl ThumbiApp {
                         Some(Rc::new(JsonKeys { keys }) as Rc<dyn CompletionProvider>);
                     st
                 });
-                subs.push(
-                    cx.subscribe_here(
-                        &e,
-                        window,
-                        move |this, e, ev: &InputEvent, _, cx| match ev {
-                            InputEvent::Blur => {
-                                let text = e.read(cx).text().to_string();
-                                this.commit_detail_field(col, text, cx);
-                            }
-                            InputEvent::Change => {
-                                this.check_json_field(col, &e.read(cx).text().to_string(), cx)
-                            }
-                            _ => {}
-                        },
-                    ),
-                );
+                subs.push(cx.subscribe_here(
+                    &e,
+                    window,
+                    move |this, e, ev: &EditorEvent, _, cx| match ev {
+                        EditorEvent::Blur => {
+                            let text = e.read(cx).text().to_string();
+                            this.commit_detail_field(col, text, cx);
+                        }
+                        EditorEvent::Change => {
+                            this.check_json_field(col, &e.read(cx).text().to_string(), cx)
+                        }
+                        _ => {}
+                    },
+                ));
                 FieldInput::Json(e)
             } else if is_long_text(&m.pg_type) {
                 let t = cx.new(|cx| {
-                    let mut st = TextareaState::new(window, cx).auto_grow(4, 14);
+                    let mut st = InputState::new(window, cx).auto_grow(4, 14);
                     st.set_value(text, window, cx);
                     st
                 });
@@ -635,7 +634,7 @@ impl ThumbiApp {
                                 .small()
                                 .font_family(crate::settings::table_font())
                                 .into_any_element(),
-                            FieldInput::Text(i) => Textarea::new(i)
+                            FieldInput::Text(i) => Input::new(i)
                                 .font_family(crate::settings::table_font())
                                 .into_any_element(),
                             FieldInput::Choice(st) => Select::new(st)

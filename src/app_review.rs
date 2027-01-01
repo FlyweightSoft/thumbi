@@ -9,12 +9,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::input::{Copy, InputEvent};
+use gpui_kit::component::input::Copy;
 
 use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
 use crate::github::review::{self as said_back, Event};
-use gpui_kit::component::input::TextareaState;
+use crate::ui::input::InputState;
 use write::Writing;
 
 #[path = "app_review_commits.rs"]
@@ -101,9 +102,9 @@ pub(super) struct ReviewPage {
     /// The next version read is shown as it comes: the user made it.
     show_next: bool,
     /// What is being written, and its words.
-    writing: Option<(Writing, Entity<TextareaState>)>,
+    writing: Option<(Writing, Entity<InputState>)>,
     /// The review being finished: what it comes to, and what is said.
-    finishing: Option<(Event, Entity<TextareaState>)>,
+    finishing: Option<(Event, Entity<InputState>)>,
     /// Something written is being sent.
     sending: bool,
     /// The workspace, by id.

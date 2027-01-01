@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputState};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Root, TitleBar};
 
 use super::*;

@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
 use crate::ui::menu::PopupMenu;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState};
 
 use super::*;
 use crate::workspaces::Workspace;

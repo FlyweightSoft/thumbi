@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::ui::input::InputEvent;
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::input::InputEvent;
 
 use super::board_view::reviewing::need_color;
 use super::board_view::{cure, face, own_gh, tag};
@@ -19,8 +19,8 @@ use crate::github::open::{self, Checks, Item, Need, Open, Review};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputState};
 use crate::workspaces::Workspace;
-use gpui_kit::component::input::{Textarea, TextareaState};
 
 /// How old the list gets before it is read again.
 const STALE: Duration = Duration::from_secs(120);
@@ -283,7 +283,7 @@ pub(super) struct PrForm {
     path: String,
     branch: Branch,
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     draft: bool,
     busy: bool,
 }
@@ -723,7 +723,7 @@ impl ThumbiApp {
             st
         });
         let body_input = cx.new(|cx| {
-            let mut st = TextareaState::new(window, cx)
+            let mut st = InputState::new(window, cx)
                 .auto_grow(4, 12)
                 .placeholder("What it changes, and why (optional)");
             st.set_value(body, window, cx);
@@ -927,7 +927,7 @@ impl ThumbiApp {
                         .bg(t.background)
                         .px(px(8.))
                         .py(px(4.))
-                        .child(Textarea::new(&form.body).appearance(false).bordered(false)),
+                        .child(Input::new(&form.body).bare()),
                 )
                 .child(
                     div()

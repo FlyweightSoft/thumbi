@@ -3,7 +3,7 @@
 //! every row of every table of the schema).
 
 use crate::ui::SheetIn as _;
-use gpui_kit::component::input::InputEvent;
+use crate::ui::input::InputEvent;
 
 use super::*;
 

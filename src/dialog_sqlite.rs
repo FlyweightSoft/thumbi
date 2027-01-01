@@ -1,7 +1,7 @@
 //! SQLite in the connection dialog: the file, chosen or made here.
 
 use crate::ui::button::Button;
-use gpui_kit::component::input::Input;
+use crate::ui::input::Input;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;
 

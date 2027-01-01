@@ -112,7 +112,7 @@ pub struct SqlTab {
     /// The SQL the last run executed (refresh re-runs exactly this).
     pub last_sql: Option<String>,
     /// New View being designed: its name field (⌘S runs CREATE VIEW).
-    pub view_draft: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub view_draft: Option<Entity<crate::ui::input::InputState>>,
     /// Editor pane height (drag the edge above the run bar).
     pub editor_h: f32,
     pub running: bool,

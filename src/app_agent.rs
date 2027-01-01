@@ -3,10 +3,10 @@
 //! its SQL to the user in a query tab — running it stays with the user.
 //! Child module of `app`.
 
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenu;
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
 use serde_json::{Value, json};
@@ -38,7 +38,7 @@ pub struct AiPanel {
     pub drag: Option<(f32, f32)>,
     pub thread: Option<Entity<AgentThread>>,
     scroller: Option<Entity<MessageScrollerState>>,
-    input: Option<Entity<TextareaState>>,
+    input: Option<Entity<InputState>>,
     pub agents: std::rc::Rc<Vec<AgentSpec>>,
     sessions: Vec<SessionSummary>,
     host: Option<Host>,
@@ -327,7 +327,7 @@ impl ThumbiApp {
         }
         if self.ai.input.is_none() {
             let input = cx.new(|cx| {
-                TextareaState::new(window, cx)
+                InputState::new(window, cx)
                     .auto_grow(2, 10)
                     .submit_on_enter(true)
                     .placeholder("Ask about your data, or for a query…  (/ commands · @ tables)")
@@ -1864,12 +1864,7 @@ impl ThumbiApp {
                         }),
                     ))
                 })
-                .child(
-                    div()
-                        .px_1()
-                        .pt_1()
-                        .child(Textarea::new(&input).appearance(false).bordered(false)),
-                )
+                .child(div().px_1().pt_1().child(Input::new(&input).bare()))
                 .child(
                     div()
                         .flex()

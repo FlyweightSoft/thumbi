@@ -5,8 +5,8 @@
 //! The search has the focus, so typing finds: ↑ and ↓ choose, Enter opens
 //! and Escape empties it. ⌘1–⌘5 open the workspaces used last.
 
+use crate::ui::input::{Enter, Escape, MoveDown, MoveUp};
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::input::{Enter, Escape, MoveDown, MoveUp};
 
 use super::*;
 use crate::tool_window::ToolKind;

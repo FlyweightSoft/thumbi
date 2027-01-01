@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::ui::input::InputEvent;
 use crate::ui::menu::PopupMenu;
-use gpui_kit::component::input::InputEvent;
 
 use super::*;
 use crate::servers::install::{self, Progress};

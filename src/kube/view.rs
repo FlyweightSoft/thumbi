@@ -13,10 +13,10 @@ mod overview;
 use std::sync::Arc;
 
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::menu::PopupMenuItem;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;

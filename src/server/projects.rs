@@ -4,9 +4,9 @@
 //! machine that runs many clients' projects says which is where.
 
 use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState};
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
 use crate::db::ServerProject;

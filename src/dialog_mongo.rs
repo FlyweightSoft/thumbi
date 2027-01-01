@@ -6,9 +6,9 @@
 use crate::ui::ButtonPresets as _;
 use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenuItem;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;

@@ -4,7 +4,7 @@
 
 use crate::ui::ButtonPresets as _;
 use crate::ui::button::Button;
-use gpui_kit::component::input::Input;
+use crate::ui::input::Input;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::*;
 

@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::spinner::Spinner;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use serde::{Deserialize, Serialize};
 
 use super::board_view::{markdown, tag};
@@ -29,7 +29,7 @@ pub(super) struct IssueForm {
     /// What the AI is to write it from.
     ask: Entity<InputState>,
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     labels: Vec<String>,
     people: Vec<String>,
     /// The board column to put it in, by name.
@@ -135,7 +135,7 @@ impl ThumbiApp {
         });
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            InputState::new(window, cx)
                 .auto_grow(8, 30)
                 .placeholder("What it is about, why, and what counts as done. Markdown works.")
         });
@@ -902,7 +902,7 @@ impl ThumbiApp {
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(zrem(13.))
-                .child(Textarea::new(&form.body).appearance(false).bordered(false)),
+                .child(Input::new(&form.body).bare()),
         };
 
         let creating = form.creating;

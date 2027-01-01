@@ -6,8 +6,8 @@
 //! rows are AND-ed. Identifiers are quoted and values travel as bind params
 //! cast to the column's SQL type, so typed values never become SQL.
 
+use crate::ui::input::InputState;
 use crate::ui::select::SelectState;
-use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
 use crate::db::{GridColumnMeta, WhereClause};

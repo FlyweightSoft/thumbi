@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::component::input::InputState;
+use crate::ui::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
 use gpui_kit::*;
 

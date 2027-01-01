@@ -3,7 +3,7 @@
 //! Advanced options below that stay in sync with it. The user, password and
 //! default database reuse the form's shared inputs.
 
-use gpui_kit::component::input::InputState;
+use crate::ui::input::InputState;
 use gpui_kit::*;
 
 use crate::db::SavedConnection;

@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputState};
 use crate::ui::menu::PopupMenuItem;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Root, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;

@@ -4,7 +4,7 @@
 //! masked InputStates and the Keychain — never in `SavedConnection` (which is
 //! what gets serialized to JSON).
 
-use gpui_kit::component::input::InputState;
+use crate::ui::input::InputState;
 use gpui_kit::*;
 
 use crate::db::{self, ConnTag, SavedConnection, SshConfig, SslMode, load_password};

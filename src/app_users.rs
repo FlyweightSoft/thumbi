@@ -7,7 +7,7 @@
 
 use crate::ui::SheetIn as _;
 use crate::ui::checkbox::Checkbox;
-use gpui_kit::component::input::InputEvent;
+use crate::ui::input::InputEvent;
 
 use super::*;
 use crate::mongo_users::{self, MongoUser};
