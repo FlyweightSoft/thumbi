@@ -492,7 +492,7 @@ bug or share an idea. See [CONTRIBUTING.md](CONTRIBUTING.md). It all helps.
 
 ## Built with
 
-[GPUI](https://github.com/zed-industries/zed) and [gpui-component](https://github.com/longbridge/gpui-component) for the UI, [sqlx](https://github.com/launchbadge/sqlx) and a native driver per engine, [russh](https://github.com/warp-tech/russh) for SSH and SFTP, [alacritty_terminal](https://github.com/alacritty/alacritty) for the terminal, [kube-rs](https://github.com/kube-rs/kube) for Kubernetes, [rust-s3](https://github.com/durch/rust-s3) for S3, and [tree-sitter](https://tree-sitter.github.io) for highlighting. Small patches to `gpui-component` and `gpui-base` live in `vendor/` under their Apache-2.0 licenses.
+[GPUI](https://github.com/zed-industries/zed) for the UI, [sqlx](https://github.com/launchbadge/sqlx) and a native driver per engine, [russh](https://github.com/warp-tech/russh) for SSH and SFTP, [alacritty_terminal](https://github.com/alacritty/alacritty) for the terminal, [kube-rs](https://github.com/kube-rs/kube) for Kubernetes, and [rust-s3](https://github.com/durch/rust-s3) for S3. A small patch to `accesskit_macos` lives in `vendor/` under its own license.
 
 ## License
 

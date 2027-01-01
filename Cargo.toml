@@ -11,7 +11,6 @@ repository = "https://github.com/flyweightsoft/thumbi"
 gpui = { package = "gpui-pre", version = "=0.3.6" }
 # What it runs on: windows, text and drawing on macOS, Windows and Linux.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.6", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-kit = { version = "0.6", features = ["tree-sitter-sql"] }
 anyhow = "1"
 unicode-segmentation = "1"
 futures = "0.3"
@@ -58,12 +57,7 @@ base64 = "0.22"
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.6", features = ["test-support"] }
 
-# Local patch of gpui-component 0.6.6: Zed-style LSP completion rows
-# (kind glyph, kind-colored label, bold match, non-italic detail).
 [patch.crates-io]
-gpui-component = { path = "vendor/gpui-component" }
-# Inline Markdown code at the text size (see vendor/gpui-base, "Thumbi patch").
-gpui-base = { path = "vendor/gpui-base" }
 # Don't swap a closing window's content view back to its original class under
 # AppKit's KVO; it aborted on macOS 14 (see vendor/accesskit_macos, "Thumbi patch").
 accesskit_macos = { path = "vendor/accesskit_macos" }
