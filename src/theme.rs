@@ -10,8 +10,9 @@
 //!
 //! Fontlar `assets/fonts/` altina gomulu (include_bytes ile yuklenir).
 
-use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::*;
+use gpui::*;
+
+use crate::ui::theme::{ActiveTheme as _, Theme};
 
 /// "Le Blackque orange" paleti — birebir hex degerler.
 /// Referans palet: fazlasi Phase 6/7'de (syntax highlight) kullanilacak.
@@ -182,17 +183,12 @@ pub fn load_embedded_fonts(cx: &mut App) -> anyhow::Result<()> {
 /// Applies the theme + fonts from the user's settings (`settings.rs`).
 /// Called at startup and whenever a setting changes.
 ///
-/// Every theme is a palette in `themes.rs`: a kit `ThemeConfig` is built
-/// from it (the kit derives the remaining shades), then the colors the
-/// palette names itself are set (`Pal::extra`).
+/// Every theme is a palette in `themes.rs`; `ui::theme` makes the other
+/// shades from it.
 pub fn apply(cx: &mut App) {
-    use gpui_kit::component::theme::{ThemeConfig, ThemeRegistry};
-    use std::rc::Rc;
-
     let prefs = crate::settings::get();
     let light = crate::settings::is_light(cx);
     let name = crate::settings::active_theme(cx);
-    // Light mode always has a palette (Database Light is the default one).
     let pal = crate::themes::find(&name)
         .or_else(|| {
             (name == crate::omarchy::NAME)
@@ -200,171 +196,74 @@ pub fn apply(cx: &mut App) {
                 .flatten()
         })
         .or_else(|| {
-            light
-                .then(|| crate::themes::find(crate::themes::DEFAULT_LIGHT))
-                .flatten()
-        });
-    let made = pal
-        .filter(|p| !p.kit_base)
-        .map(|p| serde_json::from_value::<ThemeConfig>(crate::themes::config_json(p)));
-    let config: Rc<ThemeConfig> = match made {
-        Some(Ok(c)) => Rc::new(c),
-        Some(Err(e)) => {
-            log::warn!("theme {name} failed to parse: {e}");
-            ThemeRegistry::global(cx).default_dark_theme().clone()
-        }
-        None => ThemeRegistry::global(cx).default_dark_theme().clone(),
-    };
-    *ANSI.write().unwrap() = pal.map(crate::term::colors::ansi_of);
-    LIGHT.store(
-        pal.is_some_and(|p| p.light),
-        std::sync::atomic::Ordering::Relaxed,
-    );
-    let mode = if pal.is_some_and(|p| p.light) {
-        ThemeMode::Light
+            crate::themes::find(if light {
+                crate::themes::DEFAULT_LIGHT
+            } else {
+                crate::themes::DEFAULT_DARK
+            })
+        })
+        .expect("the default themes are built in");
+    *ANSI.write().unwrap() = Some(crate::term::colors::ansi_of(pal));
+    LIGHT.store(pal.light, std::sync::atomic::Ordering::Relaxed);
+
+    let mut theme = Theme::of(pal);
+    if !pal.kit_base {
+        // Edges that would vanish on the surfaces they sit on are
+        // lifted toward the text (buttons keep the palette's own shade).
+        theme.input = rgb(crate::themes::visible_input(pal)).into();
+        theme.border = rgb(crate::themes::visible_border(pal)).into();
+    }
+    theme.font_family = crate::settings::ui_font();
+    theme.radius = RADIUS_MD;
+    // Settings ▸ Appearance ▸ Accent Color. Omarchy themes bring their
+    // own accent, which matches the rest of the desktop.
+    if let Some(&(_, dark_c, light_c)) = crate::settings::ACCENTS
+        .iter()
+        .find(|(n, _, _)| *n == prefs.accent && *n != "Theme")
+        .filter(|_| name != crate::omarchy::NAME)
+    {
+        set_accent(&mut theme, if light { light_c } else { dark_c });
+    }
+    // Selected grid row: the accent, unless it reads like a pending
+    // change color (edited / deleted / added) — then plain blue.
+    let sel = if crate::themes::clashes_with_changes(theme.accent) {
+        Hsla::from(rgb(if light { 0x2F6FE0 } else { 0x4A90F0 }))
     } else {
-        ThemeMode::Dark
+        theme.accent
     };
-    if !cx.has_global::<Theme>() {
-        Theme::change(ThemeMode::Dark, None, cx);
-    }
-    {
-        let theme = Theme::global_mut(cx);
-        if mode.is_dark() {
-            theme.dark_theme = config;
-        } else {
-            theme.light_theme = config;
-        }
-    }
-    Theme::change(mode, None, cx);
-    {
-        let theme = Theme::global_mut(cx);
-        if let Some(p) = pal {
-            set_colors(theme, p.extra);
-        }
-        if let Some(p) = pal.filter(|p| !p.kit_base) {
-            // Edges that would vanish on the surfaces they sit on are
-            // lifted toward the text (buttons keep the palette's own shade).
-            theme.colors.input = rgb(crate::themes::visible_input(p)).into();
-            theme.colors.border = rgb(crate::themes::visible_border(p)).into();
-        }
-        // A theme may bring the editor's whole highlight theme.
-        if let Some(raw) = pal.and_then(|p| p.highlight) {
-            match serde_json::from_str::<gpui_kit::component::highlighter::HighlightTheme>(raw) {
-                Ok(h) => theme.highlight_theme = std::sync::Arc::new(h),
-                Err(e) => log::warn!("theme {name}: highlight failed to parse: {e}"),
-            }
-        }
-        theme.font_family = crate::settings::ui_font();
-        theme.font_size = px(prefs.ui_font_size);
-        theme.mono_font_family = crate::settings::editor_font();
-        theme.mono_font_size = px(prefs.editor_font_size);
-        theme.radius = RADIUS_MD;
-        theme.radius_lg = RADIUS_LG;
-        // Sidebars (Settings) share the window background.
-        let bg = theme.colors.background;
-        theme.colors.sidebar = bg;
-        theme.tokens.sidebar = bg.into();
-        theme.tokens.background = bg.into();
-        // Toasts bottom-right, clear of the status bar.
-        theme.notification.placement = gpui_kit::Anchor::BottomRight;
-        theme.notification.margins.bottom = px(40.);
-        theme.notification.margins.right = px(12.);
-        // Settings ▸ Appearance ▸ Accent Color. Omarchy themes bring their
-        // own accent, which matches the rest of the desktop.
-        if let Some(&(_, dark_c, light_c)) = crate::settings::ACCENTS
-            .iter()
-            .find(|(n, _, _)| *n == prefs.accent && *n != "Theme")
-            .filter(|_| name != crate::omarchy::NAME)
-        {
-            let c: Hsla = rgb(if light { light_c } else { dark_c }).into();
-            let colors = &mut theme.colors;
-            colors.accent = c;
-            colors.primary = c;
-            colors.primary_hover = c.opacity(0.9);
-            colors.primary_active = c.opacity(0.8);
-            colors.caret = c;
-            colors.ring = c;
-            colors.link = c;
-            colors.scrollbar_thumb = c;
-            colors.list_active_border = c;
-            colors.table_active_border = c;
-            colors.drag_border = c.opacity(0.65);
-            colors.drop_target = c.opacity(0.2);
-            // The main button wears the accent too, as a ticked checkbox
-            // and the focus ring do: one colour says "this is the choice".
-            // Its text is dark on a light accent, white on a deep one.
-            let raw = if light { light_c } else { dark_c };
-            let ch = |s: u32| ((raw >> s) & 0xFF) as f32;
-            let lum = 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0);
-            let on: Hsla = rgb(if lum > 150. { 0x0B1220 } else { 0xFFFFFF }).into();
-            colors.primary_foreground = on;
-            colors.button_primary = c;
-            colors.button_primary_hover = c.opacity(0.9);
-            colors.button_primary_active = c.opacity(0.8);
-            colors.button_primary_foreground = on;
-            theme.tokens.button_primary = c.into();
-            theme.tokens.button_primary_hover = c.opacity(0.9).into();
-            theme.tokens.button_primary_active = c.opacity(0.8).into();
-        }
-        // Selected grid row: the accent, unless it reads like a pending
-        // change color (edited / deleted / added) — then plain blue.
-        let accent = theme.colors.accent;
-        let sel = if crate::themes::clashes_with_changes(accent) {
-            Hsla::from(rgb(if light { 0x2F6FE0 } else { 0x4A90F0 }))
-        } else {
-            accent
-        };
-        theme.tokens.table_active = sel.opacity(if light { 0.16 } else { 0.24 }).into();
-        // The selected cell's frame.
-        theme.colors.table_active_border = sel;
-    }
-    Theme::sync_base(cx);
+    theme.table_active = sel.opacity(if light { 0.16 } else { 0.24 });
+    // The selected cell's frame.
+    theme.table_active_border = sel;
+
+    crate::kit_theme::apply(pal, &theme, cx);
+    cx.set_global(theme);
 }
 
-/// Set theme colors by name (see `Pal::extra`): a kit color field, or
-/// `tokens.<field>` for its token. A name or color that does not read is
-/// skipped.
-fn set_colors(theme: &mut Theme, colors: &[(&str, &str)]) {
-    use gpui_kit::component::theme::ThemeToken;
-    let parse = |hex: &str| -> Option<Hsla> {
-        let digits = hex.trim().trim_start_matches('#');
-        let v = u32::from_str_radix(digits, 16).ok()?;
-        match digits.len() {
-            6 => Some(rgb(v).into()),
-            8 => Some(rgba(v).into()),
-            _ => None,
-        }
-    };
-    if colors.is_empty() {
-        return;
-    }
-    let (Ok(mut plain), Ok(mut tokens)) = (
-        serde_json::to_value(theme.colors),
-        serde_json::to_value(theme.tokens),
-    ) else {
-        return;
-    };
-    for (name, hex) in colors {
-        let Some(c) = parse(hex) else { continue };
-        let (into, field, value) = match name.strip_prefix("tokens.") {
-            Some(field) => (
-                &mut tokens,
-                field,
-                serde_json::to_value(ThemeToken::from(c)),
-            ),
-            None => (&mut plain, *name, serde_json::to_value(c)),
-        };
-        if let (Some(slot), Ok(value)) = (into.get_mut(field), value) {
-            *slot = value;
-        }
-    }
-    if let Ok(c) = serde_json::from_value(plain) {
-        theme.colors = c;
-    }
-    if let Ok(t) = serde_json::from_value(tokens) {
-        theme.tokens = t;
-    }
+/// The accent the user chose, in place of the theme's.
+fn set_accent(t: &mut Theme, raw: u32) {
+    let c: Hsla = rgb(raw).into();
+    // The main button wears the accent too, as a ticked checkbox
+    // and the focus ring do: one colour says "this is the choice".
+    // Its text is dark on a light accent, white on a deep one.
+    let ch = |s: u32| ((raw >> s) & 0xFF) as f32;
+    let lum = 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0);
+    let on: Hsla = rgb(if lum > 150. { 0x0B1220 } else { 0xFFFFFF }).into();
+    t.accent = c;
+    t.caret = c;
+    t.ring = c;
+    t.link = c;
+    t.scrollbar_thumb = c;
+    t.list_active_border = c;
+    t.drag_border = c.opacity(0.65);
+    t.drop_target = c.opacity(0.2);
+    t.primary = c;
+    t.primary_hover = c.opacity(0.9);
+    t.primary_active = c.opacity(0.8);
+    t.primary_foreground = on;
+    t.button_primary = c;
+    t.button_primary_hover = c.opacity(0.9);
+    t.button_primary_active = c.opacity(0.8);
+    t.button_primary_foreground = on;
 }
 
 /// Secondary text (captions, hints, metadata): 0.8125 rem — 11.4 px at the
@@ -384,8 +283,8 @@ pub const RADIUS_MD: Pixels = px(6.);
 pub const RADIUS_LG: Pixels = px(10.);
 
 /// The lighter dimming behind a sheet that leaves the page readable.
-pub fn scrim(t: &gpui_kit::component::theme::Theme) -> Hsla {
-    gpui_kit::black().opacity(if t.is_dark() { 0.45 } else { 0.2 })
+pub fn scrim(t: &crate::ui::theme::Theme) -> Hsla {
+    gpui::black().opacity(if t.is_dark() { 0.45 } else { 0.2 })
 }
 
 /// A destructive context-menu item: red label, listed last.
@@ -401,19 +300,17 @@ pub fn danger_item(
 /// Background of the window chrome around the content: the sidebar shares
 /// the tab bar's shade, so the grid and editor stand out as the page.
 pub fn chrome(cx: &App) -> Hsla {
-    use gpui_kit::component::theme::ActiveTheme as _;
-    cx.theme().colors.tab_bar
+    cx.theme().tab_bar
 }
 
 /// The selected row of a list (sidebar objects, connections, pickers).
-pub fn selection(t: &gpui_kit::component::theme::Theme) -> Hsla {
+pub fn selection(t: &crate::ui::theme::Theme) -> Hsla {
     t.accent.opacity(0.18)
 }
 
 /// A table's "nothing here" state: one muted line, centered. Every grid-like
 /// view says what is missing ("No indexes", "No triggers"…) the same way.
 pub fn empty_state(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    use gpui_kit::component::theme::ActiveTheme as _;
     div()
         .size_full()
         .flex()
@@ -432,13 +329,12 @@ pub fn empty_state(text: impl Into<SharedString>, cx: &App) -> AnyElement {
 /// An empty area that explains itself: an icon, what is missing, and
 /// (optionally) how to fill it. `hint` may carry `[cmd-i]` key caps.
 pub fn empty_hero(
-    icon: gpui_kit::assets::IconName,
+    icon: crate::ui::icon::IconName,
     title: impl Into<SharedString>,
     hint: &str,
     cx: &App,
 ) -> AnyElement {
-    use gpui_kit::component::theme::ActiveTheme as _;
-    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui::prelude::FluentBuilder as _;
     let t = cx.theme();
     let (muted, fg) = (t.muted_foreground, t.foreground);
     div()
@@ -490,10 +386,10 @@ pub fn no_ligatures() -> FontFeatures {
 /// Secondary windows (connection dialog, settings, export, backup, about).
 /// On Linux they're parented to the main window, so tiling compositors
 /// (Hyprland, Sway…) float them instead of tiling them beside it.
-pub fn secondary_window_kind() -> gpui_kit::WindowKind {
+pub fn secondary_window_kind() -> gpui::WindowKind {
     if cfg!(target_os = "linux") {
-        gpui_kit::WindowKind::Floating
+        gpui::WindowKind::Floating
     } else {
-        gpui_kit::WindowKind::Normal
+        gpui::WindowKind::Normal
     }
 }

@@ -2,7 +2,7 @@
 //! window and the large workspace. On macOS the window keeps its centre and
 //! animates, as a native app does; elsewhere it just takes the new size.
 
-use gpui_kit::*;
+use gpui::*;
 
 /// Welcome window (the launcher).
 pub const WELCOME: (f32, f32) = (1000., 640.);

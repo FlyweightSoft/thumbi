@@ -2,10 +2,10 @@
 // `cargo run` still shows logs). `--mcp-bridge` keeps working over its pipes.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use gpui_kit::assets::AllAssets;
+use crate::ui::icon::Assets;
+use gpui::*;
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
-use gpui_kit::*;
 
 mod about;
 mod acp;
@@ -43,6 +43,7 @@ mod icons;
 mod indexes;
 mod installed;
 mod kbd;
+mod kit_theme;
 mod kube;
 mod local;
 mod lsp;
@@ -105,7 +106,7 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg(target_os = "linux")]
     settings::apply_gpu_preference();
-    let app = gpui_kit::application().with_assets(AllAssets);
+    let app = gpui_kit::application().with_assets(Assets);
     // Dock click / relaunch while running: bring the main window back, or
     // reopen it on the welcome screen if it was closed.
     app.on_reopen(show_main_window);

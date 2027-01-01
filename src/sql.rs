@@ -16,11 +16,11 @@ use crate::cell_edit::{self, CellEditHost, CellEditor};
 use crate::db::{EditSource, Stmt};
 use crate::grid;
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::theme::ActiveTheme as _;
 use crate::windows::{app_of, with_app};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 use serde_json::Value;
 
 /// Max rows fetched for one SELECT (100k-row acceptance query fits).
@@ -126,7 +126,7 @@ pub struct SqlTab {
     /// unsaved while the editor says something else.
     pub saved_text: Option<String>,
     /// The run in flight: dropping it stops waiting for the server.
-    pub run: Option<gpui_kit::Task<()>>,
+    pub run: Option<gpui::Task<()>>,
     /// When that run began (the result pane counts the seconds).
     pub run_started: Option<std::time::Instant>,
 }
@@ -178,7 +178,7 @@ pub struct QueryDelegate {
     pub empty_text: SharedString,
     /// With a hint set, the empty area is drawn as an icon, the text as its
     /// title and this line under it (the Triggers view).
-    pub empty_hint: Option<(gpui_kit::assets::IconName, SharedString)>,
+    pub empty_hint: Option<(crate::ui::icon::IconName, SharedString)>,
 }
 
 type ResultSnapshot = (
@@ -611,7 +611,7 @@ impl TableDelegate for QueryDelegate {
         // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
         c = c.p_0();
         if col.right {
-            c.align = gpui_kit::TextAlign::Right;
+            c.align = gpui::TextAlign::Right;
         }
         c.width = self.widths.get(col_ix).copied().unwrap_or(px(180.));
         c.resizable = true;

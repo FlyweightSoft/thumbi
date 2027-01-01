@@ -19,13 +19,14 @@ use std::process::Command;
 
 use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenuItem;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Root, TitleBar};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_kit::component::{Root, TitleBar};
 
 use crate::db::{self, SavedConnection, SslMode};
 use crate::engine::Engine;

@@ -8,11 +8,11 @@ use crate::ui::checkbox::Checkbox;
 use crate::ui::input::Input;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::select::{Chosen, Select, SelectState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -1431,12 +1431,8 @@ impl ConnDialog {
     fn render_engine_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::engine::Engine;
         let t = cx.theme();
-        let (fg, muted, border, active) = (
-            t.foreground,
-            t.muted_foreground,
-            t.border,
-            t.tokens.table_active,
-        );
+        let (fg, muted, border, active) =
+            (t.foreground, t.muted_foreground, t.border, t.table_active);
         let tile = |e: Engine| {
             let on = e == self.picked;
             div()
@@ -1526,7 +1522,7 @@ impl ConnDialog {
                     .child(
                         crate::ui::icon_button(
                             "dlg-url-close",
-                            gpui_kit::assets::IconName::Close,
+                            crate::ui::icon::IconName::Close,
                             "Close",
                         )
                         .medium()

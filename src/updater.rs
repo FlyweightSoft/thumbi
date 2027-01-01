@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::*;
+use gpui::*;
 
 /// What the UI needs: whether updates work at all, and a ready update.
 #[derive(Default)]
@@ -378,7 +378,7 @@ mod own {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use gpui_kit::*;
+    use gpui::*;
 
     use super::{Updater, tell};
     use crate::update_feed::{FEED_URL, Feed, Install};

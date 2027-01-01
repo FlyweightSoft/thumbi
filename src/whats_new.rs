@@ -5,10 +5,12 @@
 //! unchanged version shows nothing.
 
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
-use gpui_kit::*;
+use gpui_kit::component::{h_flex, v_flex};
 
 use crate::theme::TextCaption as _;
 
@@ -101,7 +103,7 @@ fn card(version: &str, url: &str, cx: &mut Context<Notification>) -> AnyElement 
                 .text_caption()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(accent)
-                .child(Icon::new(gpui_kit::assets::IconName::Sparkles).size(px(12.)))
+                .child(Icon::new(crate::ui::icon::IconName::Sparkles).size(px(12.)))
                 .child("WHAT'S NEW"),
         )
         // Right padding clears the close button in the corner.

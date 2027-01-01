@@ -7,10 +7,10 @@
 //! in the same transaction as the other pending changes of the tab.
 
 use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 
 use crate::db::{IndexDef, Stmt};
 use crate::icons::DbIcon;
@@ -590,7 +590,7 @@ impl TableDelegate for IndexDelegate {
         } else {
             ""
         };
-        crate::theme::empty_hero(gpui_kit::assets::IconName::Zap, "No indexes yet", hint, cx)
+        crate::theme::empty_hero(crate::ui::icon::IconName::Zap, "No indexes yet", hint, cx)
     }
     fn columns_count(&self, _cx: &App) -> usize {
         FIELDS.len()
@@ -765,7 +765,7 @@ impl TableDelegate for IndexDelegate {
                         .bg(t.accent.opacity(0.2))
                         .text_size(px(crate::settings::table_text() - 1.))
                         .font_family(crate::settings::table_font())
-                        .text_color(t.colors.foreground)
+                        .text_color(t.foreground)
                         .child("Yes"),
                 )
                 .into_any_element();
@@ -790,13 +790,13 @@ impl TableDelegate for IndexDelegate {
                     .map(|this| {
                         if empty {
                             this.italic()
-                                .text_color(t.colors.muted_foreground)
+                                .text_color(t.muted_foreground)
                                 .child(placeholder)
                         } else {
                             this.text_color(if dim {
-                                t.colors.muted_foreground
+                                t.muted_foreground
                             } else {
-                                t.colors.foreground
+                                t.foreground
                             })
                             .child(text)
                         }

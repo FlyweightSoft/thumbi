@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Image, ImageFormat, RenderImage};
+use gpui::{Image, ImageFormat, RenderImage};
 
 /// Read at most this much of a text file.
 pub const TEXT_MAX: u64 = 1024 * 1024;
@@ -68,8 +68,8 @@ pub fn kind_of(name: &str) -> Kind {
 }
 
 impl Kind {
-    pub fn icon(self) -> gpui_kit::assets::IconName {
-        use gpui_kit::assets::IconName as I;
+    pub fn icon(self) -> crate::ui::icon::IconName {
+        use crate::ui::icon::IconName as I;
         match self {
             Kind::Image(_) => I::FileImage,
             Kind::Pdf => I::FileText,

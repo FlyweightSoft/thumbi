@@ -1,8 +1,8 @@
 //! Built-in color themes for the settings window's theme picker.
 //!
-//! Every theme is a [`Pal`]: a handful of palette values turned into a kit
-//! `ThemeConfig` (the kit derives hover / active / button shades from the
-//! base colors) plus a syntax `highlight` section for the editor. A theme
+//! Every theme is a [`Pal`]: a handful of palette values `ui::theme` makes
+//! the other shades from (hover, pressed, buttons), and the syntax colors
+//! for the editor. A theme
 //! with hand-tuned shades ("Thumbi Dark", the default) names them in
 //! [`Pal::extra`].
 
@@ -52,13 +52,11 @@ pub struct Pal {
     pub variable: u32,
     pub property: u32,
     pub comment: u32,
-    /// Built on the kit's stock theme for its mode instead of the shades
-    /// derived from this palette: `extra` then holds the theme's colors,
-    /// and the palette describes it to everything else (previews, the
-    /// terminal, a copy saved as a custom theme).
+    /// Hand-tuned: `extra` holds the shades that would else be made from
+    /// this palette, and the kit's parts start from its stock theme.
     pub kit_base: bool,
-    /// Theme colors set as given once the theme is made: a kit color name
-    /// (`tab_bar`, or `tokens.table` for its token) and `#rrggbb[aa]`.
+    /// Theme colors set as given once the theme is made: a color name
+    /// (`tab_bar`; `tokens.table` where the kit has two of it) and `#rrggbb[aa]`.
     pub extra: &'static [(&'static str, &'static str)],
     /// The editor's whole highlight theme as JSON (the kit's schema),
     /// instead of the one made from the syntax colors above.
@@ -206,8 +204,8 @@ pub fn custom_errors() -> Vec<(String, String)> {
 }
 
 /// Re-theme when a file in the themes folder is saved, added or removed.
-pub fn watch(cx: &mut gpui_kit::App) {
-    cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| {
+pub fn watch(cx: &mut gpui::App) {
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
         loop {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(1))
@@ -515,7 +513,7 @@ fn hexa(c: u32, alpha: u8) -> String {
     format!("#{c:06x}{alpha:02x}")
 }
 
-/// Kit `ThemeConfig` JSON (single theme object) for a palette.
+/// The kit's `ThemeConfig` JSON for a palette (see `kit_theme`).
 pub fn config_json(p: &Pal) -> Value {
     let syn = |c: u32| json!({ "color": hex(c) });
     let colors: serde_json::Map<String, Value> = [
@@ -620,7 +618,7 @@ pub fn config_json(p: &Pal) -> Value {
     })
 }
 
-/// Workspace Dark: "Le Blackque orange" over the kit's stock dark theme.
+/// Workspace Dark: "Le Blackque orange" with every shade named.
 /// Controls sit lighter than the page (inputs and default buttons derive
 /// from `input`); the status colors are softer than the terminal's; the
 /// grid's rules are translucent white, so they still show over tinted rows.
@@ -652,6 +650,30 @@ const WORKSPACE_DARK_EXTRA: &[(&str, &str)] = &[
     ("tab_bar", "#00000A"),
     ("tab", "#141414"),
     ("group_box", "#121212"),
+    ("button", "#2F2F2F4D"),
+    ("button_hover", "#2F2F2F80"),
+    ("button_active", "#2F2F2FB3"),
+    ("button_foreground", "#FAFAFA"),
+    ("button_primary", "#FAFAFA"),
+    ("button_primary_hover", "#F5F5F5"),
+    ("button_primary_active", "#E5E5E5"),
+    ("button_primary_foreground", "#171717"),
+    ("button_danger", "#F8717133"),
+    ("button_danger_hover", "#F871714D"),
+    ("button_danger_active", "#F8717166"),
+    ("button_danger_foreground", "#F87171"),
+    ("danger", "#F87171"),
+    ("danger_hover", "#E06767"),
+    ("primary_hover", "#F5F5F5"),
+    ("primary_active", "#E5E5E5"),
+    ("selection", "#1D4ED84D"),
+    ("drag_border", "#FAFAFAA6"),
+    ("drop_target", "#3B82F619"),
+    ("list_active", "#1E40AF33"),
+    ("list_active_border", "#1D4ED8"),
+    ("table_active", "#1E40AF33"),
+    ("table_active_border", "#1D4ED8"),
+    ("warning", "#FACC15"),
     ("table_row_border", "#FFFFFF1C"),
     ("tokens.table", "#000000"),
     ("tokens.table_even", "#0C0C0C"),
@@ -1923,7 +1945,7 @@ pub static PALETTES: &[Pal] = &[
 
 /// True when `c` is close in hue to a pending-change color (edited orange,
 /// deleted red, added green), so a selection in it would read as one.
-pub fn clashes_with_changes(c: gpui_kit::Hsla) -> bool {
+pub fn clashes_with_changes(c: gpui::Hsla) -> bool {
     if c.s < 0.25 {
         return false;
     }
@@ -1934,7 +1956,7 @@ pub fn clashes_with_changes(c: gpui_kit::Hsla) -> bool {
     ]
     .iter()
     .any(|&v| {
-        let d = (gpui_kit::Hsla::from(gpui_kit::rgb(v)).h - c.h).abs();
+        let d = (gpui::Hsla::from(gpui::rgb(v)).h - c.h).abs();
         d.min(1. - d) < 30. / 360.
     })
 }
@@ -2038,7 +2060,7 @@ mod tests {
 
     #[test]
     fn accents_clear_of_change_colors() {
-        use gpui_kit::{Hsla, rgb};
+        use gpui::{Hsla, rgb};
         for &(name, dark, light) in crate::settings::ACCENTS {
             if name == "Theme" {
                 continue;

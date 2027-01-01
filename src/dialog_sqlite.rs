@@ -2,8 +2,8 @@
 
 use crate::ui::button::Button;
 use crate::ui::input::Input;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use super::ConnDialog;
 use crate::theme::TextCaption as _;

@@ -15,6 +15,7 @@
 
 pub mod button;
 pub mod checkbox;
+pub mod icon;
 pub mod input;
 pub mod keycap;
 mod look;
@@ -26,16 +27,18 @@ pub mod spinner;
 pub mod switch;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod theme;
 pub mod tooltip;
 
 use self::input::{Input, InputState};
 use crate::ui::button::Button;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, TitleBar};
-use gpui_kit::*;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
+use gpui_kit::component::TitleBar;
 
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
 
@@ -240,7 +243,7 @@ mod sheet_drag {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    use gpui_kit::{Pixels, Point, Size, WindowId, point, px};
+    use gpui::{Pixels, Point, Size, WindowId, point, px};
 
     #[derive(Default)]
     struct Drag {
@@ -310,7 +313,7 @@ mod sheet_drag {
 }
 
 /// A main window is about to be drawn: the sheets in it are that window's.
-pub fn drawing(window: &gpui_kit::Window) {
+pub fn drawing(window: &gpui::Window) {
     sheet_drag::drawing(window.window_handle().window_id());
 }
 
@@ -421,16 +424,16 @@ pub fn sheet_grip(cx: &App) -> Div {
 /// system set to reduce motion shows the sheet at once.
 pub trait SheetIn: Sized {
     /// Put this last on the sheet's backdrop; `id` names the animation.
-    fn sheet_in(self, id: &'static str) -> gpui_kit::AnimationElement<Self>;
+    fn sheet_in(self, id: &'static str) -> gpui::AnimationElement<Self>;
 }
 
-impl SheetIn for gpui_kit::Stateful<Div> {
-    fn sheet_in(self, id: &'static str) -> gpui_kit::AnimationElement<Self> {
-        use gpui_kit::AnimationExt as _;
+impl SheetIn for gpui::Stateful<Div> {
+    fn sheet_in(self, id: &'static str) -> gpui::AnimationElement<Self> {
+        use gpui::AnimationExt as _;
         self.with_animation(
             id,
-            gpui_kit::Animation::new(std::time::Duration::from_millis(180))
-                .with_easing(gpui_kit::ease_out_quint()),
+            gpui::Animation::new(std::time::Duration::from_millis(180))
+                .with_easing(gpui::ease_out_quint()),
             // (48 is the backdrop's own top inset: the card ends there.)
             |sheet, t| {
                 // A sheet that is just arriving opens in its own place,

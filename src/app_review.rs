@@ -3315,7 +3315,7 @@ fn file_row(
 }
 
 /// The sign in front of a line and its colour.
-fn sign(line: &Line, t: &gpui_kit::component::theme::Theme) -> (&'static str, Option<Hsla>) {
+fn sign(line: &Line, t: &crate::ui::theme::Theme) -> (&'static str, Option<Hsla>) {
     match line.kind {
         patch::Kind::Added => ("+", Some(t.green)),
         patch::Kind::Removed => ("−", Some(t.red)),

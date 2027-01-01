@@ -8,13 +8,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::drivers::Db;
 use crate::erd::{self, Circle, Curve, Group, Model, Rect};
@@ -843,7 +843,7 @@ impl ErdView {
                     .text_size(px(text))
                     .line_height(px(text * 1.3))
                     .whitespace_nowrap()
-                    .text_color(gpui_kit::white())
+                    .text_color(gpui::white())
                     .cursor_pointer()
                     .child(
                         div()
@@ -1300,7 +1300,7 @@ fn paint_line(l: &Line, origin: Point<Pixels>, beads: Option<f32>, window: &mut 
             window.paint_quad(quad(
                 Bounds::new(at, size(px(r * 2.), px(r * 2.))),
                 px(r),
-                gpui_kit::transparent_black(),
+                gpui::transparent_black(),
                 px(l.width),
                 l.color,
                 BorderStyle::Solid,

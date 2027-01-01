@@ -7,14 +7,15 @@
 
 use std::sync::{LazyLock, RwLock};
 
+use crate::ui::icon::IconName;
 use crate::ui::select::{Chosen, Select, SelectState};
 use crate::ui::switch::Switch;
-use gpui_kit::assets::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::component::{ActiveTheme as _, Root, Sizable as _, TitleBar};
-use gpui_kit::*;
+use gpui_kit::component::{Root, Sizable as _, TitleBar};
 use serde::{Deserialize, Serialize};
 
 use crate::themes;

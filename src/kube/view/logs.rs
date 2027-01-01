@@ -5,11 +5,12 @@
 use std::collections::VecDeque;
 
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{InputEvent, InputState};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon};
-use gpui_kit::*;
+use gpui::*;
 use kube::Client;
 
 use crate::kube::stream::{self, LogMsg, LogSource, PodContainers, Stopper};

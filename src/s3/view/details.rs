@@ -471,7 +471,7 @@ impl StoreView {
         let (fg, muted, active, accent, border) = (
             t.foreground,
             t.muted_foreground,
-            t.tokens.table_active,
+            t.table_active,
             t.accent,
             t.border,
         );

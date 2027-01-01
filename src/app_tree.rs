@@ -153,7 +153,7 @@ impl ThumbiApp {
         let active = conn.id == self.active_id;
         let connecting = self.form.busy && self.form.selected == Some(ix);
         let icon = match crate::icons::engine_logo(conn.engine) {
-            Some(bytes) => Icon::default().data(bytes),
+            Some(bytes) => Icon::svg(bytes),
             None => Icon::new(IconName::Database),
         };
         let tint: gpui::Hsla = conn.status_rgb().map_or(muted, |c| rgb(c).into());

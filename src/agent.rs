@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use gpui::*;
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 

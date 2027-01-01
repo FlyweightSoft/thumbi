@@ -9,9 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputState};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Root, TitleBar};
+use gpui_kit::component::{Root, TitleBar};
 
 use super::*;
 use crate::drivers::firestore::Firestore;

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui_kit::{App, AsyncApp};
+use gpui::{App, AsyncApp};
 
 use crate::themes::Pal;
 

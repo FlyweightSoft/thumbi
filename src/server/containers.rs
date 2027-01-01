@@ -5,12 +5,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::ui::icon::IconName;
 use crate::ui::input::{InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use gpui::*;
 
 use super::live::{self, Live};
 use crate::ssh::Session;

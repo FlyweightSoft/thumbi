@@ -8,9 +8,9 @@
 //! Single-line inputs propagate Enter / Escape, so both keys also work while
 //! typing; selects, popovers and multi-line editors keep theirs.
 
-use gpui_kit::*;
+use gpui::*;
 
-gpui_kit::actions!(database_dialog, [DialogCancel, DialogConfirm]);
+gpui::actions!(database_dialog, [DialogCancel, DialogConfirm]);
 
 pub const CONTEXT: &str = "DatabaseDialog";
 

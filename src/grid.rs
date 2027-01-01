@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
 
+use crate::ui::icon::IconName;
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::assets::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 use serde_json::Value;
 
 use crate::cell_edit::{self, CellEditHost, CellEditor};
@@ -1271,7 +1271,7 @@ pub(crate) fn render_value(
     right_align: bool,
     cx: &App,
 ) -> AnyElement {
-    use gpui_kit::component::theme::ActiveTheme as _;
+    use crate::ui::theme::ActiveTheme as _;
     let t = cx.theme();
     let font = crate::settings::table_font();
     let base = div()
@@ -1282,7 +1282,7 @@ pub(crate) fn render_value(
     let Some(v) = value else {
         return base
             .italic()
-            .text_color(t.colors.muted_foreground)
+            .text_color(t.muted_foreground)
             .when(right_align, |this| this.w_full().text_right())
             .child("…")
             .into_any_element();
@@ -1291,19 +1291,19 @@ pub(crate) fn render_value(
         // NULL follows the column's alignment (right in numeric columns).
         Value::Null => base
             .italic()
-            .text_color(t.colors.muted_foreground)
+            .text_color(t.muted_foreground)
             .when(right_align, |this| this.w_full().text_right())
             .child(crate::settings::get().null_text.clone())
             .into_any_element(),
         // Neutral: accent-colored values read like links.
         Value::Bool(b) => base
-            .text_color(t.colors.foreground)
+            .text_color(t.foreground)
             .child(b.to_string())
             .into_any_element(),
         Value::Number(n) => base
             .w_full()
             .text_right()
-            .text_color(t.colors.foreground)
+            .text_color(t.foreground)
             .child(n.to_string())
             .into_any_element(),
         Value::String(s) => {
@@ -1322,7 +1322,7 @@ pub(crate) fn render_value(
             } else {
                 truncate_chars(s, 200)
             };
-            let styled = base.text_color(t.colors.foreground);
+            let styled = base.text_color(t.foreground);
             let styled = if right_align {
                 styled.w_full().text_right()
             } else {
@@ -1331,11 +1331,11 @@ pub(crate) fn render_value(
             styled.child(display).into_any_element()
         }
         Value::Array(_) => base
-            .text_color(t.colors.foreground)
+            .text_color(t.foreground)
             .child(truncate_chars(&cell_text(dialect, v), 160))
             .into_any_element(),
         Value::Object(_) => base
-            .text_color(t.colors.muted_foreground)
+            .text_color(t.muted_foreground)
             .child(json_preview(v))
             .into_any_element(),
     }
@@ -1447,7 +1447,7 @@ impl TableDelegate for GridDelegate {
         // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
         c = c.p_0();
         if col.right_align {
-            c.align = gpui_kit::TextAlign::Right;
+            c.align = gpui::TextAlign::Right;
         }
         c.width = col.width;
         c.resizable = true;
@@ -1539,7 +1539,7 @@ impl TableDelegate for GridDelegate {
             .text_size(px(crate::settings::table_text()))
             .font_weight(FontWeight::MEDIUM)
             .font_family(crate::settings::table_font())
-            .text_color(t.colors.foreground)
+            .text_color(t.foreground)
             .child(col.name.clone())
     }
 
@@ -1658,10 +1658,8 @@ impl TableDelegate for GridDelegate {
                             crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
                         .child(
-                            gpui_kit::component::Icon::new(
-                                gpui_kit::component::IconName::ArrowRight,
-                            )
-                            .size(px(11.)),
+                            crate::ui::icon::Icon::new(crate::ui::icon::IconName::ArrowRight)
+                                .size(px(11.)),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {

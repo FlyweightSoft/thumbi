@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use gpui::{App, AppContext as _, Task, Window};
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
-use gpui_kit::{App, AppContext as _, Task, Window};
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind as K, CompletionResponse,
     CompletionTextEdit, Range, TextEdit,

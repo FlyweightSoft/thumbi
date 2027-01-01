@@ -10,17 +10,17 @@
 //! input commits on Enter or blur. The host delegate implements
 //! [`CellEditHost`] so the widgets' events can reach its `commit_edit`.
 
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::place::Side;
 use crate::ui::popover::Popover;
 use crate::ui::select::{Chosen, Select, SelectState};
+use crate::ui::theme::ActiveTheme as _;
 use chrono::NaiveDate;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::table::{TableDelegate, TableState};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 use serde_json::Value;
 
 use crate::db::GridColumnMeta;

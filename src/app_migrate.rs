@@ -358,8 +358,7 @@ impl ThumbiApp {
                             .items_center()
                             .justify_center()
                             .child(
-                                Icon::default()
-                                    .data(include_bytes!("../assets/icons/ui/docker.svg"))
+                                Icon::svg(include_bytes!("../assets/icons/ui/docker.svg"))
                                     .size(px(26.))
                                     .text_color(gpui::white()),
                             )

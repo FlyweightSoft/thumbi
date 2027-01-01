@@ -1525,7 +1525,7 @@ impl ThumbiApp {
             .py_1()
             .border_b_1()
             .border_color(border)
-            .bg(t.colors.title_bar);
+            .bg(t.title_bar);
         for (row_ix, row) in tab.filters.rows.iter().enumerate() {
             let column_menu = Select::new(&row.column_select).small().list_width(px(240.));
             let op_menu = Select::new(&row.op_select).small().list_width(px(160.));
@@ -2012,7 +2012,7 @@ impl ThumbiApp {
                 .px_2()
                 .text_caption()
                 .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::Lock).xsmall())
+                .child(Icon::new(IconName::Lock).size(rems(0.75)))
                 .child(why)
                 .into_any_element(),
         )

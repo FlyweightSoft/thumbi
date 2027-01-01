@@ -1,10 +1,10 @@
-//! What Thumbi's own components draw with. While the kit is being replaced
-//! this is the only file of theirs that touches it: when the theme and the
-//! icons are ours too, only the bodies here change.
+//! What Thumbi's own components draw with: the theme's colors by what they
+//! are for, and the few icons of their own.
 
 use gpui::{App, Hsla, Pixels, SharedString};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::theme::ActiveTheme as _;
+
+use super::icon::IconName;
+use super::theme::ActiveTheme as _;
 
 /// The theme's colors a component needs, by what they are for.
 #[derive(Clone, Copy)]

@@ -1308,7 +1308,7 @@ impl ThumbiApp {
                 Button::new("ai-history")
                     .ghost()
                     .xsmall()
-                    .icon(Icon::default().data(include_bytes!("../assets/icons/ui/history.svg")))
+                    .icon(Icon::svg(include_bytes!("../assets/icons/ui/history.svg")))
                     .selected(history_on)
                     .tooltip("Chat History")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1613,7 +1613,7 @@ impl ThumbiApp {
                         .flex()
                         .gap_2()
                         .text_size(px(crate::settings::ui_text()))
-                        .when(i == pick, |d| d.bg(t.tokens.table_active))
+                        .when(i == pick, |d| d.bg(t.table_active))
                         .hover(|d| d.bg(muted.opacity(0.12)))
                         .child(
                             div()
@@ -1804,7 +1804,7 @@ impl ThumbiApp {
                 .rounded(crate::theme::RADIUS_LG)
                 .border_1()
                 .border_color(border)
-                .bg(t.colors.input.opacity(0.3))
+                .bg(t.input.opacity(0.3))
                 .key_context("AiComposer")
                 .on_action(cx.listener(|this, _: &AiPickUp, _, cx| this.ai_pick_move(-1, cx)))
                 .on_action(cx.listener(|this, _: &AiPickDown, _, cx| this.ai_pick_move(1, cx)))
@@ -1996,7 +1996,7 @@ fn agent_icon(spec: &AgentSpec) -> Icon {
         }
     };
     match bytes {
-        Some(b) => Icon::default().data(&b),
+        Some(b) => Icon::svg(b.to_vec()),
         None => Icon::new(IconName::Bot),
     }
 }
@@ -2529,7 +2529,7 @@ impl Render for OptionPicker {
                             .items_center()
                             .gap_2()
                             .text_size(px(crate::settings::ui_text()))
-                            .when(r == p.pick, |d| d.bg(t.tokens.table_active))
+                            .when(r == p.pick, |d| d.bg(t.table_active))
                             .hover(|d| d.bg(muted.opacity(0.12)))
                             .child(div().w(px(12.)).flex_none().when(selected, |d| {
                                 d.child(Icon::new(IconName::Check).size(px(12.)).text_color(fg))

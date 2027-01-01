@@ -165,7 +165,7 @@ pub(super) fn review_chip(
     )
 }
 
-pub(in crate::app) fn need_color(need: Need, t: &gpui_kit::component::theme::Theme) -> Hsla {
+pub(in crate::app) fn need_color(need: Need, t: &crate::ui::theme::Theme) -> Hsla {
     match need {
         Need::Review => t.primary,
         Need::Conflicts | Need::Failing => t.red,

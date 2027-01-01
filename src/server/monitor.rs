@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use crate::ui::input::{InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use gpui::*;
 
 use super::live::{self, Live};
 use super::vitals::{self, Reader, Sample, bytes};

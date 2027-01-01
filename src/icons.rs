@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::{ImageSource, Img, RenderImage, Styled as _, img, px};
+use gpui::{ImageSource, Img, RenderImage, Styled as _, img, px};
 use image::Frame;
 use smallvec::smallvec;
 
@@ -99,8 +99,8 @@ pub fn engine_logo(e: crate::engine::Engine) -> Option<&'static [u8]> {
 }
 
 /// A colored rounded tile with the engine's logo (or its two letters).
-pub fn engine_badge(e: crate::engine::Engine, side: f32) -> gpui_kit::AnyElement {
-    use gpui_kit::*;
+pub fn engine_badge(e: crate::engine::Engine, side: f32) -> gpui::AnyElement {
+    use gpui::*;
     let tile = div()
         .size(px(side))
         .flex_none()
@@ -112,11 +112,7 @@ pub fn engine_badge(e: crate::engine::Engine, side: f32) -> gpui_kit::AnyElement
         .text_color(rgb(0xFFFFFF));
     match engine_logo(e) {
         Some(bytes) => tile
-            .child(
-                gpui_kit::component::Icon::default()
-                    .data(bytes)
-                    .size(px(side * 0.58)),
-            )
+            .child(crate::ui::icon::Icon::svg(bytes).size(px(side * 0.58)))
             .into_any_element(),
         None => tile
             .text_size(px(side * 0.42))
@@ -139,8 +135,8 @@ pub fn workspace_color(name: &str) -> u32 {
 
 /// A workspace's tile: its initials on a colour of its own (from its name),
 /// so workspaces are told apart at a glance.
-pub fn workspace_badge(name: &str, side: f32) -> gpui_kit::AnyElement {
-    use gpui_kit::*;
+pub fn workspace_badge(name: &str, side: f32) -> gpui::AnyElement {
+    use gpui::*;
     let color = workspace_color(name);
     div()
         .size(px(side))

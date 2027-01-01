@@ -6,14 +6,14 @@
 //! drop (red), "+ Column" appends a new one (green). ⌘S turns every pending
 //! change into `ALTER TABLE` / `COMMENT ON` DDL run in one transaction.
 
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
 
 use crate::db::{GridColumnMeta, Stmt};
 use crate::icons::DbIcon;
@@ -807,7 +807,7 @@ impl TableDelegate for StructureDelegate {
                 this.child(
                     Icon::new(IconName::ArrowRight)
                         .size(px(11.))
-                        .text_color(t.colors.muted_foreground),
+                        .text_color(t.muted_foreground),
                 )
             })
             .child(
@@ -819,10 +819,10 @@ impl TableDelegate for StructureDelegate {
                     .map(|this| {
                         if empty {
                             this.italic()
-                                .text_color(t.colors.muted_foreground)
+                                .text_color(t.muted_foreground)
                                 .child(placeholder)
                         } else {
-                            this.text_color(t.colors.foreground).child(text)
+                            this.text_color(t.foreground).child(text)
                         }
                     }),
             )
@@ -831,7 +831,7 @@ impl TableDelegate for StructureDelegate {
                     div()
                         .id(("type-combo", row_ix))
                         .flex_none()
-                        .text_color(t.colors.muted_foreground)
+                        .text_color(t.muted_foreground)
                         .child(Icon::new(IconName::ChevronsUpDown).size(px(12.)))
                         .on_mouse_down(
                             MouseButton::Left,

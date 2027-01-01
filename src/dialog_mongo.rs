@@ -8,10 +8,10 @@ use crate::ui::button::Button;
 use crate::ui::checkbox::Checkbox;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::PopupMenuItem;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::*;
 
 use super::ConnDialog;
 use crate::conn_mongo::{DEFAULT_URI, MongoAuth, MongoForm, TABS};
@@ -354,7 +354,7 @@ impl ConnDialog {
                         grow(Input::new(h).into_any_element()),
                         crate::ui::icon_button(
                             ("mg-host-remove", i),
-                            gpui_kit::assets::IconName::Minus,
+                            crate::ui::icon::IconName::Minus,
                             "Remove This Host",
                         )
                         .medium()

@@ -3,9 +3,9 @@
 //! Keybindings are bound in [`bind_keys`] with the `ThumbiApp` key context.
 //! Views handle them with `.on_action(cx.listener(...))`.
 
-use gpui_kit::*;
+use gpui::*;
 
-gpui_kit::actions!(
+gpui::actions!(
     database,
     [
         TogglePalette,

@@ -6,11 +6,10 @@
 //! confirmed row back to a `RunFn` on the app of the window it is in.
 
 use crate::ui::SheetIn as _;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::*;
 
 use crate::actions::*;
 use crate::app::{TableRef, ThumbiApp};
@@ -94,7 +93,7 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
             CommandItem::new()
                 .label(label.to_string())
                 .keywords(keywords.iter().map(|k| k.to_string()))
-                .icon(Icon::new(icon))
+                .icon(icon)
                 .action(action),
         );
         runs.push(noop.clone());
@@ -765,7 +764,7 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         ));
     }
     for (label, icon, run) in dynamic {
-        items.push(CommandItem::new().label(label).icon(Icon::new(icon)));
+        items.push(CommandItem::new().label(label).icon(icon));
         runs.push(run);
     }
     // ---- app ----
@@ -773,7 +772,7 @@ pub fn command_rows(app: &ThumbiApp) -> (Vec<CommandItem>, Vec<RunFn>) {
         items.push(
             CommandItem::new()
                 .label(label.to_string())
-                .icon(Icon::new(icon))
+                .icon(icon)
                 .action(action),
         );
         runs.push(std::rc::Rc::new(
@@ -805,10 +804,10 @@ pub fn table_items(tables: &[TableRef]) -> Vec<CommandItem> {
             // NOTE: CommandItem only takes monochrome `Icon`; the sidebar tree
             // uses the full-color DbIcon set, the palette stays Lucide.
             let icon = match t.kind {
-                crate::app::TableKind::Table => Icon::new(IconName::Table),
-                crate::app::TableKind::View => Icon::new(IconName::Eye),
-                crate::app::TableKind::MaterializedView => Icon::new(IconName::Eye),
-                crate::app::TableKind::Function => Icon::new(IconName::Code),
+                crate::app::TableKind::Table => IconName::Table,
+                crate::app::TableKind::View => IconName::Eye,
+                crate::app::TableKind::MaterializedView => IconName::Eye,
+                crate::app::TableKind::Function => IconName::Code,
             };
             CommandItem::new()
                 .label(format!("{}.{}", t.schema, t.name))
@@ -831,7 +830,7 @@ fn name_items(names: &[String], icon: IconName, current: &str) -> Vec<CommandIte
             CommandItem::new()
                 .label(label)
                 .keywords([n.clone()])
-                .icon(Icon::new(icon))
+                .icon(icon)
         })
         .collect()
 }

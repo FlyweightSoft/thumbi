@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// the next render (the line count is only known there).
 #[derive(Default)]
 pub struct ConsoleScroll {
-    pub handle: gpui_kit::UniformListScrollHandle,
+    pub handle: gpui::UniformListScrollHandle,
     pub stick: std::cell::Cell<bool>,
 }
 
@@ -37,12 +37,8 @@ impl BottomPanel {
     /// Same glyphs as the status-bar buttons.
     pub fn icon(self) -> Icon {
         match self {
-            BottomPanel::Console => {
-                Icon::default().data(include_bytes!("../assets/icons/ui/console.svg"))
-            }
-            BottomPanel::History => {
-                Icon::default().data(include_bytes!("../assets/icons/ui/history.svg"))
-            }
+            BottomPanel::Console => Icon::svg(include_bytes!("../assets/icons/ui/console.svg")),
+            BottomPanel::History => Icon::svg(include_bytes!("../assets/icons/ui/history.svg")),
             BottomPanel::Problems => Icon::new(IconName::TriangleAlert),
         }
     }
@@ -603,7 +599,7 @@ impl ThumbiApp {
         if self.console_scroll.stick.replace(false) {
             self.console_scroll
                 .handle
-                .scroll_to_item(lines.len() - 1, gpui_kit::ScrollStrategy::Bottom);
+                .scroll_to_item(lines.len() - 1, gpui::ScrollStrategy::Bottom);
         }
         let (size, font) = (
             crate::settings::table_text() - 1.,

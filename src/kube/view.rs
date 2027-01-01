@@ -15,9 +15,9 @@ use std::sync::Arc;
 use crate::ui::button::Button;
 use crate::ui::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::menu::PopupMenuItem;
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -29,10 +29,10 @@ use super::parser::{self, Command};
 use super::record::Environment;
 use super::safety::{self, Severity};
 use crate::theme::TextCaption as _;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use browser::Browser;
 use dock::{Action, Dock};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
 
 /// What the workspace shows.
 #[derive(Clone, Copy, PartialEq, Eq)]

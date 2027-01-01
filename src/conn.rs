@@ -5,7 +5,7 @@
 //! what gets serialized to JSON).
 
 use crate::ui::input::InputState;
-use gpui_kit::*;
+use gpui::*;
 
 use crate::db::{self, ConnTag, SavedConnection, SshConfig, SslMode, load_password};
 

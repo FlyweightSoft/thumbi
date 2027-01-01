@@ -5,10 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::ui::button::Button;
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui::*;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -244,12 +244,8 @@ impl ManifestPanel {
 
     fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let (fg, muted, border, active) = (
-            t.foreground,
-            t.muted_foreground,
-            t.border,
-            t.tokens.table_active,
-        );
+        let (fg, muted, border, active) =
+            (t.foreground, t.muted_foreground, t.border, t.table_active);
         let mut list = div()
             .id("manifest-files")
             .flex_none()

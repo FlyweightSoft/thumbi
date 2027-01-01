@@ -8,7 +8,7 @@
 
 use crate::ui::input::InputState;
 use crate::ui::select::SelectState;
-use gpui_kit::*;
+use gpui::*;
 
 use crate::db::{GridColumnMeta, WhereClause};
 

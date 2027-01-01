@@ -1258,7 +1258,7 @@ impl ThumbiApp {
                 let keys = (query.is_empty() && n < super::home_view::SHORTCUTS)
                     .then(|| Self::kbd_hint(&format!("cmd-{}", n + 1)));
                 // The tile is a wash of the workspace's own colour.
-                let tint = gpui_kit::rgb(crate::icons::workspace_color(&w.name));
+                let tint = gpui::rgb(crate::icons::workspace_color(&w.name));
                 div()
                     .id(SharedString::from(format!("ws-row-{}", w.name)))
                     // Drag it onto another group's card to move it there.

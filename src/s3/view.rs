@@ -29,13 +29,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::assets::IconName;
+use gpui::*;
 use gpui_kit::component::input::{Editor, EditorState};
-use gpui_kit::component::{ActiveTheme as _, Icon, ResizableState, h_resizable, resizable_panel};
-use gpui_kit::*;
+use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use crate::ui::ButtonPresets as _;
 
@@ -2273,12 +2275,8 @@ impl StoreView {
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
-        let (fg, muted, active, accent) = (
-            t.foreground,
-            t.muted_foreground,
-            t.tokens.table_active,
-            t.accent,
-        );
+        let (fg, muted, active, accent) =
+            (t.foreground, t.muted_foreground, t.table_active, t.accent);
         let Some(entry) = self.rows.get(ix) else {
             return div().h(px(crate::settings::row_h())).into_any_element();
         };

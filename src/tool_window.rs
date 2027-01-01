@@ -18,13 +18,14 @@
 use std::collections::HashMap;
 
 use crate::ui::input::InputState;
-use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
+use gpui_kit::component::{Root, TitleBar};
 
 use crate::app::ThumbiApp;
 use crate::windows;
 
-gpui_kit::actions!(tool_window, [CloseToolWindow, ToolEscape]);
+gpui::actions!(tool_window, [CloseToolWindow, ToolEscape]);
 
 const CONTEXT: &str = "ToolWindow";
 

@@ -4,7 +4,7 @@
 //! default database reuse the form's shared inputs.
 
 use crate::ui::input::InputState;
-use gpui_kit::*;
+use gpui::*;
 
 use crate::db::SavedConnection;
 use crate::mongo_uri::{self, MongoUri, PASSWORD_MECHANISMS, READ_PREFERENCES, X509};

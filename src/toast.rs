@@ -1,8 +1,8 @@
 //! Bottom-right toasts (the kit's notification layer) for results and errors.
 
+use gpui::{App, Window};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, Window};
 
 /// Push on the next frame: callers are usually inside a render or an
 /// entity update, where the window's root can't be borrowed.
@@ -13,7 +13,7 @@ pub fn push(window: &mut Window, cx: &mut App, ok: Option<bool>, msg: String) {
 
 /// Small windows (dialogs) show toasts at the top, clear of their buttons.
 pub fn push_top(window: &mut Window, cx: &mut App, ok: Option<bool>, msg: String) {
-    push_at(window, cx, ok, msg, Some(gpui_kit::Anchor::TopCenter));
+    push_at(window, cx, ok, msg, Some(gpui::Anchor::TopCenter));
 }
 
 fn push_at(
@@ -21,7 +21,7 @@ fn push_at(
     cx: &mut App,
     ok: Option<bool>,
     msg: String,
-    at: Option<gpui_kit::Anchor>,
+    at: Option<gpui::Anchor>,
 ) {
     window.defer(cx, move |window, cx| {
         let mut note = match ok {

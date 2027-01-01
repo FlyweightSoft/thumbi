@@ -4,7 +4,7 @@
 //! secret and goes to the Keychain.
 
 use crate::ui::input::InputState;
-use gpui_kit::*;
+use gpui::*;
 
 use std::path::PathBuf;
 

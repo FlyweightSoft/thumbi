@@ -348,10 +348,7 @@ impl BranchPull {
 
     /// Where it stands, in a few words, and the colour to show it in: the
     /// most pressing first. `None`: nothing to say yet.
-    fn standing(
-        &self,
-        t: &gpui_kit::component::theme::Theme,
-    ) -> Option<(IconName, Hsla, &'static str)> {
+    fn standing(&self, t: &crate::ui::theme::Theme) -> Option<(IconName, Hsla, &'static str)> {
         let warn = t.warning;
         Some(if self.conflicts {
             (IconName::TriangleAlert, t.red, "Conflicts")

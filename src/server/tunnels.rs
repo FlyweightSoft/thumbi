@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use crate::ui::button::Button;
 use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::*;
+use gpui::*;
 
 use crate::db::Forward;
 use crate::ssh::{Session, Tunnel};

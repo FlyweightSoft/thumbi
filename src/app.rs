@@ -7,15 +7,16 @@
 use crate::theme::TextCaption as _;
 use crate::ui::ButtonPresets as _;
 use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use crate::ui::input::{Input, InputState};
 use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::assets::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Sizable as _, h_resizable, resizable_panel};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::component::{h_resizable, resizable_panel};
 
 use crate::actions::*;
 use crate::conn::ConnectionForm;
@@ -161,7 +162,7 @@ impl TableKind {
         }
     }
 
-    fn icon(&self) -> gpui_kit::Img {
+    fn icon(&self) -> gpui::Img {
         match self {
             TableKind::Table => DbIcon::Table.icon(),
             TableKind::View | TableKind::MaterializedView => DbIcon::View.icon(),
@@ -202,7 +203,7 @@ impl SidebarPanel {
             SidebarPanel::Views => include_bytes!("../assets/icons/ui/eye.svg"),
             SidebarPanel::Functions => include_bytes!("../assets/icons/ui/function.svg"),
         };
-        Icon::default().data(bytes)
+        Icon::svg(bytes)
     }
 }
 
@@ -800,7 +801,7 @@ impl ThumbiApp {
         }
         let crumb = |id: &'static str, bytes: &'static [u8], text: String| {
             BarItem::new(id)
-                .child(Icon::default().data(bytes).size(px(13.)).text_color(muted))
+                .child(Icon::svg(bytes).size(px(13.)).text_color(muted))
                 .child(text)
                 .child(topbar::chevron(cx))
         };
@@ -1159,8 +1160,8 @@ impl ThumbiApp {
             .px_3()
             .gap_2()
             .border_t_1()
-            .border_color(t.colors.border)
-            .bg(t.colors.status_bar)
+            .border_color(t.border)
+            .bg(t.status_bar)
             .child(
                 div()
                     .flex()
@@ -1174,7 +1175,7 @@ impl ThumbiApp {
                         div()
                             .text_caption()
                             .font_family(crate::settings::ui_font())
-                            .text_color(t.colors.muted_foreground)
+                            .text_color(t.muted_foreground)
                             .truncate()
                             .child(self.status_line.clone()),
                     ),
@@ -1203,10 +1204,10 @@ impl ThumbiApp {
                                     // Same box as the panel toggles on the left.
                                     .h(px(20.))
                                     .rounded(crate::theme::RADIUS_SM)
-                                    .text_color(t.colors.muted_foreground)
+                                    .text_color(t.muted_foreground)
                                     .hover(|this| {
-                                        this.bg(t.colors.muted_foreground.opacity(0.12))
-                                            .text_color(t.colors.foreground)
+                                        this.bg(t.muted_foreground.opacity(0.12))
+                                            .text_color(t.foreground)
                                     })
                                     // Mono "SQL" glyph, same weight as the panel icons.
                                     .child(
@@ -5659,8 +5660,8 @@ impl Render for ThumbiApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.colors.background)
-            .text_color(t.colors.foreground)
+            .bg(t.background)
+            .text_color(t.foreground)
             .font_family(crate::settings::ui_font())
             .child(self.render_title_bar(cx))
             .child(match self.screen {
@@ -5794,11 +5795,11 @@ pub(crate) fn fmt_int(n: i64) -> String {
 /// A right-side panel takes its room over a moment when it opens, so it
 /// slides in from the window's edge and the content beside it gives way.
 fn side_panel_in(id: &'static str, width: f32, panel: impl IntoElement) -> impl IntoElement {
-    use gpui_kit::AnimationExt as _;
+    use gpui::AnimationExt as _;
     div().flex_none().h_full().child(panel).with_animation(
         id,
-        gpui_kit::Animation::new(std::time::Duration::from_millis(200))
-            .with_easing(gpui_kit::ease_out_quint()),
+        gpui::Animation::new(std::time::Duration::from_millis(200))
+            .with_easing(gpui::ease_out_quint()),
         move |slot, t| slot.w(px(width * t)),
     )
 }

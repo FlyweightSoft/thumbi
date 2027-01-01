@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::*;
+use gpui::*;
 
 use crate::app::ThumbiApp;
 

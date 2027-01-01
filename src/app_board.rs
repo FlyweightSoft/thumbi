@@ -247,7 +247,7 @@ impl BoardPage {
 pub(super) fn state_look(
     card_kind: Kind,
     state: State,
-    t: &gpui_kit::component::theme::Theme,
+    t: &crate::ui::theme::Theme,
 ) -> (IconName, Hsla) {
     let purple: Hsla = rgb(0x9b5de5).into();
     match (card_kind, state) {
@@ -302,11 +302,7 @@ pub(super) fn pill(text: impl Into<SharedString>, color: Hsla, fg: Hsla) -> Div 
 /// A label or a choice in its own colour, its words readable on the page:
 /// darker on a light one and lighter on a dark one, so that a pale
 /// colour (GitHub's labels are often pale) doesn't fade into it.
-pub(super) fn tag(
-    text: impl Into<SharedString>,
-    color: Hsla,
-    t: &gpui_kit::component::theme::Theme,
-) -> Div {
+pub(super) fn tag(text: impl Into<SharedString>, color: Hsla, t: &crate::ui::theme::Theme) -> Div {
     pill(text, color, readable(color, t.is_dark()))
 }
 
@@ -324,7 +320,7 @@ fn dot(color: Hsla) -> Div {
 
 /// A card's priority in its own colour: the project's for it, or the
 /// warning one for a label.
-fn priority_color(project: &Project, value: &str, t: &gpui_kit::component::theme::Theme) -> Hsla {
+fn priority_color(project: &Project, value: &str, t: &crate::ui::theme::Theme) -> Hsla {
     project
         .fields
         .iter()

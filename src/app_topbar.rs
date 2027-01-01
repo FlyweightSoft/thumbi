@@ -11,11 +11,11 @@ use crate::ui::menu::{self, Fill, PopupMenu};
 /// The bar's text colours: (foreground, muted).
 pub(super) fn colors(cx: &App) -> (Hsla, Hsla) {
     let t = cx.theme();
-    (t.colors.foreground, t.colors.muted_foreground)
+    (t.foreground, t.muted_foreground)
 }
 
 fn hover_bg(cx: &App) -> Hsla {
-    cx.theme().colors.foreground.opacity(0.09)
+    cx.theme().foreground.opacity(0.09)
 }
 
 /// A widget of the bar: a rounded hit area that lights up under the pointer
@@ -169,5 +169,5 @@ pub(super) fn bar(tint: u32, cx: &App) -> TitleBar {
     TitleBar::new()
         .bg(crate::ui::glass(t.title_bar, tint, 1., cx))
         .border_color(t.title_bar_border)
-        .text_color(t.colors.foreground)
+        .text_color(t.foreground)
 }

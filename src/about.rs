@@ -2,8 +2,9 @@
 //! (not the native About panel) so Esc and ⌘W close it like Database's other
 //! secondary windows — GPUI's menu shortcuts never reach a native panel.
 
-use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
+use gpui_kit::component::{Root, TitleBar};
 
 use crate::icons::DbIcon;
 
