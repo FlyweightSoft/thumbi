@@ -1188,10 +1188,9 @@ mod tests {
             git(&done.path, &["branch", "--show-current"]).unwrap(),
             "pr-1"
         );
-        assert_eq!(
-            std::fs::read_to_string(done.path.join("a.txt")).unwrap(),
-            "fixed\n"
-        );
+        // (git on Windows may end its lines with CRLF.)
+        let text = std::fs::read_to_string(done.path.join("a.txt")).unwrap();
+        assert_eq!(text.replace("\r\n", "\n"), "fixed\n");
         assert!(
             done.said.starts_with("pr-1 is checked out in"),
             "{}",

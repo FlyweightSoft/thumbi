@@ -57,6 +57,7 @@ pub enum Install {
     /// Linux, the tar.gz unpacked into a folder of the user's (`~/.local`):
     /// its files swapped for the new ones. The folder is the one holding
     /// `bin/thumbi`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Archive,
     /// Linux, a system package (deb, rpm, Arch): the package manager owns
     /// the files, so Thumbi only says an update is out.
@@ -79,6 +80,7 @@ impl Install {
     /// Linux: from where the program runs. Under /usr or /opt it came from
     /// a package; in a `bin` folder whose parent `can_write` it came from the
     /// tar.gz (and that parent is where its files go).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn of_linux(exe: &Path, can_write: impl Fn(&Path) -> bool) -> Self {
         let system = ["/usr/", "/opt/"].iter().any(|p| exe.starts_with(p));
         let prefix = exe

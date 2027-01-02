@@ -1007,6 +1007,13 @@ mod tests {
     };
     use std::path::Path;
 
+    /// The variables with `/` in their paths, whatever the system writes.
+    fn slashed(vars: Vec<(String, String)>) -> Vec<(String, String)> {
+        (vars.into_iter())
+            .map(|(name, value)| (name, value.replace(std::path::MAIN_SEPARATOR, "/")))
+            .collect()
+    }
+
     #[test]
     fn reads_env_text() {
         let text = "# keys\nexport TOKEN=\"a b\"\nEMPTY=\n  REGION = eu-west-1 \n\
@@ -1036,12 +1043,12 @@ mod tests {
         assert!(env.production);
         assert_eq!(env.private, []);
         env.private = vec![Cli::Aws, Cli::Kubectl, Cli::Oci];
-        let vars = env.assemble(
+        let vars = slashed(env.assemble(
             "Shop",
             Path::new("/data/e1"),
             "",
             "TOKEN=t\nKUBECONFIG=/mine\n",
-        );
+        ));
         let get = |name: &str| {
             vars.iter()
                 .find(|(n, _)| n == name)
@@ -1101,7 +1108,7 @@ mod tests {
         let mut env = Environment::new("dev".into());
         env.private = vec![Cli::Gh];
         let shared = "SENTRY=mac\nREGION=mac\nGH_TOKEN=mac\nAWS_ACCESS_KEY_ID=mac\n";
-        let vars = env.assemble("Shop", Path::new("/p"), shared, "REGION=own\n");
+        let vars = slashed(env.assemble("Shop", Path::new("/p"), shared, "REGION=own\n"));
         let get = |name: &str| {
             vars.iter()
                 .find(|(n, _)| n == name)
@@ -1131,7 +1138,7 @@ mod tests {
         let mut env = Environment::new("dev".into());
         env.private = vec![Cli::Aws, Cli::Firebase];
         let shared = "AWS_SHARED_CREDENTIALS_FILE=/mac\nGOOGLE_APPLICATION_CREDENTIALS=/mac\n";
-        let vars = env.assemble("Shop", Path::new("/p"), shared, "");
+        let vars = slashed(env.assemble("Shop", Path::new("/p"), shared, ""));
         assert!(!vars.iter().any(|(_, v)| v == "/mac"));
         assert!(vars.contains(&(
             "AWS_SHARED_CREDENTIALS_FILE".into(),
@@ -1148,7 +1155,7 @@ mod tests {
         assert!(is_separate(&[Cli::Firebase], Cli::Stripe));
         let mut env = Environment::new("dev".into());
         env.private = private.clone();
-        let vars = env.assemble("Shop", Path::new("/p"), "", "");
+        let vars = slashed(env.assemble("Shop", Path::new("/p"), "", ""));
         assert!(vars.contains(&("XDG_CONFIG_HOME".into(), "/p/firebase".into())));
         // gh stays with this Mac's config.
         if std::env::var_os("GH_CONFIG_DIR").is_none() {
