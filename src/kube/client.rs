@@ -175,9 +175,18 @@ mod tests {
 
     #[test]
     fn finds_tools_on_a_path() {
-        let path = std::ffi::OsString::from("/nonexistent:/bin");
-        assert_eq!(find_tool("sh", &path), Some("/bin/sh".into()));
-        assert_eq!(find_tool("/bin/sh", &path), Some("/bin/sh".into()));
+        let dir = std::env::temp_dir().join(format!("thumbi-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tool, exe) = (dir.join("plain"), dir.join("login.exe"));
+        for file in [&tool, &exe] {
+            std::fs::write(file, "").unwrap();
+        }
+        let path = std::env::join_paths([dir.join("nonexistent"), dir.clone()]).unwrap();
+        assert_eq!(find_tool("plain", &path), Some(tool.clone()));
+        assert_eq!(find_tool(tool.to_str().unwrap(), &path), Some(tool));
+        // (As it is called on Windows.)
+        assert_eq!(find_tool("login", &path), Some(exe));
         assert_eq!(find_tool("no-such-tool-here", &path), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

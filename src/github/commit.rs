@@ -350,6 +350,9 @@ pub fn commit(folder: &Path, on: &str, chosen: &[Change], message: &str) -> Resu
 mod tests {
     use super::*;
 
+    /// A name that git would read as a pattern. (Windows has no `*` in names.)
+    const ODD: &str = if cfg!(windows) { "[a].txt" } else { "*.txt" };
+
     fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8(run(dir, args, b"").unwrap()).unwrap()
     }
@@ -362,6 +365,7 @@ mod tests {
         git(&dir, &["config", "user.name", "T"]);
         git(&dir, &["config", "user.email", "t@example.com"]);
         git(&dir, &["config", "commit.gpgsign", "false"]);
+        git(&dir, &["config", "core.autocrlf", "false"]);
         for file in ["a.txt", "b.txt", "gone.txt", "src/c.txt"] {
             std::fs::write(dir.join(file), "one\ntwo\n").unwrap();
         }
@@ -387,7 +391,7 @@ mod tests {
         git(&dir, &["add", "b.txt"]);
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
         // (Names that mean something to git or a shell are only names.)
-        for new in ["new é.txt", "*.txt", "left.txt"] {
+        for new in ["new é.txt", ODD, "left.txt"] {
             std::fs::write(dir.join(new), "hello\n").unwrap();
         }
         // Seen from a folder inside the repository too.
@@ -399,7 +403,7 @@ mod tests {
         assert_eq!(
             said,
             [
-                ("*.txt", Kind::New, Some((1, 0))),
+                (ODD, Kind::New, Some((1, 0))),
                 ("a.txt", Kind::Edited, Some((2, 1))),
                 ("b.txt", Kind::Edited, Some((1, 2))),
                 ("gone.txt", Kind::Deleted, Some((0, 2))),
@@ -407,7 +411,7 @@ mod tests {
                 ("new é.txt", Kind::New, Some((1, 0))),
             ]
         );
-        let chosen = pick(&all, &["*.txt", "a.txt", "gone.txt", "new é.txt"]);
+        let chosen = pick(&all, &[ODD, "a.txt", "gone.txt", "new é.txt"]);
         let told = told(&inside, &chosen, 10_000).unwrap();
         assert!(told.contains("=== a.txt (edited)\n@@") && told.contains("+three"));
         assert!(!told.contains("staged"));
@@ -415,7 +419,7 @@ mod tests {
         assert_eq!(said, "4 files are committed to main.");
         let files = git(&dir, &["show", "--name-only", "--format=%B", "-z", "HEAD"]);
         assert!(files.starts_with("Tidy\n\n# kept"), "{files}");
-        for file in ["*.txt", "a.txt", "gone.txt", "new é.txt"] {
+        for file in [ODD, "a.txt", "gone.txt", "new é.txt"] {
             assert!(files.contains(file), "{file}: {files}");
         }
         assert!(!files.contains("b.txt") && !files.contains("left.txt"));
