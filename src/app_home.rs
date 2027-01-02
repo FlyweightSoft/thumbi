@@ -80,6 +80,8 @@ pub(super) struct HomeState {
     pub(super) rail: ScrollHandle,
     /// What was clicked in the left pane.
     pub(super) pick: Option<Pick>,
+    /// The open workspace is the one Two Panes shows beside the list.
+    pub(super) beside: bool,
     /// The arrow keys moved it: scroll to where it is.
     pub(super) follow: std::rc::Rc<std::cell::Cell<bool>>,
     /// The group the page is narrowed to.
@@ -91,10 +93,23 @@ pub(super) struct HomeState {
 }
 
 impl ThumbiApp {
+    /// An open workspace shows in place of the home page. (In Two Panes it
+    /// is beside the list, but what opens from it takes the whole window.)
+    pub(super) fn workspace_covers(&self) -> bool {
+        let beside = crate::settings::launcher() == Launcher::Panes
+            && self.env_edit.is_none()
+            && self.issue.is_none()
+            && self.review.is_none()
+            && self.board.is_none()
+            && self.pulls.is_none();
+        self.collection.is_some() && !beside
+    }
+
     /// The home page itself shows, with nothing over it.
     fn home_in_front(&self) -> bool {
         self.screen == AppScreen::Connection
-            && self.collection.is_none()
+            && !self.workspace_covers()
+            && self.collection_edit.is_none()
             && self.ws_new.is_none()
             && self.migrate.is_none()
             && self.palette.is_none()
@@ -378,8 +393,13 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // (It was open only beside the list, and another layout was chosen.)
+        if self.home.beside && crate::settings::launcher() != Launcher::Panes {
+            self.home.beside = false;
+            self.close_collection(cx);
+        }
         // An open workspace shows its own page in place of this one.
-        if let Some(ix) = self.collection_ix() {
+        if let Some(ix) = self.collection_ix().filter(|_| self.workspace_covers()) {
             let page = div()
                 .flex_1()
                 .min_w_0()

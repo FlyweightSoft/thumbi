@@ -18,7 +18,7 @@ pub(super) mod card;
 #[path = "app_reviewing.rs"]
 pub(super) mod reviewing;
 
-use super::workspaces_view::{section_card, section_heading};
+use super::workspaces_view::section_heading;
 use super::*;
 use crate::github::{
     self, Board, By, Card, Details, Group, Kind, Listing, Place, Problem, Project, Source, State,
@@ -883,123 +883,44 @@ impl ThumbiApp {
 
     // ---- drawing ----
 
-    /// The board's part of a workspace's page.
-    pub(super) fn board_section(&self, wix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.theme();
-        let (muted, fg) = (t.muted_foreground, t.foreground);
-        let ui = crate::settings::ui_font();
-        let w = &self.workspaces[wix];
-        let (label, icon) = match &w.board {
-            Some(_) => ("Open Board", IconName::SquareKanban),
-            None => ("Choose Project", IconName::Plus),
-        };
-        let heading = section_heading(
-            IconName::SquareKanban,
-            "GitHub Board",
-            w.board.iter().count().to_string(),
-            Some(
-                // (Narrow, beside the AI chat: the buttons wrap.)
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .flex_shrink(1.)
-                    .min_w_0()
-                    .items_center()
-                    .gap_1()
-                    .children(self.pull_badges(w, cx).map(|d| d.mr_1()))
-                    .child(
-                        Button::new("ws-pulls")
-                            .toolbar_icon(IconName::GitPullRequest)
-                            // (On the board, when there is one.)
-                            .label(match w.board.is_some() {
-                                true => "Reviews",
-                                false => "Pull Requests",
-                            })
-                            .tooltip("The open pull requests, what waits for you first")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_pulls(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("ws-pull-open")
-                            .toolbar_icon(IconName::Link)
-                            .label("Open by Link")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.ask_for_pull(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("ws-new-issue")
-                            .toolbar_icon(IconName::Plus)
-                            .label("New Issue")
-                            .tooltip("Write one, or say a few words and let the AI write it.")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                // (On the board too, when there is one.)
-                                let board = this
-                                    .collection_ix()
-                                    .is_some_and(|ix| this.workspaces[ix].board.is_some());
-                                if board {
-                                    this.open_board(window, cx);
-                                }
-                                this.new_issue(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("ws-board-open")
-                            .toolbar_icon(icon)
-                            .label(label)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_board(window, cx)),
-                            ),
-                    )
-                    .into_any_element(),
-            ),
-            cx,
-        );
-        let line = div()
+    /// GitHub on a workspace's page: what is not a button at its top.
+    pub(super) fn github_section(&self, w: &Workspace, cx: &mut Context<Self>) -> AnyElement {
+        let actions = div()
             .flex()
+            .flex_wrap()
+            .justify_end()
+            .flex_shrink(1.)
+            .min_w_0()
             .items_center()
-            .gap_2()
-            .px(px(16.))
-            .py(px(12.))
-            .text_size(zrem(13.))
-            .font_family(ui)
-            .text_color(muted);
-        let line = match &w.board {
-            None => line.child(div().min_w_0().child(
-                "Show this project's GitHub board here: its issues and pull requests by status.",
-            )),
-            Some(board) => line
-                .child(
-                    div()
-                        .id("ws-board-name")
-                        .flex_none()
-                        .max_w(px(420.))
-                        .truncate()
-                        .text_size(zrem(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .hover(|d| d.underline())
-                        .cursor_pointer()
-                        .child(match board.title.is_empty() {
-                            true => format!("Project #{}", board.number),
-                            false => board.title.clone(),
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx))),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("{} · project #{}", board.owner, board.number)),
-                ),
-        }
-        .child(div().flex_1())
-        .child(self.account_button("ws-github-account", w, cx));
-        section_card(cx)
-            .child(heading)
-            .child(line)
+            .gap_1()
+            .child(
+                Button::new("ws-new-issue")
+                    .toolbar_icon(IconName::Plus)
+                    .label("New Issue")
+                    .tooltip("Write one, or say a few words and let the AI write it.")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // (On the board too, when there is one.)
+                        let board = this
+                            .collection_ix()
+                            .is_some_and(|ix| this.workspaces[ix].board.is_some());
+                        if board {
+                            this.open_board(window, cx);
+                        }
+                        this.new_issue(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("ws-pull-open")
+                    .toolbar_icon(IconName::Link)
+                    .label("Open by Link")
+                    .tooltip("Open a pull request by its link")
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_for_pull(window, cx))),
+            )
+            .child(self.account_button("ws-github-account", w, cx))
+            .into_any_element();
+        let icon = IconName::GitPullRequest;
+        super::launcher_view::framed(cx)
+            .child(section_heading(icon, "GitHub", String::new(), Some(actions), cx).border_b_0())
             .into_any_element()
     }
 

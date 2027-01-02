@@ -966,9 +966,8 @@ impl ThumbiApp {
                     .font_family(ui.clone())
                     .text_color(muted)
                     .child(
-                        "A profile (dev, staging, prod…) is this Mac's setup with changes for \
-                         this project: its own secrets, and its own logins for the CLIs you \
-                         choose. Open its terminal and they are all in place.",
+                        "None yet. A profile is a terminal with its own secrets and logins: one for \
+                         development, another for production.",
                     ),
             );
         }
