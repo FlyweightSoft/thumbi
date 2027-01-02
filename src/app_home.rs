@@ -1,6 +1,6 @@
 //! The home page (child module of `app`): a search over everything saved,
-//! the workspaces with the one used last first, and along the bottom what
-//! starts something new.
+//! the workspaces with the one used last first, and what starts something
+//! new. How it is laid out is a setting: see `launcher_view`.
 //!
 //! The search has the focus, so typing finds: ↑ and ↓ choose, Enter opens
 //! and Escape empties it. ⌘1–⌘5 open the workspaces used last.
@@ -9,28 +9,17 @@ use crate::ui::input::{Enter, Escape, MoveDown, MoveUp};
 use crate::ui::spinner::Spinner;
 
 use super::*;
+use crate::settings::Launcher;
 use crate::tool_window::ToolKind;
 
 /// The page's margin on both sides.
 const MARGIN: f32 = 20.;
-/// The room between tiles.
-pub(super) const GAP: f32 = 12.;
-/// The narrowest a tile gets, at the usual size of the text.
-const TILE_MIN: f32 = 208.;
-/// How many tiles have a shortcut (⌘1–⌘5).
+/// How many workspaces have a shortcut (⌘1–⌘5).
 pub(super) const SHORTCUTS: usize = 5;
 /// A search shows no more connections than this.
 const MOST_FOUND: usize = 8;
-
-/// How many tiles sit side by side in a window this wide, and the width
-/// that makes them fill it. `scale`: how much larger than usual the text is.
-fn tiles(window: f32, scale: f32) -> (usize, f32) {
-    let least = TILE_MIN * scale.max(1.);
-    let room = (window - 2. * MARGIN).max(TILE_MIN);
-    let across = ((room + GAP) / (least + GAP)).floor().max(1.);
-    let width = ((room - (across - 1.) * GAP) / across).floor();
-    (across as usize, width)
-}
+/// The Search launcher starts with this many connections used last.
+const STARTS_WITH: usize = 4;
 
 /// Where a word is found best: at the start of a name, then in it, then
 /// in what else there is to know.
@@ -49,11 +38,35 @@ fn rank(name: &str, rest: &[&str], query: &str) -> Option<u8> {
 
 /// Something the search found.
 #[derive(Clone, PartialEq, Debug)]
-enum Found {
+pub(super) enum Found {
     /// A workspace, by its name.
     Workspace(String),
     /// A saved connection, by its place in the list.
     Connection(usize),
+}
+
+/// What the Two Panes launcher shows on the right.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Pick {
+    /// A workspace, by its id.
+    Workspace(String),
+    /// The connections in no workspace.
+    Loose,
+}
+
+/// Where the Search launcher has the `at`th thing among its children: a
+/// heading comes before the connections, and one before the workspaces.
+fn search_child(at: usize, connections: usize) -> usize {
+    match connections > 0 && at >= connections {
+        true => at + 2,
+        false => at + 1,
+    }
+}
+
+/// "3 hours ago", of a time in Unix seconds.
+pub(super) fn ago(at: Option<i64>) -> Option<String> {
+    let at = chrono::DateTime::from_timestamp(at?, 0)?;
+    Some(crate::github::ago(&at.to_rfc3339(), chrono::Utc::now()))
 }
 
 /// What the home page remembers between two frames.
@@ -62,9 +75,15 @@ pub(super) struct HomeState {
     /// The chosen result, and the search it is of: another search starts
     /// at its first.
     chosen: (String, usize),
-    scroll: ScrollHandle,
-    /// How wide a tile is in the window as it is.
-    pub(super) tile: f32,
+    pub(super) scroll: ScrollHandle,
+    /// The left pane scrolls apart from what was found beside it.
+    pub(super) rail: ScrollHandle,
+    /// What was clicked in the left pane.
+    pub(super) pick: Option<Pick>,
+    /// The arrow keys moved it: scroll to where it is.
+    pub(super) follow: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The group the page is narrowed to.
+    pub(super) group: Option<String>,
     /// The window's size when the page was last left, to return to.
     pub(super) size: Option<Size<Pixels>>,
     /// The page's search could be typed in, in the last frame.
@@ -106,7 +125,7 @@ impl ThumbiApp {
     }
 
     /// What is searched for on the home page.
-    fn home_query(&self, cx: &App) -> String {
+    pub(super) fn home_query(&self, cx: &App) -> String {
         self.conn_search.read(cx).value().trim().to_lowercase()
     }
 
@@ -156,8 +175,102 @@ impl ThumbiApp {
         (found.into_iter().map(|(_, f)| f).collect(), more)
     }
 
+    /// The group the page is narrowed to, while there is one of that name.
+    pub(super) fn home_group(&self) -> Option<String> {
+        let group = self.home.group.clone()?;
+        self.ws_group_names().contains(&group).then_some(group)
+    }
+
+    /// The workspaces in the order the page lists them: ⌘1–⌘5 open the
+    /// first ones.
+    pub(super) fn home_order(&self) -> Vec<&crate::workspaces::Workspace> {
+        let mut all = self.workspaces_by_use();
+        match crate::settings::launcher() {
+            Launcher::Panes => {
+                let groups = self.ws_group_names();
+                let folded = |group: Option<&str>| {
+                    !groups.is_empty()
+                        && crate::settings::group_collapsed(&workspaces_view::ws_group_key(group))
+                };
+                all.retain(|w| !folded(w.group.as_deref()));
+                // (Stable: in a group, the one used last stays first.)
+                all.sort_by_key(|w| {
+                    let of = |g: &String| groups.iter().position(|name| name == g);
+                    w.group.as_ref().and_then(of).unwrap_or(groups.len())
+                });
+            }
+            Launcher::Recent | Launcher::Cards => {
+                if let Some(group) = self.home_group() {
+                    all.retain(|w| w.group.as_ref() == Some(&group));
+                }
+            }
+            Launcher::Search => {}
+        }
+        all
+    }
+
+    /// What the right pane shows: what was clicked, else the first.
+    pub(super) fn home_pick(&self) -> Pick {
+        let all = self.workspaces_by_use();
+        match &self.home.pick {
+            Some(Pick::Workspace(id)) if all.iter().any(|w| w.id == *id) => {
+                Pick::Workspace(id.clone())
+            }
+            Some(Pick::Loose) if !self.loose_connections().is_empty() => Pick::Loose,
+            _ => match self.home_order().first().or(all.first()) {
+                Some(w) => Pick::Workspace(w.id.clone()),
+                None => Pick::Loose,
+            },
+        }
+    }
+
+    /// This many connections: the ones used last, then the others.
+    pub(super) fn home_recents(&self, most: usize) -> Vec<usize> {
+        let mut list = self.recent_indexes();
+        let others: Vec<usize> = (0..self.form.saved.len())
+            .filter(|ix| !list.contains(ix))
+            .collect();
+        list.extend(others);
+        list.truncate(most);
+        list
+    }
+
+    /// What ↑, ↓ and Enter go through: what is found or, in the Search
+    /// launcher with nothing typed, what it starts with.
+    pub(super) fn home_list(&self, query: &str) -> Vec<Found> {
+        if !query.is_empty() {
+            return self.find_at_home(query).0;
+        }
+        if crate::settings::launcher() != Launcher::Search {
+            return Vec::new();
+        }
+        let workspaces = self.workspaces_by_use();
+        // (With no workspaces, there is room for more.)
+        let most = match workspaces.is_empty() {
+            true => MOST_FOUND,
+            false => STARTS_WITH,
+        };
+        (self.home_recents(most).into_iter().map(Found::Connection))
+            .chain(workspaces.iter().map(|w| Found::Workspace(w.name.clone())))
+            .collect()
+    }
+
+    /// Whose a connection is, and when it was last open.
+    pub(super) fn whose_and_when(&self, conn: &SavedConnection) -> String {
+        // Whose it is says more than what it is: the badge shows that.
+        let users = crate::workspaces::using(&self.workspaces, &conn.id, &self.form.saved);
+        let of = match users.as_slice() {
+            [one] => one.name.clone(),
+            _ => conn.engine.label().to_string(),
+        };
+        match ago(conn.last_used) {
+            Some(used) => format!("{of} · {used}"),
+            None => of,
+        }
+    }
+
     /// The chosen one of `count` results.
-    fn home_choice(&self, query: &str, count: usize) -> usize {
+    pub(super) fn home_choice(&self, query: &str, count: usize) -> usize {
         match &self.home.chosen {
             (of, at) if of == query => (*at).min(count.saturating_sub(1)),
             _ => 0,
@@ -166,37 +279,72 @@ impl ThumbiApp {
 
     /// ↑ and ↓ in the search. False when there is nothing to choose from.
     fn step_at_home(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
-        let query = self.home_query(cx);
-        if query.is_empty() || !self.home_in_front() {
+        if !self.home_in_front() {
             return false;
         }
-        let count = self.find_at_home(&query).0.len();
-        let at = self.home_choice(&query, count);
-        let at = match (down, at) {
+        let query = self.home_query(cx);
+        let step = |at: usize, count: usize| match (down, at) {
             (true, at) if at + 1 < count => at + 1,
             (true, _) => 0,
             (false, 0) => count.saturating_sub(1),
             (false, at) => at - 1,
         };
+        // In Two Panes they go through the workspaces.
+        if query.is_empty() && crate::settings::launcher() == Launcher::Panes {
+            let order: Vec<String> = self.home_order().iter().map(|w| w.id.clone()).collect();
+            let pick = self.home_pick();
+            let at = (order.iter()).position(|id| pick == Pick::Workspace(id.clone()));
+            let next = at.map_or(0, |at| step(at, order.len()));
+            let Some(id) = order.into_iter().nth(next) else {
+                return false;
+            };
+            self.home.pick = Some(Pick::Workspace(id));
+            self.home.follow.set(true);
+            cx.notify();
+            return true;
+        }
+        let list = self.home_list(&query);
+        if list.is_empty() {
+            return false;
+        }
+        let at = step(self.home_choice(&query, list.len()), list.len());
+        let row = match query.is_empty() {
+            true => {
+                let connections = |f: &&Found| matches!(f, Found::Connection(_));
+                search_child(at, list.iter().filter(connections).count())
+            }
+            false => at,
+        };
         self.home.chosen = (query, at);
-        self.home.scroll.scroll_to_item(at);
+        self.home.scroll.scroll_to_item(row);
         cx.notify();
         true
     }
 
     /// Enter in the search.
     fn open_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.home_query(cx);
-        if query.is_empty() || !self.home_in_front() {
+        if !self.home_in_front() {
             return;
         }
-        let (found, _) = self.find_at_home(&query);
-        if let Some(found) = found.get(self.home_choice(&query, found.len())).cloned() {
+        let query = self.home_query(cx);
+        let list = self.home_list(&query);
+        let found = match list.get(self.home_choice(&query, list.len())) {
+            Some(found) => Some(found.clone()),
+            // In Two Panes, the workspace that shows.
+            None if query.is_empty() && crate::settings::launcher() == Launcher::Panes => {
+                let pick = self.home_pick();
+                (self.workspaces.iter())
+                    .find(|w| pick == Pick::Workspace(w.id.clone()))
+                    .map(|w| Found::Workspace(w.name.clone()))
+            }
+            None => None,
+        };
+        if let Some(found) = found {
             self.open_found(found, window, cx);
         }
     }
 
-    fn open_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_found(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
         match found {
             Found::Workspace(name) => {
                 self.clear_conn_search = true;
@@ -210,7 +358,7 @@ impl ThumbiApp {
     }
 
     /// A terminal with this computer's own logins, in the home folder.
-    fn open_plain_terminal(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_plain_terminal(&mut self, cx: &mut Context<Self>) {
         let start = crate::local::Start {
             title: "Terminal".to_string(),
             production: false,
@@ -230,11 +378,6 @@ impl ThumbiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (across, tile) = tiles(
-            f32::from(window.viewport_size().width),
-            crate::settings::ui_text() / 12.25,
-        );
-        self.home.tile = tile;
         // An open workspace shows its own page in place of this one.
         if let Some(ix) = self.collection_ix() {
             let page = div()
@@ -246,46 +389,32 @@ impl ThumbiApp {
                 .into_any_element();
             return self.with_ai_beside(page, window, cx);
         }
-        let query = self.home_query(cx);
-        let new_here = self.nothing_yet(cx);
-        let body = if new_here {
-            self.home_welcome(cx)
-        } else if query.is_empty() {
-            self.home_overview(across, cx)
-        } else {
-            self.home_results(&query, cx)
-        };
+        if !self.nothing_yet(cx) {
+            return self.launcher(window, cx);
+        }
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .when(!new_here, |d| d.child(self.home_search(cx)))
-            .child(body)
+            .child(self.home_welcome(cx))
             .child(self.home_actions(cx))
             .into_any_element()
     }
 
-    /// The band across the top with the search in it.
-    fn home_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let (muted, border) = (t.muted_foreground, t.border);
-        let glass = crate::ui::glass(t.background, crate::ui::APP_TINT, crate::ui::SOFT, cx);
+    /// The search, and while a connection opens what is being done.
+    pub(super) fn home_search(&self, large: bool, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         // Opening a connection takes a moment: say so here, where the eye is.
         let busy = match &self.form.notice {
             Some((true, message)) if self.form.busy => Some(message.clone()),
             _ => None,
         };
+        let input = crate::ui::search_input(&self.conn_search, cx);
         div()
-            .flex_none()
-            .px(px(MARGIN))
-            .py(px(14.))
             .flex()
-            .items_center()
-            .gap_3()
-            .border_b_1()
-            .border_color(border.opacity(0.6))
-            .bg(glass)
+            .flex_col()
+            .gap(px(6.))
             // (Before the box itself has them: it moves its cursor with them.)
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.step_at_home(true, cx) {
@@ -308,16 +437,19 @@ impl ThumbiApp {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(crate::ui::search_input(&self.conn_search, cx)),
-            )
+            .child(match large {
+                true => input
+                    .h(px(46.))
+                    .px(px(14.))
+                    .text_size(zrem(16.))
+                    .line_height(zrem(22.))
+                    .rounded(crate::theme::RADIUS_LG),
+                false => input,
+            })
             .children(busy.map(|message| {
                 div()
                     .flex_none()
-                    .max_w(px(320.))
+                    .px(px(4.))
                     .flex()
                     .items_center()
                     .gap_1p5()
@@ -328,126 +460,17 @@ impl ThumbiApp {
             }))
     }
 
-    /// The workspaces; before there are any, the connections.
-    fn home_overview(&self, across: usize, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let mut page = div().flex().flex_col().pb(px(MARGIN));
-
-        let terminals = self.local_count(cx);
-        if terminals > 0 {
-            page = page.child(self.home_line(
-                "home-terminals",
-                IconName::SquareTerminal,
-                match terminals {
-                    1 => "1 terminal is running".to_string(),
-                    n => format!("{n} terminals are running"),
-                },
-                cx,
-                |this, cx| this.show_local(cx),
-            ));
-        }
-        // (An unused "New Workspace" draft isn't one of them.)
-        let total = self.workspaces.len() - self.draft_untouched() as usize;
-        if total == 0 && !self.form.saved.is_empty() {
-            page = page.child(self.home_connections(across, cx));
-        }
-        let group = (total > 0).then(|| {
-            Button::new("ws-new-group")
-                .ghost()
-                .small()
-                .icon(Icon::new(IconName::FolderPlus).size(px(14.)))
-                .label("New Group")
-                .tooltip("Group workspaces by company, client or anything else")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.new_ws_group(window, cx);
-                }))
-                .into_any_element()
-        });
-        let heading = workspaces_view::tile_section().child(home_heading("Workspaces", group, cx));
-        page = page.child(match self.grouped_workspaces("", cx) {
-            // With groups, each has a heading of its own below this one.
-            Some((_, cards)) => div().child(heading).child(cards),
-            None => {
-                let mut tiles = self.workspace_rows("", None, cx);
-                tiles.push(self.new_workspace_tile(cx));
-                let about = (total == 0).then(|| {
-                    div()
-                        .pb(px(10.))
-                        .text_size(zrem(13.))
-                        .text_color(muted)
-                        .child("A workspace keeps the connections, code and scripts of one project together.")
-                });
-                div().child(
-                    heading
-                        .children(about)
-                        .child(workspaces_view::tile_grid(tiles)),
-                )
-            }
-        });
-        // What isn't on any tile is still there.
-        let loose = match total {
-            0 => 0,
-            _ => self.loose_connections(),
-        };
-        if loose > 0 {
-            page = page.child(self.home_line(
-                "home-loose",
-                IconName::Database,
-                match loose {
-                    1 => "1 connection is not in a workspace".to_string(),
-                    n => format!("{n} connections are not in a workspace"),
-                },
-                cx,
-                |this, cx| this.open_tool(ToolKind::Connections, cx),
-            ));
-        }
-        div()
-            .id("welcome-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(page)
-            .into_any_element()
-    }
-
-    /// How many saved connections are in no workspace.
-    fn loose_connections(&self) -> usize {
+    /// The saved connections in no workspace, the one used last first.
+    pub(super) fn loose_connections(&self) -> Vec<usize> {
         let held: std::collections::HashSet<&str> = (self.workspaces.iter())
             .flat_map(|w| w.connections.iter().map(String::as_str))
             .collect();
-        let loose = |c: &&SavedConnection| !held.contains(c.id.as_str());
-        self.form.saved.iter().filter(loose).count()
+        let mut loose = self.home_recents(usize::MAX);
+        loose.retain(|ix| !held.contains(self.form.saved[*ix].id.as_str()));
+        loose
     }
 
-    /// With no workspace yet: the connections as tiles, the one used last
-    /// first. ⌘1–⌘5 open those then.
-    fn home_connections(&self, across: usize, cx: &mut Context<Self>) -> Div {
-        let room = 2 * across;
-        let recent = self.recent_indexes();
-        let all = self.form.saved.len();
-        let others = (0..all)
-            .filter(|ix| !recent.contains(ix))
-            .map(|ix| (None, ix));
-        let shown = recent.iter().enumerate().map(|(n, &ix)| (Some(n), ix));
-        let cards: Vec<AnyElement> = shown
-            .chain(others)
-            .take(room)
-            .map(|(n, ix)| self.card(ix, n.filter(|n| *n < SHORTCUTS), cx))
-            .collect();
-        let more = (all > room).then(|| {
-            Button::new("home-all-connections")
-                .ghost()
-                .small()
-                .label(format!("All {all} Connections"))
-                .on_click(cx.listener(|this, _, _, cx| this.open_tool(ToolKind::Connections, cx)))
-                .into_any_element()
-        });
-        workspaces_view::tile_section()
-            .child(home_heading("Connections", more, cx))
-            .child(workspaces_view::tile_grid(cards))
-    }
-
-    /// ⌘1–⌘5 on the home page: the workspace used last, the one before…
+    /// ⌘1–⌘5 on the home page: the workspaces as it lists them.
     /// With no workspaces, the connections.
     pub(super) fn open_nth_at_home(
         &mut self,
@@ -458,10 +481,8 @@ impl ThumbiApp {
         if !self.home_in_front() {
             return;
         }
-        let names: Vec<String> = (self.workspaces_by_use().iter())
-            .map(|w| w.name.clone())
-            .collect();
-        let found = if names.is_empty() {
+        let names: Vec<String> = (self.home_order().iter()).map(|w| w.name.clone()).collect();
+        let found = if self.workspaces_by_use().is_empty() {
             self.recent_indexes().get(n).copied().map(Found::Connection)
         } else {
             names.into_iter().nth(n).map(Found::Workspace)
@@ -471,116 +492,128 @@ impl ThumbiApp {
         }
     }
 
-    /// One quiet line that opens something.
-    fn home_line(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        text: String,
-        cx: &mut Context<Self>,
-        open: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> Div {
+    /// What the search found, as one list.
+    pub(super) fn home_results(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        workspaces_view::tile_section().child(
-            div().flex().child(
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .mx(px(-8.))
-                    .rounded(crate::theme::RADIUS_MD)
-                    .text_size(zrem(13.))
-                    .text_color(muted)
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(muted.opacity(0.14)))
-                    .child(Icon::new(icon).size(px(14.)))
-                    .child(text)
-                    .child(Icon::new(IconName::ChevronRight).size(px(12.)))
-                    .on_click(cx.listener(move |this, _, _, cx| open(this, cx))),
-            ),
-        )
+        let (found, more) = self.find_at_home(query);
+        if found.is_empty() {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .text_size(zrem(13.))
+                .text_color(muted)
+                .child("No connection or workspace matches your search.")
+                .child("Press Escape to clear it.")
+                .into_any_element();
+        }
+        let at = self.home_choice(query, found.len());
+        let count = found.len();
+        let rows: Vec<AnyElement> = (found.into_iter().enumerate())
+            .map(|(n, found)| self.found_row(n, found, n == at, false, None, None, cx))
+            .collect();
+        div()
+            .id(("home-results", count))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.home.scroll)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .p(px(MARGIN - 12.))
+            .children(rows)
+            .when(more > 0, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_size(zrem(12.))
+                        .text_color(muted)
+                        .child(format!(
+                            "{more} more {}. Type more to narrow it down.",
+                            if more == 1 {
+                                "connection"
+                            } else {
+                                "connections"
+                            }
+                        )),
+                )
+            })
+            .into_any_element()
     }
 
-    /// A connection as a tile: its name, where it belongs and when it was
-    /// last open. `n`: its place among the ones with a shortcut.
-    fn card(&self, ix: usize, n: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
-        let Some(conn) = self.form.saved.get(ix) else {
-            return div().into_any_element();
-        };
-        let muted = cx.theme().muted_foreground;
-        let opening = self.form.busy && self.form.selected == Some(ix);
-        let used = conn
-            .last_used
-            .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
-            .map(|at| crate::github::ago(&at.to_rfc3339(), chrono::Utc::now()));
-        // Whose it is says more than what it is: the badge shows that.
-        let users = crate::workspaces::using(&self.workspaces, &conn.id, &self.form.saved);
-        let of = match users.as_slice() {
-            [one] => one.name.clone(),
-            _ => conn.engine.label().to_string(),
-        };
-        let below = match (opening, used) {
-            (true, _) => "Connecting…".to_string(),
-            (false, Some(used)) => format!("{of} · {used}"),
-            (false, None) => of,
-        };
-        let full = format!(
-            "{} · {}",
-            crate::workspaces::qualified_name(&self.workspaces, conn),
-            connection_detail(conn)
-        );
-        let trailing = match (opening, n) {
-            (true, _) => Some(Spinner::new().xsmall().color(muted).into_any_element()),
-            (false, Some(n)) => Some(Self::kbd_hint(&format!("cmd-{}", n + 1))),
-            _ => None,
-        };
-        self.tile(
-            ("home-card", ix),
-            crate::icons::engine_badge(conn.engine, 32.).into_any_element(),
-            conn.name.clone(),
-            below,
-            conn.tag,
-            trailing,
-            cx,
-        )
-        .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(full.clone()).build(window, cx))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_found(Found::Connection(ix), window, cx);
-        }))
-        .context_menu(move |menu, window, cx| Self::connection_menu(ix, menu, window, cx))
-        .into_any_element()
-    }
-
+    /// A workspace or connection in a list that ↑ and ↓ go through.
+    /// `recent`: when it was last open says more than where it is. `keys`:
+    /// its shortcut, while it isn't the chosen one.
     #[allow(clippy::too_many_arguments)]
-    fn tile(
+    pub(super) fn found_row(
         &self,
-        id: (&'static str, usize),
-        badge: AnyElement,
-        name: String,
-        below: String,
-        tag: Option<db::ConnTag>,
-        trailing: Option<AnyElement>,
-        cx: &App,
-    ) -> Stateful<Div> {
+        n: usize,
+        found: Found,
+        chosen: bool,
+        recent: bool,
+        extra: Option<AnyElement>,
+        keys: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme();
         let (muted, fg, primary) = (t.muted_foreground, t.foreground, t.primary);
+        let (badge, name, detail, tag, opening) = match &found {
+            Found::Workspace(name) => {
+                let w = self.workspaces.iter().find(|w| w.name == *name);
+                let summary = w.map(|w| w.summary()).unwrap_or_default();
+                (
+                    crate::icons::workspace_badge(name, 30.),
+                    name.clone(),
+                    match recent {
+                        true => summary,
+                        false => format!("Workspace · {summary}"),
+                    },
+                    None,
+                    false,
+                )
+            }
+            Found::Connection(ix) => {
+                let c = &self.form.saved[*ix];
+                (
+                    crate::icons::engine_badge(c.engine, 30.),
+                    match recent {
+                        true => c.name.clone(),
+                        false => crate::workspaces::qualified_name(&self.workspaces, c),
+                    },
+                    match recent {
+                        true => self.whose_and_when(c),
+                        false => connection_detail(c),
+                    },
+                    c.tag,
+                    self.form.busy && self.form.selected == Some(*ix),
+                )
+            }
+        };
+        let of = found.clone();
+        let hint = match (opening, chosen) {
+            (true, _) => Some(Spinner::new().xsmall().color(muted).into_any_element()),
+            (false, true) => Some(Self::kbd_hint("enter")),
+            (false, false) => keys.map(|keys| Self::kbd_hint(&keys)),
+        };
         div()
-            .id(id)
-            .w(px(self.home.tile))
+            .id(("home-found", n))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .p(px(12.))
-            .rounded(crate::theme::RADIUS_LG)
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
+            .gap(px(12.))
+            .h(px(if recent { 44. } else { 50. }))
+            .px(px(12.))
+            .rounded(crate::theme::RADIUS_MD)
             .cursor_pointer()
-            .hover(move |d| d.border_color(primary.opacity(0.6)))
+            .when(chosen, |d| d.bg(primary.opacity(0.14)))
+            .when(!chosen, |d| d.hover(|d| d.bg(muted.opacity(0.08))))
             .child(badge)
             .child(
                 div()
@@ -611,142 +644,17 @@ impl ThumbiApp {
                             .text_size(zrem(12.))
                             .line_height(zrem(16.))
                             .text_color(muted)
-                            .child(below),
+                            .child(detail),
                     ),
             )
-            .children(trailing.map(|t| div().flex_none().child(t)))
-    }
-
-    /// What the search found, as one list.
-    fn home_results(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.theme();
-        let (muted, fg, primary) = (t.muted_foreground, t.foreground, t.primary);
-        let (found, more) = self.find_at_home(query);
-        if found.is_empty() {
-            return div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .text_size(zrem(13.))
-                .text_color(muted)
-                .child("No connection or workspace matches your search.")
-                .child("Press Escape to clear it.")
-                .into_any_element();
-        }
-        let at = self.home_choice(query, found.len());
-        let count = found.len();
-        let rows = found.into_iter().enumerate().map(|(n, found)| {
-            let (badge, name, detail, tag) = match &found {
-                Found::Workspace(name) => {
-                    let w = self.workspaces.iter().find(|w| w.name == *name);
-                    (
-                        crate::icons::workspace_badge(name, 30.).into_any_element(),
-                        name.clone(),
-                        format!("Workspace · {}", w.map(|w| w.summary()).unwrap_or_default()),
-                        None,
-                    )
-                }
-                Found::Connection(ix) => {
-                    let c = &self.form.saved[*ix];
-                    (
-                        crate::icons::engine_badge(c.engine, 30.).into_any_element(),
-                        crate::workspaces::qualified_name(&self.workspaces, c),
-                        connection_detail(c),
-                        c.tag,
-                    )
-                }
-            };
-            let of = found.clone();
-            let row = div()
-                .id(("home-found", n))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .h(px(50.))
-                .px(px(12.))
-                .rounded(crate::theme::RADIUS_MD)
-                .cursor_pointer()
-                .when(n == at, |d| d.bg(primary.opacity(0.14)))
-                .when(n != at, |d| d.hover(|d| d.bg(muted.opacity(0.08))))
-                .child(badge)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(zrem(14.))
-                                        .line_height(zrem(19.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
-                                        .child(name),
-                                )
-                                .children(tag.map(tag_dot)),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(zrem(12.))
-                                .line_height(zrem(16.))
-                                .text_color(muted)
-                                .child(detail),
-                        ),
-                )
-                .when(n == at, |d| {
-                    d.child(div().flex_none().child(Self::kbd_hint("enter")))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_found(found.clone(), window, cx);
-                }));
-            row.context_menu(move |menu, window, cx| match &of {
+            .children(extra)
+            .children(hint.map(|hint| div().flex_none().child(hint)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_found(found.clone(), window, cx);
+            }))
+            .context_menu(move |menu, window, cx| match &of {
                 Found::Connection(ix) => Self::connection_menu(*ix, menu, window, cx),
                 Found::Workspace(name) => Self::workspace_menu(name.clone(), menu, window, cx),
-            })
-            .into_any_element()
-        });
-        let rows: Vec<AnyElement> = rows.collect();
-        div()
-            .id(("home-results", count))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.home.scroll)
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .p(px(MARGIN - 12.))
-            .children(rows)
-            .when(more > 0, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px(px(12.))
-                        .py(px(8.))
-                        .text_size(zrem(12.))
-                        .text_color(muted)
-                        .child(format!(
-                            "{more} more {}. Type more to narrow it down.",
-                            if more == 1 {
-                                "connection"
-                            } else {
-                                "connections"
-                            }
-                        )),
-                )
             })
             .into_any_element()
     }
@@ -815,7 +723,7 @@ impl ThumbiApp {
 
     /// Along the bottom, always in the same place: what starts something
     /// new, then what opens what is there.
-    fn home_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn home_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
         let (border, chrome) = (t.border, crate::theme::chrome(cx));
         div()
@@ -915,26 +823,8 @@ impl ThumbiApp {
     }
 }
 
-/// A section's heading, with its action at the right.
-fn home_heading(title: &'static str, action: Option<AnyElement>, cx: &App) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .h(px(28.))
-        .mb(px(6.))
-        .child(
-            div()
-                .text_size(zrem(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .child(title),
-        )
-        .children(action)
-}
-
 /// A connection's tag (Production, Local…) on a pill of its colour.
-fn tag_dot(tag: db::ConnTag) -> Div {
+pub(super) fn tag_dot(tag: db::ConnTag) -> Div {
     let color = crate::theme::on_surface(tag.color());
     div()
         .flex_none()
@@ -950,19 +840,14 @@ fn tag_dot(tag: db::ConnTag) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{GAP, MARGIN, rank, tiles};
+    use super::{rank, search_child};
 
     #[test]
-    fn tiles_fill_the_window() {
-        assert_eq!(tiles(1000., 1.), (4, 231.));
-        assert_eq!(tiles(720., 1.), (3, 218.));
-        // (Larger text, wider tiles.)
-        assert_eq!(tiles(720., 20. / 14.), (2, 334.));
-        for window in [100., 248., 719., 1001., 1600., 3440.] {
-            let (across, width) = tiles(window, 1.);
-            let used = across as f32 * (width + GAP) - GAP + 2. * MARGIN;
-            assert!(used <= window.max(248.) && width >= 208., "{window}");
-        }
+    fn headings_are_counted_when_scrolling_to_a_row() {
+        // Heading, 2 connections, heading, workspaces.
+        assert_eq!([0, 1, 2, 3].map(|at| search_child(at, 2)), [1, 2, 4, 5]);
+        // Heading, workspaces.
+        assert_eq!([0, 1].map(|at| search_child(at, 0)), [1, 2]);
     }
 
     #[test]
