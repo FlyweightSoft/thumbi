@@ -1244,14 +1244,14 @@ impl ThumbiApp {
         .detach();
     }
 
-    /// What waits for you in a workspace, as one badge that opens its pull
-    /// requests; none when nothing does.
     /// How many of a workspace's pull requests wait for you.
     pub(super) fn pulls_waiting(&self, w: &Workspace) -> usize {
         let counts = self.pull_counts.get(&w.id).and_then(|c| c.1);
         counts.map_or(0, |c| c.total())
     }
 
+    /// What waits for you in a workspace, as one badge that opens its pull
+    /// requests; none when nothing does.
     pub(super) fn pull_badges(&self, w: &Workspace, cx: &mut Context<Self>) -> Option<Div> {
         let counts = self.pull_counts.get(&w.id)?.1?;
         let total = counts.total();

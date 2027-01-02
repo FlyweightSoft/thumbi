@@ -1,18 +1,21 @@
 //! Workspaces on the welcome screen (child module of `app`): their rows
 //! above the connection list, and a workspace's own page — its connections
-//! and its linked code — shown in place of the list. The page doubles as
-//! the editor: a name field, a checkbox per saved connection, and the code
-//! links with their editors.
+//! and its linked code — shown in place of the list. Two Panes
+//! shows that page beside the list. Its name, group and connections are
+//! changed in a popup: see `ws_edit_view`.
 
-use crate::ui::checkbox::Checkbox;
 use crate::ui::input::InputEvent;
 use crate::ui::menu::PopupMenu;
 
+use super::home_view::Pick;
+use super::launcher_view::framed;
+use super::ws_edit_view::WsEdit;
 use super::*;
+use crate::settings::Launcher;
 use crate::workspaces::{self, Editor, Workspace};
 
-/// A section's heading on a workspace's page: icon, title and count,
-/// with the section's action at the right.
+/// The first row of a card on a workspace's page: icon, title and count
+/// (none when empty), with the section's action at the right.
 pub(super) fn section_heading(
     icon: IconName,
     title: &str,
@@ -28,37 +31,38 @@ pub(super) fn section_heading(
         .flex()
         .items_center()
         .gap_2()
-        .min_h(px(36.))
-        .py(px(4.))
-        .px(px(16.))
+        .min_h(px(44.))
+        .py(px(6.))
+        .pl(px(16.))
+        .pr(px(10.))
+        .border_b_1()
+        .border_color(t.border.opacity(0.7))
         .child(Icon::new(icon).size(px(15.)).text_color(muted))
         .child(
             div()
-                .text_size(zrem(13.))
+                .flex_none()
+                .text_size(zrem(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(ui.clone())
                 .text_color(fg)
                 .child(title.to_string()),
         )
-        // The count as a small badge beside the title.
-        .child(
-            div()
-                .px(px(6.))
-                .rounded_full()
-                .bg(muted.opacity(0.14))
-                .text_size(zrem(11.))
-                .font_family(ui)
-                .text_color(muted)
-                .child(count),
-        )
-        // A hairline carries the heading across to its action.
-        .child(div().flex_1().h(px(1.)).mx_1().bg(t.border.opacity(0.7)))
+        .when(!count.is_empty() && count != "0", |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(zrem(12.))
+                    .font_family(ui)
+                    .text_color(muted)
+                    .child(count),
+            )
+        })
+        .child(div().flex_1())
         .children(action)
 }
 
-/// One section of a workspace's page: its heading and rows on the page
-/// itself, with no box around them (as the groups of the home page).
-/// Rows and headings keep 16 inside, so their text starts at the page's 20.
+/// A section on the page itself, with no box around it. Its rows keep 16
+/// inside, so their text starts at the page's 20.
 pub(super) fn section_card(_cx: &App) -> Div {
     div()
         .flex_none()
@@ -370,6 +374,9 @@ impl ThumbiApp {
         {
             self.discard_draft();
         }
+        // Beside the list a click only looks: nothing is hidden, and the
+        // list stays in its order.
+        let beside = crate::settings::launcher() == Launcher::Panes;
         // The page opens on Local, the safe place to start, when the
         // workspace has anything there; otherwise on everything.
         let local = crate::db::ConnTag::Local;
@@ -386,8 +393,13 @@ impl ThumbiApp {
                             .any(|c| c.id == *conn && c.tag == Some(local))
                     })
             });
-        self.env_filter = has_local.then_some(local);
-        self.touch_workspace(&name, cx);
+        self.env_filter = (has_local && !beside).then_some(local);
+        if !beside {
+            self.touch_workspace(&name, cx);
+        }
+        self.home.pick = (self.workspaces.iter())
+            .find(|w| w.name == name)
+            .map(|w| Pick::Workspace(w.id.clone()));
         self.collection = Some(name);
         self.env_edit = None;
         self.board = None;
@@ -418,7 +430,7 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    /// Turn the page into its editor, the name selected for typing.
+    /// Open the popup that changes the workspace, its name ready for typing.
     pub(super) fn edit_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.collection.clone() else {
             return;
@@ -441,6 +453,11 @@ impl ThumbiApp {
             _ => {}
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections…"));
+        let heard = cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify());
+        if let Some(ix) = self.collection_ix() {
+            self.ws_edit = Some(WsEdit::of(&self.workspaces[ix], search, heard));
+        }
         self.collection_edit = Some((input, sub));
         self.collection_notice = None;
         cx.notify();
@@ -468,16 +485,32 @@ impl ThumbiApp {
         self.persist_workspaces(cx);
     }
 
-    fn finish_collection_edit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_collection_edit(&mut self, cx: &mut Context<Self>) {
+        self.collection_notice = None;
         self.commit_collection_name(cx);
-        self.discard_draft();
-        self.collection_edit = None;
-        self.clear_conn_search = true;
-        // (The linked folders may have changed.)
-        self.reload_scripts(cx);
+        // (A name that is taken stays in the box, to be changed.)
+        if self.collection_notice.is_some() {
+            return;
+        }
+        self.leave_collection_edit(cx);
     }
 
-    fn delete_workspace(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Close the popup whatever is in its name box: a name that can't be
+    /// used is dropped, and the workspace keeps the one it has.
+    pub(super) fn leave_collection_edit(&mut self, cx: &mut Context<Self>) {
+        self.commit_collection_name(cx);
+        self.collection_notice = None;
+        self.collection_edit = None;
+        self.ws_edit = None;
+        cx.notify();
+    }
+
+    pub(super) fn delete_workspace(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // (By its id: another window may rename it, or give the name to
         // another one, before the answer.)
         let Some(id) = (self.workspaces.iter().find(|w| w.name == name)).map(|w| w.id.clone())
@@ -1011,7 +1044,7 @@ impl ThumbiApp {
     }
 
     /// One linked folder or workspace file.
-    fn code_row(&self, ix: usize, editing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn code_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(link) = self
             .collection_ix()
             .and_then(|w| self.workspaces[w].code.get(ix))
@@ -1036,17 +1069,21 @@ impl ThumbiApp {
         // (A menu left open finds its link by the path: another window may
         // have taken one out of the list.)
         let at: SharedString = link.path.clone().into();
-        let trailing = if editing {
+        let trailing = {
             div()
+                .id(("ws-code-side", ix))
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap_1()
+                .children(self.branch_of(&link.path, ix, cx))
                 .child(
                     Button::new(("ws-code-editor", ix))
                         .ghost()
                         .small()
                         .label(editor.label())
+                        .tooltip("The editor it opens in")
                         .dropdown_caret(true)
                         .dropdown_menu({
                             let at = at.clone();
@@ -1063,39 +1100,17 @@ impl ThumbiApp {
                                             }),
                                     );
                                 }
-                                menu
+                                let at = at.clone();
+                                menu.separator().item(crate::theme::danger_item(
+                                    "Remove Link",
+                                    move |_, window, cx| {
+                                        with_app(app_of(window, cx), cx, |this, cx| {
+                                            this.remove_code(&at, cx)
+                                        });
+                                    },
+                                ))
                             }
                         }),
-                )
-                .child(
-                    crate::ui::icon_button(
-                        ("ws-code-remove", ix),
-                        IconName::Close,
-                        "Unlink This Folder",
-                    )
-                    .on_click({
-                        let at = at.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.remove_code(&at, cx);
-                        })
-                    }),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_3()
-                .children(self.branch_of(&link.path, ix, cx))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(zrem(12.))
-                        .font_family(ui.clone())
-                        .text_color(muted)
-                        .child(editor.label()),
                 )
                 .into_any_element()
         };
@@ -1109,7 +1124,7 @@ impl ThumbiApp {
             .px(px(16.))
             .border_b_1()
             .border_color(border.opacity(0.5))
-            .when(!editing, |d| d.hover(|d| d.bg(muted.opacity(0.08))))
+            .hover(|d| d.bg(muted.opacity(0.08)))
             .child(
                 div()
                     .flex_none()
@@ -1150,9 +1165,9 @@ impl ThumbiApp {
                     ),
             )
             .child(trailing)
-            .when(!editing, |d| {
+            .on_click({
                 let at = at.clone();
-                d.on_click(cx.listener(move |this, _, _, cx| this.open_code(&at, None, cx)))
+                cx.listener(move |this, _, _, cx| this.open_code(&at, None, cx))
             })
             .context_menu(move |menu, _, _| {
                 let reveal = path.clone();
@@ -1189,57 +1204,6 @@ impl ThumbiApp {
                     },
                 ))
             })
-            .into_any_element()
-    }
-
-    /// A saved connection with its checkbox, on the page being edited.
-    fn pick_row(&self, wix: usize, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(conn) = self.form.saved.get(ix) else {
-            return div().into_any_element();
-        };
-        let t = cx.theme();
-        let (muted, border) = (t.muted_foreground, t.border);
-        let inside = self.workspaces[wix].connections.contains(&conn.id);
-        let mut detail = conn.engine.label().to_string();
-        if let Some(folder) = &conn.folder {
-            detail.push_str(&format!(" · {folder}"));
-        }
-        let (workspace, connection) = (self.workspaces[wix].name.clone(), conn.id.clone());
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .w_full()
-            .h(px(40.))
-            .px(px(16.))
-            .border_b_1()
-            .border_color(border.opacity(0.5))
-            .child(
-                Checkbox::new(("ws-pick", ix))
-                    .checked(inside)
-                    .on_click(cx.listener(move |this, _: &bool, _, cx| {
-                        this.toggle_in_workspace(&workspace, &connection, cx);
-                    })),
-            )
-            .child(crate::icons::engine_badge(conn.engine, 22.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(zrem(13.))
-                    .font_family(crate::settings::ui_font())
-                    // (Another workspace's "Database" says whose it is.)
-                    .child(workspaces::qualified_name(&self.workspaces, conn)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(zrem(12.))
-                    .font_family(crate::settings::ui_font())
-                    .text_color(muted)
-                    .child(detail),
-            )
             .into_any_element()
     }
 
@@ -1320,7 +1284,7 @@ impl ThumbiApp {
     /// The open workspace's page: the welcome screen's right pane.
     /// "Local · Development · Staging · Production · All Environments":
     /// narrows the page's connections and profiles to one environment.
-    fn env_filter_bar(&self, wix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn env_filter_bar(&self, wix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::db::ConnTag;
         let t = cx.theme();
         let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
@@ -1348,15 +1312,9 @@ impl ThumbiApp {
         choices.push((None, "All Environments".to_string(), tags.len()));
         // With nothing to choose between, there is no filter to show.
         if choices.len() < 3 && self.env_filter.is_none() {
-            return div().into_any_element();
+            return None;
         }
-        let mut bar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1p5()
-            .px(px(20.))
-            .pt(px(14.));
+        let mut bar = div().flex().flex_wrap().items_center().gap_1p5();
         for (ix, (tag, label, n)) in choices.into_iter().enumerate() {
             let active = self.env_filter == tag;
             bar = bar.child(
@@ -1395,13 +1353,10 @@ impl ThumbiApp {
                     })),
             );
         }
-        bar.into_any_element()
+        Some(bar.into_any_element())
     }
 
     pub(super) fn render_collection(&self, wix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.theme();
-        let (muted, red) = (t.muted_foreground, t.red);
-        let ui = crate::settings::ui_font();
         if self.env_edit.is_some() {
             return self.render_env_editor(wix, cx);
         }
@@ -1418,10 +1373,37 @@ impl ThumbiApp {
         if self.pulls.is_some() {
             return self.render_pulls(wix, cx);
         }
-        let w = &self.workspaces[wix];
-        let editing = self.collection_edit.is_some();
-        let query = self.conn_search.read(cx).value().trim().to_lowercase();
+        let header = crate::ui::back_bar(
+            crate::ui::back_button("ws-back", "Home")
+                .on_click(cx.listener(|this, _, _, cx| this.close_collection(cx))),
+            cx,
+        )
+        .child(div().flex_1())
+        // What was started here goes on running: the way back to it.
+        .when(self.local_count(cx) > 0, |d| {
+            d.child(
+                Button::new("ws-terminals")
+                    .toolbar_icon(IconName::SquareTerminal)
+                    .label(format!("Terminals ({})", self.local_count(cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_local(cx))),
+            )
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(self.workspace_page(wix, cx))
+            .into_any_element()
+    }
 
+    /// One workspace: the same page on its own and beside the list.
+    pub(super) fn workspace_page(&self, wix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (muted, red) = (cx.theme().muted_foreground, cx.theme().red);
+        let ui = crate::settings::ui_font();
+        let w = &self.workspaces[wix];
         let hint = |text: &'static str| {
             div()
                 .px(px(16.))
@@ -1432,242 +1414,94 @@ impl ThumbiApp {
                 .child(text)
         };
 
-        // The page: who this workspace is, then one card per section.
-        let summary = {
-            let plural = |n: usize, one: &str, many: &str| {
-                format!("{n} {}", if n == 1 { one } else { many })
-            };
-            let mut parts = vec![plural(w.connections.len(), "connection", "connections")];
-            if !w.code.is_empty() {
-                parts.push(plural(w.code.len(), "code folder", "code folders"));
-            }
-            if !w.environments.is_empty() {
-                parts.push(plural(w.environments.len(), "profile", "profiles"));
-            }
-            parts.join("  ·  ")
-        };
-        let hero = crate::ui::page_header(
-            crate::icons::workspace_badge(&w.name, 36.),
-            w.name.clone(),
-            summary,
-            crate::icons::workspace_color(&w.name),
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .w_full()
+            .max_w(px(1040.))
+            .px(px(24.))
+            .py(px(20.))
+            .child(self.workspace_header(w, cx))
+            // (In the popup, while it is open.)
+            .children(
+                (self.collection_notice.clone())
+                    .filter(|_| self.collection_edit.is_none())
+                    .map(|notice| {
+                        div()
+                            .id("ws-notice")
+                            .text_size(zrem(12.))
+                            .text_color(red)
+                            .child(notice)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.collection_notice = None;
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .child(self.ways_in(w, cx))
+            .children(self.env_filter_bar(wix, cx));
+        let mut body = framed(cx);
+        let filter = self.env_filter;
+        let found: Vec<Option<usize>> = w
+            .connections
+            .iter()
+            .map(|id| self.form.saved.iter().position(|c| c.id == *id))
+            .collect();
+        let shown: Vec<Option<usize>> = found
+            .iter()
+            .copied()
+            .filter(|at| match (filter, at) {
+                (None, _) => true,
+                (Some(tag), Some(ix)) => self.form.saved[*ix].tag == Some(tag),
+                (Some(_), None) => false,
+            })
+            .collect();
+        body = body.child(section_heading(
+            IconName::Database,
+            "Connections",
+            if filter.is_some() {
+                format!("{} of {}", shown.len(), found.len())
+            } else {
+                found.len().to_string()
+            },
+            Some(self.add_connection_button(w, cx)),
             cx,
-        );
-        let mut page = div().flex().flex_col().pb(px(20.));
-        if !editing {
-            page = page.child(hero).child(self.env_filter_bar(wix, cx));
+        ));
+        if w.connections.is_empty() {
+            body = body.child(hint("No connections yet."));
+        } else if shown.is_empty() {
+            body = body.child(hint("No connection here is marked with this environment."));
         }
-        if let Some((input, _)) = &self.collection_edit {
-            let draft = self.draft_untouched();
-            let typed = input.read(cx).value().trim().to_string();
-            let caption = |text: &'static str| crate::ui::caption(text, cx);
-            // Which group it is listed under on the home screen.
-            let group_picker = {
-                let (workspace, current) = (w.name.clone(), w.group.clone());
-                let groups = self.ws_group_names();
-                crate::ui::select_button(
-                    "ws-group-pick",
-                    match &current {
-                        Some(group) => group.clone(),
-                        None => "No Group".to_string(),
-                    },
-                )
-                .tooltip("The group this workspace is listed under")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for group in &groups {
-                        let (name, to) = (workspace.clone(), group.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new(group.clone())
-                                .checked(current.as_deref() == Some(group.as_str()))
-                                .on_click(move |_, window, cx| {
-                                    with_app(app_of(window, cx), cx, |this, cx| {
-                                        this.move_ws_to_group(&name, Some(to.clone()), cx)
-                                    });
-                                }),
+        for at in shown {
+            match at {
+                Some(ix) => {
+                    body = body.child(self.recent_row("ws-conn", None, ix, false, cx));
+                    // A server many projects share: where this one's
+                    // lives on it (written on the server's Projects tab).
+                    let place = self.form.saved.get(ix).and_then(|conn| {
+                        conn.projects.iter().find(|p| p.workspace == w.id)?.place()
+                    });
+                    if let Some(place) = place {
+                        body = body.child(
+                            div()
+                                .pl(px(58.))
+                                .pr(px(16.))
+                                .py(px(6.))
+                                .truncate()
+                                .text_size(zrem(12.))
+                                .font_family(ui.clone())
+                                .text_color(muted)
+                                .child(format!("This project on it: {place}")),
                         );
                     }
-                    // (New groups are made on the home screen,
-                    // where their name can be typed.)
-                    let none = workspace.clone();
-                    menu.item(
-                        PopupMenuItem::new("No Group")
-                            .checked(current.is_none())
-                            .on_click(move |_, window, cx| {
-                                with_app(app_of(window, cx), cx, |this, cx| {
-                                    this.move_ws_to_group(&none, None, cx)
-                                });
-                            }),
-                    )
-                })
-            };
-            // The badge and the glass follow the name as it is typed.
-            let shown_as = if typed.is_empty() {
-                "New"
-            } else {
-                typed.as_str()
-            };
-            page = page.child(crate::ui::page_header(
-                crate::icons::workspace_badge(shown_as, 36.),
-                if draft {
-                    "New Workspace"
-                } else {
-                    "Edit Workspace"
-                },
-                if draft {
-                    "Name it, pick a group if you use them, then tick the connections it uses."
-                } else {
-                    "Rename it, move it to another group, or change which connections it uses."
-                },
-                crate::icons::workspace_color(shown_as),
-                cx,
-            ));
-            page = page.child(
-                section_card(cx).child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .gap(px(14.))
-                        .px(px(16.))
-                        .py(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(caption("NAME"))
-                                .child(Input::new(input).font_family(ui.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(200.))
-                                .flex()
-                                .flex_col()
-                                .child(caption("GROUP"))
-                                .child(group_picker),
-                        ),
-                ),
-            );
-        }
-        let mut body = section_card(cx);
-        if editing {
-            let shown: Vec<usize> = (0..self.form.saved.len())
-                .filter(|&ix| self.matches_search(ix, &query))
-                .collect();
-            body = body.child(section_heading(
-                IconName::Database,
-                "Connections",
-                format!(
-                    "{} of {} chosen",
-                    w.connections.len(),
-                    self.form.saved.len()
-                ),
-                Some({
-                    let workspace = w.name.clone();
-                    Button::new("ws-new-conn")
-                        .toolbar_icon(IconName::Plus)
-                        .label("New Connection")
-                        .tooltip("Create a Connection in This Workspace")
-                        .on_click(move |_, window, cx| {
-                            let app = app_of(window, cx);
-                            crate::dialog::ConnDialog::open_for_workspace(
-                                workspace.clone(),
-                                app,
-                                cx,
-                            );
-                        })
-                        .into_any_element()
-                }),
-                cx,
-            ));
-            // Finding one among many: the search sits with the list it filters.
-            if self.form.saved.len() > 5 || !query.is_empty() {
-                body = body.child(
-                    div()
-                        .px(px(16.))
-                        .pt(px(10.))
-                        .pb(px(4.))
-                        .child(crate::ui::search_input(&self.conn_search, cx)),
-                );
-            }
-            if self.form.saved.is_empty() {
-                body = body.child(hint(
-                    "No saved connections yet. Create one with New Connection.",
-                ));
-            } else if shown.is_empty() {
-                body = body.child(hint("No connection matches your search."));
-            }
-            for ix in shown {
-                body = body.child(self.pick_row(wix, ix, cx));
-            }
-        } else {
-            let filter = self.env_filter;
-            let found: Vec<Option<usize>> = w
-                .connections
-                .iter()
-                .map(|id| self.form.saved.iter().position(|c| c.id == *id))
-                .collect();
-            let shown: Vec<Option<usize>> = found
-                .iter()
-                .copied()
-                .filter(|at| match (filter, at) {
-                    (None, _) => true,
-                    (Some(tag), Some(ix)) => self.form.saved[*ix].tag == Some(tag),
-                    (Some(_), None) => false,
-                })
-                .collect();
-            body = body.child(section_heading(
-                IconName::Database,
-                "Connections",
-                if filter.is_some() {
-                    format!("{} of {}", shown.len(), found.len())
-                } else {
-                    found.len().to_string()
-                },
-                Some(self.add_connection_button(w, cx)),
-                cx,
-            ));
-            if w.connections.is_empty() {
-                body = body.child(hint(
-                    "No connections yet. Use Add Connection: make a new one, or pick one you have saved.",
-                ));
-            } else if shown.is_empty() {
-                body = body.child(hint("No connection here is marked with this environment."));
-            }
-            for at in shown {
-                match at {
-                    Some(ix) => {
-                        body = body.child(self.recent_row("ws-conn", None, ix, false, cx));
-                        // A server many projects share: where this one's
-                        // lives on it (written on the server's Projects tab).
-                        let place = self.form.saved.get(ix).and_then(|conn| {
-                            conn.projects.iter().find(|p| p.workspace == w.id)?.place()
-                        });
-                        if let Some(place) = place {
-                            body = body.child(
-                                div()
-                                    .pl(px(58.))
-                                    .pr(px(16.))
-                                    .py(px(6.))
-                                    .truncate()
-                                    .text_size(zrem(12.))
-                                    .font_family(ui.clone())
-                                    .text_color(muted)
-                                    .child(format!("This project on it: {place}")),
-                            );
-                        }
-                    }
-                    // (Deleted elsewhere; normally removed with it.)
-                    None => body = body.child(hint("A connection that no longer exists.")),
                 }
+                // (Deleted elsewhere; normally removed with it.)
+                None => body = body.child(hint("A connection that no longer exists.")),
             }
         }
         page = page.child(body);
-        if !editing {
-            page = page.child(self.board_section(wix, cx));
-        }
-        let mut body = section_card(cx);
+        let mut body = framed(cx);
         body = body.child(section_heading(
             IconName::Code,
             "Code",
@@ -1686,125 +1520,33 @@ impl ThumbiApp {
         ));
         if w.code.is_empty() {
             body = body.child(hint(
-                "Link this project's folder to open it in your editor and run its scripts.",
+                "No folder linked yet. Link one to open it in your editor and run its scripts.",
             ));
         }
         for ix in 0..w.code.len() {
-            body = body.child(self.code_row(ix, editing, cx));
-            if !editing {
-                let path = w.code[ix].path.clone();
-                body = body
-                    .children(self.commit_form_view(&path, cx))
-                    .children(self.pr_form_view(&path, cx))
-                    .children(self.listed_folder_rows(ix, cx));
-            }
+            body = body.child(self.code_row(ix, cx));
+            let path = w.code[ix].path.clone();
+            body = body
+                .children(self.commit_form_view(&path, cx))
+                .children(self.pr_form_view(&path, cx))
+                .children(self.listed_folder_rows(ix, cx));
         }
         page = page.child(body);
         // (Scripts come from linked code: nothing to show before that.)
         if !w.code.is_empty() {
-            page = page.child(section_card(cx).child(self.scripts_section(wix, cx)));
+            page = page.child(framed(cx).child(self.scripts_section(wix, cx)));
         }
-        page = page.child(section_card(cx).child(self.environments_section(wix, cx)));
-        let body = page;
-
-        let mut header = crate::ui::back_bar(
-            crate::ui::back_button("ws-back", "Home")
-                .on_click(cx.listener(|this, _, _, cx| this.close_collection(cx))),
-            cx,
-        )
-        .child(div().flex_1());
-        let draft = self.draft_untouched();
-        header = match &self.collection_edit {
-            // Only the way back and the two answers: the fields themselves
-            // are on the page below, with room to read.
-            Some((input, _)) => header
-                .child(div().flex_1())
-                // Not a workspace yet: Cancel leaves nothing behind, and
-                // Create waits for a name.
-                .when(draft, |d| {
-                    d.child(
-                        Button::new("ws-cancel")
-                            .small()
-                            .outline()
-                            .label("Cancel")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.discard_draft();
-                                this.close_collection(cx);
-                            })),
-                    )
-                })
-                .child(
-                    Button::new("ws-done")
-                        .primary()
-                        .small()
-                        .label(if draft { "Create" } else { "Done" })
-                        .disabled(draft && input.read(cx).value().trim().is_empty())
-                        .tooltip(if draft {
-                            "Type a name to create the workspace"
-                        } else {
-                            "Finish editing"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.finish_collection_edit(cx))),
-                ),
-            None => header
-                // What was started here goes on running: the way back to it.
-                .when(self.local_count(cx) > 0, |d| {
-                    d.child(
-                        Button::new("ws-terminals")
-                            .toolbar_icon(IconName::SquareTerminal)
-                            .label(format!("Terminals ({})", self.local_count(cx)))
-                            .on_click(cx.listener(|this, _, _, cx| this.show_local(cx))),
-                    )
-                })
-                // (Nothing to open until some code is linked.)
-                .when(!w.code.is_empty(), |d| {
-                    d.child(
-                        Button::new("ws-open-all")
-                            .toolbar_icon(IconName::Code)
-                            .label("Open All Code")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_all_code(cx))),
-                    )
-                })
-                .child(
-                    Button::new("ws-edit")
-                        .toolbar_icon(IconName::Pencil)
-                        .label("Edit")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_collection(window, cx);
-                        })),
-                ),
-        };
+        page = page
+            .child(framed(cx).child(self.environments_section(wix, cx)))
+            .child(self.github_section(w, cx));
 
         div()
+            .id(SharedString::from(format!("ws-page-{}", w.id)))
             .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .children(self.collection_notice.clone().map(|notice| {
-                div()
-                    .id("ws-notice")
-                    .flex_none()
-                    .px(px(20.))
-                    .py(px(6.))
-                    .text_size(zrem(12.))
-                    .font_family(ui.clone())
-                    .text_color(red)
-                    .child(notice)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.collection_notice = None;
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                div()
-                    .id("ws-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
+            .min_h_0()
+            .overflow_y_scroll()
+            .font_family(crate::settings::ui_font())
+            .child(div().flex().justify_center().child(page))
             .into_any_element()
     }
 }

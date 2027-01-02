@@ -68,7 +68,7 @@ fn small_heading(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn heading(text: &'static str) -> Div {
+pub(super) fn heading(text: &'static str) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -78,7 +78,11 @@ fn heading(text: &'static str) -> Div {
 }
 
 /// A name over a quieter line.
-fn two_lines(name: impl Into<SharedString>, below: impl Into<SharedString>, cx: &App) -> Div {
+pub(super) fn two_lines(
+    name: impl Into<SharedString>,
+    below: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -104,7 +108,7 @@ fn two_lines(name: impl Into<SharedString>, below: impl Into<SharedString>, cx: 
 }
 
 /// A list with an edge around it.
-fn framed(cx: &App) -> Div {
+pub(super) fn framed(cx: &App) -> Div {
     div()
         .flex_none()
         .flex()
@@ -124,7 +128,7 @@ impl ThumbiApp {
         let query = self.home_query(cx);
         let width = f32::from(window.viewport_size().width);
         match crate::settings::launcher() {
-            Launcher::Panes => self.launcher_panes(&query, width, cx),
+            Launcher::Panes => self.launcher_panes(&query, window, cx),
             Launcher::Recent => self.launcher_recent(&query, cx),
             Launcher::Cards => self.launcher_cards(&query, width, cx),
             Launcher::Search => self.launcher_search(&query, cx),
@@ -377,21 +381,39 @@ impl ThumbiApp {
 
     // ---- Two Panes ----
 
-    fn launcher_panes(&mut self, query: &str, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let rail = self.panes_rail(if width < 860. { 216. } else { 256. }, cx);
-        let right = if !query.is_empty() {
-            self.home_results(query, cx)
-        } else {
-            match self.home_pick() {
-                Pick::Workspace(id) => match self.workspaces.iter().find(|w| w.id == id) {
-                    Some(w) => self.workspace_pane(w, cx),
-                    None => div().flex_1().into_any_element(),
-                },
-                Pick::Loose => self.loose_pane(cx),
+    fn launcher_panes(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let width = f32::from(window.viewport_size().width);
+        // The workspace that shows is the open one.
+        let open = self
+            .collection_ix()
+            .map(|ix| self.workspaces[ix].id.clone());
+        match self.home_pick() {
+            Pick::Workspace(id) if open.as_ref() != Some(&id) => {
+                let name = (self.workspaces.iter().find(|w| w.id == id)).map(|w| w.name.clone());
+                if let Some(name) = name {
+                    self.open_collection(name, cx);
+                }
             }
+            Pick::Loose if open.is_some() => {
+                self.close_collection(cx);
+            }
+            _ => {}
+        }
+        self.home.beside = self.collection.is_some();
+        let rail = self.panes_rail(if width < 860. { 216. } else { 256. }, cx);
+        let right = match self.collection_ix() {
+            _ if !query.is_empty() => self.home_results(query, cx),
+            Some(ix) => self.workspace_page(ix, cx),
+            None => self.loose_pane(cx),
         };
-        div()
+        let page = div()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .flex()
             .child(rail)
@@ -404,7 +426,8 @@ impl ThumbiApp {
                     .flex_col()
                     .child(right),
             )
-            .into_any_element()
+            .into_any_element();
+        self.with_ai_beside(page, window, cx)
     }
 
     fn panes_rail(&self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -583,7 +606,7 @@ impl ThumbiApp {
         .left_0()
     }
 
-    /// A workspace in the left pane: a click shows it, two open its page.
+    /// A workspace in the left pane: a click shows it on the right.
     fn rail_row(
         &self,
         w: &Workspace,
@@ -593,7 +616,7 @@ impl ThumbiApp {
     ) -> AnyElement {
         let t = cx.theme();
         let (muted, primary) = (t.muted_foreground, t.primary);
-        let (id, name, menu) = (w.id.clone(), w.name.clone(), w.name.clone());
+        let (id, menu) = (w.id.clone(), w.name.clone());
         let drag = DragWorkspace {
             name: w.name.clone(),
         };
@@ -630,12 +653,9 @@ impl ThumbiApp {
                     .flex_none()
                     .child(Self::kbd_hint(&format!("cmd-{}", n + 1)))
             }))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.home.pick = Some(Pick::Workspace(id.clone()));
                 this.clear_conn_search = true;
-                if ev.click_count() > 1 {
-                    this.open_collection(name.clone(), cx);
-                }
                 cx.notify();
             }))
             .context_menu(move |m, window, cx| Self::workspace_menu(menu.clone(), m, window, cx))
@@ -663,22 +683,10 @@ impl ThumbiApp {
             .child(two_lines(name.to_string(), below, cx))
     }
 
-    /// A click that does something to this workspace, by its name.
-    fn on_named(
-        w: &Workspace,
-        run: fn(&mut Self, String, &mut Window, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
-        let (this, name) = (cx.entity(), w.name.clone());
-        move |_, window, cx| {
-            let name = name.clone();
-            this.update(cx, |this, cx| run(this, name, window, cx))
-        }
-    }
-
-    fn workspace_pane(&self, w: &Workspace, cx: &mut Context<Self>) -> AnyElement {
+    /// Whose page it is, and the way to change it.
+    pub(super) fn workspace_header(&self, w: &Workspace, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
-        let header = div()
+        div()
             .flex()
             .items_center()
             .gap(px(14.))
@@ -707,30 +715,17 @@ impl ThumbiApp {
                     ),
             )
             .child(
-                Button::new("pane-edit")
+                Button::new("ws-edit")
                     .outline()
                     .icon(Icon::new(IconName::Pencil).size(px(13.)))
                     .label("Edit")
-                    .on_click(Self::on_named(
-                        w,
-                        |this, name, window, cx| {
-                            this.open_collection(name, cx);
-                            this.edit_collection(window, cx);
-                        },
-                        cx,
-                    )),
+                    .tooltip("Its name, group and connections")
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_collection(window, cx))),
             )
-            .child(
-                Button::new("pane-open")
-                    .primary()
-                    .label("Open Workspace")
-                    .on_click(Self::on_named(
-                        w,
-                        |this, name, _, cx| this.open_collection(name, cx),
-                        cx,
-                    )),
-            );
+    }
 
+    /// The ways into the open workspace, as large buttons.
+    pub(super) fn ways_in(&self, w: &Workspace, cx: &mut Context<Self>) -> Div {
         let code = {
             let id = w.id.clone();
             let titles: Vec<String> = w.code.iter().map(|c| c.title()).collect();
@@ -738,94 +733,33 @@ impl ThumbiApp {
                 true => "Link a folder".to_string(),
                 false => titles.join(", "),
             };
-            Self::way_in("pane-code", IconName::Code, "Open Code", below, cx).on_click(
+            Self::way_in("ws-way-code", IconName::Code, "Open Code", below, cx).on_click(
                 cx.listener(move |this, _, window, cx| this.open_code_from_home(&id, window, cx)),
             )
         };
-        let waiting = self.pulls_waiting(w);
-        let reviews = Self::way_in(
-            "pane-reviews",
-            IconName::GitPullRequest,
-            "Reviews",
-            match waiting {
-                0 => "Pull requests".to_string(),
-                n => format!("{n} need you"),
-            },
-            cx,
-        )
-        .on_click(Self::on_named(
-            w,
-            |this, name, window, cx| {
-                this.open_collection(name, cx);
-                this.open_pulls(window, cx);
-            },
-            cx,
-        ));
-        let board = Self::way_in(
-            "pane-board",
-            IconName::SquareKanban,
-            "Board",
-            match &w.board {
-                Some(b) if !b.title.is_empty() => b.title.clone(),
-                Some(b) => format!("{} #{}", b.owner, b.number),
-                None => "Choose a project".to_string(),
-            },
-            cx,
-        )
-        .on_click(Self::on_named(
-            w,
-            |this, name, window, cx| this.board_from_home(&name, window, cx),
-            cx,
-        ));
-        let ways = div()
+        let below = match self.pulls_waiting(w) {
+            0 => "Pull requests".to_string(),
+            n => format!("{n} need you"),
+        };
+        let icon = IconName::GitPullRequest;
+        let reviews = Self::way_in("ws-way-reviews", icon, "Reviews", below, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.open_pulls(window, cx)));
+        let below = match &w.board {
+            Some(b) if !b.title.is_empty() => b.title.clone(),
+            Some(b) => format!("{} #{}", b.owner, b.number),
+            None => "Choose a project".to_string(),
+        };
+        let icon = IconName::SquareKanban;
+        let board = Self::way_in("ws-way-board", icon, "Board", below, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx)));
+        div()
             .flex()
             .flex_wrap()
             .gap(px(10.))
             .child(self.terminal_way_in(w, cx))
             .child(code)
             .child(reviews)
-            .child(board);
-
-        let mut list = framed(cx);
-        let held: Vec<usize> = (w.connections.iter())
-            .filter_map(|id| self.saved_ix(id))
-            .collect();
-        if held.is_empty() {
-            list = list.child(
-                div()
-                    .p(px(16.))
-                    .text_size(zrem(13.))
-                    .text_color(muted)
-                    .child("No connections yet. Use Add Connection: make a new one, or pick one you have saved."),
-            );
-        }
-        for ix in held {
-            list = list.child(self.recent_row("pane-conn", None, ix, false, cx));
-        }
-        div()
-            .id(SharedString::from(format!("pane-{}", w.id)))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .px(px(24.))
-                    .py(px(20.))
-                    .child(header)
-                    .child(ways)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(heading("Connections"))
-                            .child(self.add_connection_button(w, cx)),
-                    )
-                    .child(list),
-            )
-            .into_any_element()
+            .child(board)
     }
 
     /// A terminal of the workspace's profile; of several, the one chosen.
@@ -836,7 +770,7 @@ impl ThumbiApp {
             many => format!("{} profiles", many.len()),
         };
         let icon = IconName::SquareTerminal;
-        let button = Self::way_in("pane-terminal", icon, "Terminal", below, cx);
+        let button = Self::way_in("ws-way-terminal", icon, "Terminal", below, cx);
         let name = w.name.clone();
         match w.environments.as_slice() {
             [] => button.on_click(cx.listener(|this, _, _, cx| this.open_plain_terminal(cx))),
