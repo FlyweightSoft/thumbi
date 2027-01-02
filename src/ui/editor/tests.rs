@@ -350,11 +350,15 @@ fn wrapped_lines(cx: &mut TestAppContext) {
 fn a_big_text_scrolls_to_its_caret(cx: &mut TestAppContext) {
     let (page, cx) = page(cx);
     set(&page, &"select 1;\n".repeat(5000), 0..0, cx);
-    keys(&["secondary-down"], cx);
+    let (start, end) = match cfg!(target_os = "macos") {
+        true => ("cmd-up", "cmd-down"),
+        false => ("ctrl-home", "ctrl-end"),
+    };
+    keys(&[end], cx);
     let (at, most) = with(&page, cx, |s, _, _| (s.scroll.scrolled(), s.scroll.most()));
     assert!(most.y > px(50_000.));
     assert_eq!(at.y, most.y);
-    keys(&["secondary-up"], cx);
+    keys(&[start], cx);
     assert_eq!(with(&page, cx, |s, _, _| s.scroll.scrolled()).y, px(0.));
     // Far to the right, and back.
     set(&page, &"x".repeat(500), 0..0, cx);
