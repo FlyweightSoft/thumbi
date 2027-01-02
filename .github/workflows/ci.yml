@@ -85,8 +85,10 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.code == 'true') }}
     strategy:
+      # One run reports every system.
+      fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04]
+        os: [macos-15, ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -130,8 +132,14 @@ jobs:
         run: docker compose up -d --wait
 
       - name: Test
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: cargo test --locked
+
+      # The Windows runners can't run the PostgreSQL container: the tests that
+      # read it run on the other two.
+      - name: Test (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: cargo test --locked -- --skip db::tests::
 
   # The one check that the ruleset of main requires.
   gate:
