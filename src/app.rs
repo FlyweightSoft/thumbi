@@ -112,6 +112,8 @@ mod tree;
 mod users_view;
 #[path = "app_workspaces.rs"]
 mod workspaces_view;
+#[path = "app_ws_edit.rs"]
+mod ws_edit_view;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum AppScreen {
@@ -493,6 +495,7 @@ pub struct ThumbiApp {
     /// What that field said when it was last taken over: the same text is
     /// nobody's new name.
     collection_edit_was: String,
+    ws_edit: Option<ws_edit_view::WsEdit>,
     /// "New Workspace" before it is one: its id and starting name. It is
     /// only saved once named or given something (`persist_workspaces`).
     ws_draft: Option<(String, String)>,
@@ -694,6 +697,7 @@ impl ThumbiApp {
             collection: None,
             collection_edit: None,
             collection_edit_was: String::new(),
+            ws_edit: None,
             ws_draft: None,
             ws_new: None,
             ws_groups: crate::workspaces::load_groups(),
@@ -760,7 +764,7 @@ impl ThumbiApp {
             "Connecting…"
         } else if self.ws_new.is_some() {
             "New Workspace"
-        } else if self.collection.is_some() {
+        } else if self.workspace_covers() {
             "Workspace"
         } else {
             "Home"
@@ -778,7 +782,7 @@ impl ThumbiApp {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
         if self.screen != AppScreen::Workspace {
             // Home: signing in to the AI, once for every chat.
-            let ai = (self.collection_ix().is_none()).then(|| self.render_ai_signin_button(cx));
+            let ai = (!self.workspace_covers()).then(|| self.render_ai_signin_button(cx));
             return topbar::bar(0x4F7CF7, cx)
                 .child(
                     div()
@@ -3068,7 +3072,7 @@ impl ThumbiApp {
                 self.disconnect_guarded(window, cx);
                 return false;
             }
-            if self.collection.is_some() {
+            if self.workspace_covers() {
                 self.close_collection(cx);
                 return false;
             }
@@ -3757,6 +3761,8 @@ impl ThumbiApp {
         } else if self.ws_new.is_some() {
             self.ws_new = None;
             cx.notify();
+        } else if self.collection_edit.is_some() {
+            self.leave_collection_edit(cx);
         } else if self.ai.signin {
             self.ai.signin = false;
             cx.notify();
@@ -3929,7 +3935,7 @@ impl ThumbiApp {
                                     // Listed under its workspace, just its name;
                                     // in the connection manager, with whose
                                     // it is.
-                                    .child(if matches!(scope, "ws-conn" | "pane-conn") {
+                                    .child(if scope == "ws-conn" {
                                         conn.name.clone()
                                     } else {
                                         crate::workspaces::qualified_name(&self.workspaces, conn)
@@ -5128,7 +5134,7 @@ impl Render for ThumbiApp {
             _ => "Thumbi".to_string(),
         };
         // The one search box says what it searches where it is shown.
-        let home = self.screen == AppScreen::Connection && self.collection.is_none();
+        let home = self.screen == AppScreen::Connection && !self.workspace_covers();
         let search_hint = if home {
             "Find a connection or workspace…"
         } else {
@@ -5612,6 +5618,12 @@ impl Render for ThumbiApp {
             // workspaces alone.
             .when_some(
                 self.ws_new.is_some().then(|| self.render_new_workspace(cx)),
+                |this, m| this.child(gpui::deferred(m).with_priority(4)),
+            )
+            .when_some(
+                (self.collection_edit.is_some() && self.screen == AppScreen::Connection)
+                    .then(|| self.render_workspace_editor(cx))
+                    .flatten(),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),
             )
             .when_some(
