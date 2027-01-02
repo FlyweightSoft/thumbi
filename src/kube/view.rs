@@ -12,12 +12,12 @@ mod overview;
 
 use std::sync::Arc;
 
+use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
+use crate::ui::menu::PopupMenuItem;
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
-use gpui_kit::*;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -29,10 +29,10 @@ use super::parser::{self, Command};
 use super::record::Environment;
 use super::safety::{self, Severity};
 use crate::theme::TextCaption as _;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
 use browser::Browser;
 use dock::{Action, Dock};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Selectable as _};
 
 /// What the workspace shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -937,7 +937,7 @@ impl ClusterView {
             .dropdown_caret(true)
             .tooltip("Namespace")
             .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.scrollable(true).max_h(px(420.));
+                let mut menu = menu.max_h(px(420.));
                 for name in std::iter::once(ALL.to_string()).chain(names.iter().cloned()) {
                     let this = this.clone();
                     let label = if name == ALL {
@@ -1075,7 +1075,7 @@ impl ClusterView {
                     .label("Manifests")
                     // Lit while the manifests are shown: a switch, not the
                     // screen's main action.
-                    .map(|b| gpui_kit::component::Selectable::selected(b, self.show_manifests))
+                    .selected(self.show_manifests)
                     .tooltip("Edit and Apply a Folder of Manifests")
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_manifests(window, cx))),
             )
@@ -1312,7 +1312,7 @@ impl Render for ClusterView {
 
 #[cfg(test)]
 mod tests {
-    // (Not `super::*`: the kit's glob brings its own `test` macro.)
+    // (Not `super::*`: gpui's glob brings its own `test` macro.)
     use super::{CommandOutput, Kind, output_lines, table_lines};
 
     fn strings(items: &[&str]) -> Vec<String> {

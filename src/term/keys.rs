@@ -1,7 +1,7 @@
 //! Key presses as the bytes a terminal sends.
 
 use alacritty_terminal::term::TermMode;
-use gpui_kit::Keystroke;
+use gpui::Keystroke;
 
 /// The bytes for `ks`, or `None` when the key isn't the shell's (⌘ shortcuts,
 /// bare modifiers).
@@ -155,7 +155,7 @@ pub fn paste(text: &str, mode: TermMode) -> Vec<u8> {
 mod tests {
     use super::{bytes, paste, types_text};
     use alacritty_terminal::term::TermMode;
-    use gpui_kit::Keystroke;
+    use gpui::Keystroke;
 
     fn press(s: &str) -> Option<Vec<u8>> {
         bytes(&Keystroke::parse(s).unwrap(), TermMode::NONE)

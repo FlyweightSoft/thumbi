@@ -4,7 +4,7 @@
 //! layout shows). One window still holds one connection: picking another
 //! row switches this window to it.
 
-use gpui_kit::component::menu::PopupMenu;
+use crate::ui::menu::PopupMenu;
 
 use super::*;
 
@@ -153,7 +153,7 @@ impl ThumbiApp {
         let active = conn.id == self.active_id;
         let connecting = self.form.busy && self.form.selected == Some(ix);
         let icon = match crate::icons::engine_logo(conn.engine) {
-            Some(bytes) => Icon::default().data(bytes),
+            Some(bytes) => Icon::svg(bytes),
             None => Icon::new(IconName::Database),
         };
         let tint: gpui::Hsla = conn.status_rgb().map_or(muted, |c| rgb(c).into());
@@ -206,11 +206,7 @@ impl ThumbiApp {
                     })),
             )
             .when(connecting, |this| {
-                this.child(
-                    gpui_kit::component::spinner::Spinner::new()
-                        .xsmall()
-                        .color(muted),
-                )
+                this.child(crate::ui::spinner::Spinner::new().xsmall().color(muted))
             })
             .when(active && !connecting, |this| {
                 this.child(div().size(px(6.)).flex_none().rounded_full().bg(accent))

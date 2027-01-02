@@ -1,10 +1,10 @@
 //! S3 storage in the connection dialog: an access key and its secret, a
 //! region, and for stores other than Amazon's an endpoint.
 
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::Input;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::*;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::Input;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use super::ConnDialog;
 use crate::db;

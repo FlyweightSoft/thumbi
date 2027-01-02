@@ -6,35 +6,24 @@
 //! `CREATE INDEX` / `DROP INDEX` / `ALTER INDEX` / `COMMENT ON INDEX`, run
 //! in the same transaction as the other pending changes of the tab.
 
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::table::{Column, TableDelegate, TableState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::db::{IndexDef, Stmt};
 use crate::icons::DbIcon;
 
 const FIELDS: [(&str, f32); 7] = [
     // Narrow enough that all seven are in view without scrolling sideways.
-    ("index_name", 190.),
-    ("index_algorithm", 100.),
-    ("is_unique", 70.),
-    ("column_name", 200.),
-    ("condition", 150.),
-    ("include", 110.),
-    ("comment", 140.),
-];
-/// What each column is called on screen (the keys above are the catalog's).
-const LABELS: [&str; 7] = [
-    "Name",
-    "Algorithm",
-    "Unique",
-    "Columns",
-    "Condition",
-    "Include",
-    "Comment",
+    ("Name", 190.),
+    ("Algorithm", 100.),
+    ("Unique", 70.),
+    ("Columns", 200.),
+    ("Condition", 150.),
+    ("Include", 110.),
+    ("Comment", 140.),
 ];
 const F_NAME: usize = 0;
 const F_ALGO: usize = 1;
@@ -591,7 +580,7 @@ impl TableDelegate for IndexDelegate {
         } else {
             ""
         };
-        crate::theme::empty_hero(gpui_kit::assets::IconName::Zap, "No indexes yet", hint, cx)
+        crate::theme::empty_hero(crate::ui::icon::IconName::Zap, "No indexes yet", hint, cx)
     }
     fn columns_count(&self, _cx: &App) -> usize {
         FIELDS.len()
@@ -603,44 +592,7 @@ impl TableDelegate for IndexDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         let (name, width) = FIELDS[col_ix];
-        let mut c = Column::new(name, name).p_0();
-        // Fixed column order: this delegate keeps its data by position.
-        c.movable = false;
-        c.width = px(width);
-        c.resizable = true;
-        c
-    }
-
-    fn render_last_empty_col(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div()
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .px_2()
-            .text_size(px(crate::settings::table_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .font_family(crate::settings::table_font())
-            .text_color(cx.theme().foreground)
-            .child(LABELS[col_ix])
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        div().id(("index-row", row_ix))
+        Column::new(name, px(width))
     }
 
     /// Double-click below the rows: same as the bar's "+" button.
@@ -686,8 +638,7 @@ impl TableDelegate for IndexDelegate {
             let editor = div().size_full().flex().items_center().px_1().child(
                 Input::new(&ed.input)
                     .xsmall()
-                    .appearance(false)
-                    .bordered(false)
+                    .bare()
                     .w_full()
                     .when(col_ix == F_ALGO || col_ix == F_UNIQUE, |i| {
                         i.text_align(TextAlign::Center)
@@ -767,7 +718,7 @@ impl TableDelegate for IndexDelegate {
                         .bg(t.accent.opacity(0.2))
                         .text_size(px(crate::settings::table_text() - 1.))
                         .font_family(crate::settings::table_font())
-                        .text_color(t.colors.foreground)
+                        .text_color(t.foreground)
                         .child("Yes"),
                 )
                 .into_any_element();
@@ -792,13 +743,13 @@ impl TableDelegate for IndexDelegate {
                     .map(|this| {
                         if empty {
                             this.italic()
-                                .text_color(t.colors.muted_foreground)
+                                .text_color(t.muted_foreground)
                                 .child(placeholder)
                         } else {
                             this.text_color(if dim {
-                                t.colors.muted_foreground
+                                t.muted_foreground
                             } else {
-                                t.colors.foreground
+                                t.foreground
                             })
                             .child(text)
                         }
@@ -820,20 +771,7 @@ pub fn new_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TableState<IndexDelegate>> {
-    cx.new(|cx| {
-        TableState::new(delegate, window, cx)
-            .cell_selectable(true)
-            .row_selectable(true)
-            .col_selectable(false)
-            .row_header(false)
-            .sortable(false)
-    })
-}
-
-pub fn element(state: &Entity<TableState<IndexDelegate>>) -> DataTable<IndexDelegate> {
-    DataTable::new(state)
-        .bordered(false)
-        .stripe(crate::settings::get().grid_stripes)
+    cx.new(|cx| TableState::new(delegate, window, cx))
 }
 
 #[cfg(test)]

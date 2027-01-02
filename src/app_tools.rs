@@ -3,7 +3,7 @@
 //! every row of every table of the schema).
 
 use crate::ui::SheetIn as _;
-use gpui_kit::component::input::InputEvent;
+use crate::ui::input::InputEvent;
 
 use super::*;
 
@@ -187,7 +187,7 @@ impl ThumbiApp {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .child(crate::sql::result_element(&st)),
+                            .child(st.clone()),
                     ),
             )
             .sheet_in("process-backdrop-in")

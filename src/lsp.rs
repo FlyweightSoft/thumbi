@@ -21,10 +21,10 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::ui::editor::{CompletionProvider, position};
 use anyhow::{Result, anyhow};
-use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
-use gpui_kit::{App, AppContext as _, Task, Window};
-use lsp_types::{CompletionContext, CompletionResponse};
+use gpui::{App, AppContext as _, SharedString, Task, Window};
+use lsp_types::{CompletionItem, CompletionResponse};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -449,8 +449,8 @@ pub fn word_prefix(text: &str, offset: usize) -> String {
     before[start..].to_string()
 }
 
-/// Kit menu tweaks: highlight exactly the typed prefix (it highlights
-/// `filter_text.len()` chars) and show `Table · public` from `labelDetails`.
+/// For the editor's list: highlight exactly the typed prefix (it highlights
+/// as much as `filter_text` is long) and show `Table · public` from `labelDetails`.
 fn decorate(item: &mut lsp_types::CompletionItem, prefix: &str) {
     // Settings ▸ SQL Editor ▸ Uppercase Keywords.
     if item.kind == Some(lsp_types::CompletionItemKind::KEYWORD)
@@ -523,16 +523,14 @@ fn is_trigger_char(c: char) -> bool {
 impl CompletionProvider for SqlDocument {
     fn completions(
         &self,
-        text: &Rope,
+        text: &SharedString,
         offset: usize,
-        _trigger: CompletionContext,
         _window: &mut Window,
         cx: &mut App,
-    ) -> Task<Result<CompletionResponse>> {
-        let full = text.to_string();
-        self.sync(&full);
-        let pos = text.offset_to_position(offset);
-        let prefix = word_prefix(&full, offset);
+    ) -> Task<Result<Vec<CompletionItem>>> {
+        self.sync(text);
+        let pos = position(text, offset);
+        let prefix = word_prefix(text, offset);
         let fut = self.client.request(
             "textDocument/completion",
             json!({
@@ -543,7 +541,7 @@ impl CompletionProvider for SqlDocument {
         cx.background_spawn(async move {
             let v = fut.await?;
             if v.is_null() {
-                return Ok(CompletionResponse::Array(Vec::new()));
+                return Ok(Vec::new());
             }
             let mut items = match serde_json::from_value(v)? {
                 CompletionResponse::Array(items) => items,
@@ -552,12 +550,12 @@ impl CompletionProvider for SqlDocument {
             for item in &mut items {
                 decorate(item, &prefix);
             }
-            Ok(CompletionResponse::Array(items))
+            Ok(items)
         })
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        new_text.chars().last().is_some_and(is_trigger_char)
+    fn is_trigger(&self, c: char) -> bool {
+        is_trigger_char(c)
     }
 }
 
@@ -565,29 +563,10 @@ impl CompletionProvider for SqlDocument {
 mod tests {
     use super::{decorate, frame, is_trigger_char, word_prefix};
 
-    /// An accepted completion replaces only the word being typed (the kit
-    /// used to reuse the first completion's start, so Enter replaced the
-    /// line from there), and that word is the prefix the menu matched.
-    /// Snippet completions insert plain text with the caret on the first
-    /// tab stop (raw `${1:}` used to land in the editor).
+    /// An accepted completion replaces only the word being typed, the prefix
+    /// the menu matched.
     #[test]
-    fn snippets_expand_to_plain_text() {
-        use gpui_kit::base::input::expand_snippet;
-        let (t, r) = expand_snippet("pg_catalog.network_supeq(${1:}, ${2:})");
-        assert_eq!(t, "pg_catalog.network_supeq(, )");
-        assert_eq!(r, Some(25..25));
-        let (t, r) = expand_snippet("coalesce(${1:value}, ${2:default})$0");
-        assert_eq!(t, "coalesce(value, default)");
-        assert_eq!(r, Some(9..14));
-        let (t, r) = expand_snippet("now()$0");
-        assert_eq!((t.as_str(), r), ("now()", Some(5..5)));
-        assert_eq!(expand_snippet("a \\$1 ${1|x,y|}").0, "a $1 x");
-        assert_eq!(expand_snippet("plain").1, None);
-    }
-
-    #[test]
-    fn completion_replaces_only_the_typed_word() {
-        use gpui_kit::base::input::completion_word_start;
+    fn the_word_being_typed() {
         for (text, word) in [
             ("select * from pro|", "pro"),
             ("select na| from products", "na"),
@@ -599,9 +578,6 @@ mod tests {
         ] {
             let offset = text.find('|').unwrap();
             let text = text.replace('|', "");
-            let rope = gpui_kit::base::input::Rope::from_str(&text);
-            let start = completion_word_start(&rope, offset);
-            assert_eq!(&text[start..offset], word, "{text:?}");
             assert_eq!(word_prefix(&text, offset), word, "{text:?}");
         }
     }

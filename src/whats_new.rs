@@ -4,11 +4,10 @@
 //! in the data folder; a fresh install only records it, a downgrade or an
 //! unchanged version shows nothing.
 
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use crate::theme::TextCaption as _;
 
@@ -74,34 +73,32 @@ pub fn announce(window: &mut Window, cx: &mut App) {
     let Some(version) = take_update() else {
         return;
     };
-    // Deferred: the window's root isn't set while it is being built.
-    window.defer(cx, move |window, cx| {
-        let url = release_notes_url(&version);
-        let note = Notification::new()
-            .autohide(false)
-            .close_visible()
-            .content(move |_, _, cx| card(&version, &url, cx));
-        window.push_notification(note, cx);
+    let url = release_notes_url(&version);
+    crate::ui::toast::push_card(window, cx, move |close, _, cx| {
+        card(&version, &url, close, cx)
     });
 }
 
-/// "What's new" card: label, title, one line, then a full-width button
-/// (the kit's action button would squeeze the text into a column).
-fn card(version: &str, url: &str, cx: &mut Context<Notification>) -> AnyElement {
+/// "What's new" card: label, title, one line, then a full-width button.
+fn card(version: &str, url: &str, close: crate::ui::toast::Close, cx: &App) -> AnyElement {
     let t = cx.theme();
     let (accent, muted) = (t.accent, t.muted_foreground);
     let url = url.to_string();
-    v_flex()
+    div()
+        .flex()
+        .flex_col()
         .w_full()
         .gap_1()
         .font_family(crate::settings::ui_font())
         .child(
-            h_flex()
+            div()
+                .flex()
+                .items_center()
                 .gap_1()
                 .text_caption()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(accent)
-                .child(Icon::new(gpui_kit::assets::IconName::Sparkles).size(px(12.)))
+                .child(Icon::new(crate::ui::icon::IconName::Sparkles).size(px(12.)))
                 .child("WHAT'S NEW"),
         )
         // Right padding clears the close button in the corner.
@@ -125,10 +122,10 @@ fn card(version: &str, url: &str, cx: &mut Context<Notification>) -> AnyElement 
                 .w_full()
                 .mt_2()
                 .label("View Release Notes")
-                .on_click(cx.listener(move |note, _, window, cx| {
+                .on_click(move |_, window, cx| {
                     cx.open_url(&url);
-                    note.dismiss(window, cx);
-                })),
+                    close(window, cx);
+                }),
         )
         .into_any_element()
 }

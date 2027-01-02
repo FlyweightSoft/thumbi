@@ -1687,7 +1687,6 @@ pub(crate) mod tests {
     fn real_ones_add_up_to_githubs_totals() {
         let source = Source {
             workspace: Default::default(),
-            profile: String::new(),
         };
         for at in std::env::var("THUMBI_PULLS").unwrap().split_whitespace() {
             let p = pull(&source, &place(at).unwrap()).unwrap();

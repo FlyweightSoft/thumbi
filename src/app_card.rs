@@ -4,7 +4,7 @@
 //! issue assigned and moved along. See [`crate::github::issue`] and
 //! [`crate::github::checkout::start`].
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+use crate::ui::input::{Input, InputState};
 
 use super::*;
 use crate::github::checkout;
@@ -23,13 +23,13 @@ pub(super) struct Tending {
 /// opening another card or leaving the board doesn't lose it.)
 #[derive(Default)]
 pub(in crate::app) struct Draft {
-    comment: Option<Entity<TextareaState>>,
+    comment: Option<Entity<InputState>>,
     edit: Option<Edit>,
 }
 
 struct Edit {
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     /// What they were when the editing began.
     was: (String, String),
 }
@@ -61,10 +61,7 @@ fn place_of(card: &Card) -> Option<github::pull::Place> {
 impl ThumbiApp {
     fn board_source(&self) -> Option<Source> {
         let workspace = self.board_workspace()?.clone();
-        Some(Source {
-            profile: workspace.board.clone().unwrap_or_default().profile,
-            workspace,
-        })
+        Some(Source { workspace })
     }
 
     fn change_card(&mut self, id: &str, change: impl FnOnce(&mut Card)) {
@@ -244,7 +241,7 @@ impl ThumbiApp {
             return;
         };
         let words = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            InputState::new(window, cx)
                 .auto_grow(3, 12)
                 .placeholder("Markdown works.")
         });
@@ -295,7 +292,7 @@ impl ThumbiApp {
             s
         });
         let body = cx.new(|cx| {
-            let mut s = TextareaState::new(window, cx)
+            let mut s = InputState::new(window, cx)
                 .auto_grow(8, 24)
                 .placeholder("What it is about, why, and what counts as done. Markdown works.");
             s.set_value(was.1.clone(), window, cx);
@@ -550,7 +547,7 @@ impl ThumbiApp {
                 .tooltip("Put labels on it or take them off")
                 .disabled(self.card_busy(card))
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.max_h(px(360.)).scrollable(true);
+                    let mut menu = menu.max_h(px(360.));
                     let labels = match &offers {
                         Some(Ok(o)) if o.labels.is_empty() => {
                             return menu.label("The repository has no labels.");
@@ -596,7 +593,7 @@ impl ThumbiApp {
                 .tooltip("Assign it to someone, or take that back")
                 .disabled(self.card_busy(card))
                 .dropdown_menu(move |menu, _, _| {
-                    let mut menu = menu.max_h(px(360.)).scrollable(true);
+                    let mut menu = menu.max_h(px(360.));
                     let mut people = match &offers {
                         Some(Ok(offers)) => offers.people.clone(),
                         Some(Err(why)) => return menu.label(why.clone()),
@@ -661,7 +658,7 @@ impl ThumbiApp {
                         .rounded(crate::theme::RADIUS_MD)
                         .border_1()
                         .border_color(border)
-                        .child(Textarea::new(&edit.body).appearance(false).bordered(false)),
+                        .child(Input::new(&edit.body).bare()),
                 )
                 .child(
                     div()
@@ -735,7 +732,7 @@ impl ThumbiApp {
                         .rounded(crate::theme::RADIUS_MD)
                         .border_1()
                         .border_color(border)
-                        .child(Textarea::new(words).appearance(false).bordered(false)),
+                        .child(Input::new(words).bare()),
                 )
                 .child(
                     div()

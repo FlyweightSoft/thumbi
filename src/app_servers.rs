@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::PopupMenu;
+use crate::ui::input::InputEvent;
+use crate::ui::menu::PopupMenu;
 
 use super::*;
 use crate::servers::install::{self, Progress};
@@ -574,7 +574,7 @@ impl ThumbiApp {
 
     /// "Add Service": every engine and version this computer can run.
     fn add_server_menu(&self, menu: PopupMenu) -> PopupMenu {
-        let mut menu = menu.scrollable(true).max_h(px(460.));
+        let mut menu = menu.max_h(px(460.));
         let entries = catalog::here();
         let here = |kind: &Kind| entries.iter().any(|e| e.kind == *kind);
         for (ix, kind) in Kind::ALL.into_iter().filter(here).enumerate() {

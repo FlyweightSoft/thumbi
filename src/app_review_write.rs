@@ -3,7 +3,7 @@
 //! the whole pull request, and the review that sends it all. Nothing goes
 //! to GitHub until a button that says so is pressed.
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use crate::ui::input::{Input, InputEvent, InputState};
 
 use std::collections::BTreeMap;
 
@@ -36,10 +36,10 @@ fn key_of(place: &Place) -> String {
     format!("{}/{}#{}", place.owner, place.repo, place.number).to_lowercase()
 }
 
-fn words(window: &mut Window, cx: &mut Context<ThumbiApp>, hint: &str) -> Entity<TextareaState> {
+fn words(window: &mut Window, cx: &mut Context<ThumbiApp>, hint: &str) -> Entity<InputState> {
     let hint = hint.to_string();
     let text = cx.new(|cx| {
-        TextareaState::new(window, cx)
+        InputState::new(window, cx)
             .auto_grow(3, 12)
             .placeholder(hint)
     });
@@ -55,7 +55,7 @@ fn words(window: &mut Window, cx: &mut Context<ThumbiApp>, hint: &str) -> Entity
 }
 
 /// A box to write in.
-fn writing_field(text: &Entity<TextareaState>, cx: &App) -> Div {
+fn writing_field(text: &Entity<InputState>, cx: &App) -> Div {
     let t = cx.theme();
     div()
         .w_full()
@@ -66,7 +66,7 @@ fn writing_field(text: &Entity<TextareaState>, cx: &App) -> Div {
         .px(px(8.))
         .py(px(4.))
         .text_size(zrem(13.))
-        .child(Textarea::new(text).appearance(false).bordered(false))
+        .child(Input::new(text).bare())
 }
 
 /// What was written on a pull request's page and not sent: the box open
@@ -107,7 +107,7 @@ impl ThumbiApp {
         if let Some(page) = &self.review
             && let Some(place) = &page.place
         {
-            let said = |text: &Entity<TextareaState>| {
+            let said = |text: &Entity<InputState>| {
                 let words = text.read(cx).value().to_string();
                 (!words.trim().is_empty()).then_some(words)
             };
@@ -296,7 +296,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         let Some(thread) = pull.threads.get(tix).cloned() else {
@@ -307,7 +307,7 @@ impl ThumbiApp {
         };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
@@ -430,16 +430,12 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let (Some((writing, _)), Some(pull), Some(profile)) = (
-            page.writing.clone(),
-            page.pull.clone(),
-            page.profile.clone(),
-        ) else {
+        let (Some((writing, _)), Some(pull)) = (page.writing.clone(), page.pull.clone()) else {
             return;
         };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let sent = cx
@@ -516,10 +512,9 @@ impl ThumbiApp {
         let Some(page) = self.review.as_ref().filter(|p| !p.sending) else {
             return;
         };
-        let (Some((event, text)), Some(pull), Some(profile), Some(place)) = (
+        let (Some((event, text)), Some(pull), Some(place)) = (
             page.finishing.clone(),
             page.pull.clone(),
-            page.profile.clone(),
             page.place.clone(),
         ) else {
             return;
@@ -541,7 +536,7 @@ impl ThumbiApp {
         if let Some(page) = &mut self.review {
             page.sending = true;
         }
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let sent = cx
@@ -581,12 +576,9 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let Some(profile) = page.profile.clone() else {
-            return;
-        };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx

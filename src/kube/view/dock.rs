@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::menu::PopupMenuItem;
+use crate::ui::menu::PopupMenuItem;
 
 use super::logs::LogView;
 use super::*;

@@ -6,16 +6,17 @@
 
 use crate::theme::TextCaption as _;
 use crate::ui::ButtonPresets as _;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_resizable, resizable_panel};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputState};
+use crate::ui::menu::{ContextMenuExt as _, PopupMenuItem};
+use crate::ui::split::{Split, SplitState};
+use crate::ui::table::{TableEvent, TableState};
+use crate::ui::theme::ActiveTheme as _;
+use crate::ui::titlebar::TitleBar;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::actions::*;
 use crate::conn::ConnectionForm;
@@ -56,6 +57,8 @@ mod files;
 mod firestore_import;
 #[path = "app_firestore.rs"]
 mod firestore_view;
+#[path = "app_github.rs"]
+mod github_view;
 #[path = "app_guard.rs"]
 mod guard;
 pub use guard::{quit_guarded, restart_to_update_guarded};
@@ -161,7 +164,7 @@ impl TableKind {
         }
     }
 
-    fn icon(&self) -> gpui_kit::Img {
+    fn icon(&self) -> gpui::Img {
         match self {
             TableKind::Table => DbIcon::Table.icon(),
             TableKind::View | TableKind::MaterializedView => DbIcon::View.icon(),
@@ -202,7 +205,7 @@ impl SidebarPanel {
             SidebarPanel::Views => include_bytes!("../assets/icons/ui/eye.svg"),
             SidebarPanel::Functions => include_bytes!("../assets/icons/ui/function.svg"),
         };
-        Icon::default().data(bytes)
+        Icon::svg(bytes)
     }
 }
 
@@ -254,7 +257,7 @@ impl TabsToClose {
     }
 }
 
-/// An open grid tab: the table identity + its live DataTable state.
+/// An open grid tab: the table identity + its live table.
 pub struct DataTab {
     pub table: TableRef,
     pub state: Entity<TableState<GridDelegate>>,
@@ -274,7 +277,7 @@ pub struct DataTab {
     pub triggers: Option<Entity<TableState<crate::sql::QueryDelegate>>>,
     pub trigger_count: Option<usize>,
     /// DDL view: the table's CREATE statement (read-only editor).
-    pub ddl: Option<Entity<gpui_kit::component::input::EditorState>>,
+    pub ddl: Option<Entity<crate::ui::editor::EditorState>>,
     /// Page popover fields (Limit / Offset).
     pub page_limit_input: Entity<InputState>,
     pub page_offset_input: Entity<InputState>,
@@ -284,7 +287,7 @@ pub struct DataTab {
     /// The Data view shows documents as JSON instead of the grid (see
     /// `app_docs`), in this read-only editor once it was read.
     pub as_json: bool,
-    pub json: Option<Entity<gpui_kit::component::input::EditorState>>,
+    pub json: Option<Entity<crate::ui::editor::EditorState>>,
     json_key: Option<Box<docs_view::DocsKey>>,
     /// The page the JSON view was given, to tell what was edited since.
     json_base: Option<Box<docs_view::Loaded>>,
@@ -388,6 +391,7 @@ pub struct ThumbiApp {
     synced_tab: Option<(TableKind, String)>,
     sidebar_panel: SidebarPanel,
     sidebar_open: bool,
+    sidebar_split: Entity<SplitState>,
     sidebar_focus: FocusHandle,
     /// Objects marked for DROP (red until ⌘S).
     pending_drops: Vec<(TableKind, String)>,
@@ -418,7 +422,7 @@ pub struct ThumbiApp {
     /// The AI chat panel (right side).
     ai: agent_panel::AiPanel,
     /// ⌥⌘P sheet: the pending SQL of the active tab.
-    preview: Option<Entity<gpui_kit::component::input::EditorState>>,
+    preview: Option<Entity<crate::ui::editor::EditorState>>,
     /// ⌘. sheet: the server's sessions.
     processes: Option<Entity<TableState<crate::sql::QueryDelegate>>>,
     /// Tools ▸ Search in Database sheet.
@@ -581,6 +585,10 @@ impl ThumbiApp {
     ) -> Self {
         Self::watch_console(cx);
         Self::watch_pull_counts(cx);
+        cx.observe_global::<crate::github_sign_in::AccountsChanged>(|this, cx| {
+            this.github_changed(cx)
+        })
+        .detach();
         Self {
             screen: AppScreen::Connection,
             status_line: "Not connected".to_string(),
@@ -627,6 +635,7 @@ impl ThumbiApp {
             synced_tab: None,
             sidebar_panel: SidebarPanel::Tables,
             sidebar_open: true,
+            sidebar_split: cx.new(|_| SplitState::default()),
             sidebar_focus: cx.focus_handle(),
             pending_drops: Vec::new(),
             pending_renames: Vec::new(),
@@ -756,7 +765,7 @@ impl ThumbiApp {
         }
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
         use topbar::BarItem;
         let (fg, muted) = topbar::colors(cx);
         if self.screen == AppScreen::Server {
@@ -800,7 +809,7 @@ impl ThumbiApp {
         }
         let crumb = |id: &'static str, bytes: &'static [u8], text: String| {
             BarItem::new(id)
-                .child(Icon::default().data(bytes).size(px(13.)).text_color(muted))
+                .child(Icon::svg(bytes).size(px(13.)).text_color(muted))
                 .child(text)
                 .child(topbar::chevron(cx))
         };
@@ -812,7 +821,7 @@ impl ThumbiApp {
             current_db.clone(),
         )
         .dropdown_menu(move |menu, window, cx| {
-            let mut menu = menu.max_h(px(360.)).scrollable(true);
+            let mut menu = menu.max_h(px(360.));
             let app = app_of(window, cx);
             let dbs = app
                 .map(|a| a.read(cx).databases.clone())
@@ -840,7 +849,7 @@ impl ThumbiApp {
             current_schema.clone(),
         )
         .dropdown_menu(move |menu, window, cx| {
-            let mut menu = menu.max_h(px(360.)).scrollable(true);
+            let mut menu = menu.max_h(px(360.));
             let app = app_of(window, cx);
             let schemas = app.map(|a| a.read(cx).schemas.clone()).unwrap_or_default();
             for name in &schemas {
@@ -1025,6 +1034,7 @@ impl ThumbiApp {
         };
         div()
             .id("status-update")
+            .occlude()
             .flex()
             .items_center()
             .gap_1()
@@ -1040,7 +1050,7 @@ impl ThumbiApp {
             .child(Icon::new(IconName::ArrowDownToLine).size(px(12.)))
             .child(label)
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(|_, _, cx| crate::app::restart_to_update_guarded(cx))
             .into_any_element()
@@ -1159,8 +1169,8 @@ impl ThumbiApp {
             .px_3()
             .gap_2()
             .border_t_1()
-            .border_color(t.colors.border)
-            .bg(t.colors.status_bar)
+            .border_color(t.border)
+            .bg(t.status_bar)
             .child(
                 div()
                     .flex()
@@ -1174,7 +1184,7 @@ impl ThumbiApp {
                         div()
                             .text_caption()
                             .font_family(crate::settings::ui_font())
-                            .text_color(t.colors.muted_foreground)
+                            .text_color(t.muted_foreground)
                             .truncate()
                             .child(self.status_line.clone()),
                     ),
@@ -1203,10 +1213,10 @@ impl ThumbiApp {
                                     // Same box as the panel toggles on the left.
                                     .h(px(20.))
                                     .rounded(crate::theme::RADIUS_SM)
-                                    .text_color(t.colors.muted_foreground)
+                                    .text_color(t.muted_foreground)
                                     .hover(|this| {
-                                        this.bg(t.colors.muted_foreground.opacity(0.12))
-                                            .text_color(t.colors.foreground)
+                                        this.bg(t.muted_foreground.opacity(0.12))
+                                            .text_color(t.foreground)
                                     })
                                     // Mono "SQL" glyph, same weight as the panel icons.
                                     .child(
@@ -1218,7 +1228,7 @@ impl ThumbiApp {
                                             .child(query_glyph),
                                     )
                                     .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new("New Query")
+                                        crate::ui::tooltip::Tooltip::new("New Query")
                                             .key_binding(crate::kbd::tip("cmd-t"))
                                             .build(window, cx)
                                     })
@@ -1275,7 +1285,7 @@ impl ThumbiApp {
                     })
                     .child(panel.mono_icon().size(px(14.)))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(panel.title()).build(window, cx)
+                        crate::ui::tooltip::Tooltip::new(panel.title()).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.sidebar_panel == panel {
@@ -1653,7 +1663,6 @@ impl ThumbiApp {
                     let widths = widths.clone();
                     state.update(cx, |st, _| st.delegate_mut().remember_widths(&widths));
                 }
-                _ => {}
             },
         );
         DataTab {
@@ -1759,8 +1768,8 @@ impl ThumbiApp {
     fn tab_menu(
         ix: usize,
         count: usize,
-        menu: gpui_kit::component::menu::PopupMenu,
-    ) -> gpui_kit::component::menu::PopupMenu {
+        menu: crate::ui::menu::PopupMenu,
+    ) -> crate::ui::menu::PopupMenu {
         let close = |label: &'static str, which: TabsToClose| {
             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                 with_app(app_of(window, cx), cx, |this, cx| {
@@ -2003,14 +2012,11 @@ impl ThumbiApp {
             }
         });
         let editor = cx.new(|cx| {
-            gpui_kit::component::input::EditorState::new(window, cx)
+            crate::ui::editor::EditorState::new(window, cx)
                 .language("sql")
                 .line_number(crate::settings::get().editor_line_numbers)
                 .soft_wrap(crate::settings::get().editor_soft_wrap)
-                .tab_size(gpui_kit::component::input::TabSize {
-                    tab_size: crate::settings::get().editor_tab_size as usize,
-                    hard_tabs: false,
-                })
+                .tab_size(crate::settings::get().editor_tab_size as usize)
                 .default_value(initial)
                 .placeholder(self.words().query_hint)
         });
@@ -2034,33 +2040,21 @@ impl ThumbiApp {
         // Language server: the editor's own completion menu is fed by the
         // server; every edit is synced so diagnostics stay current.
         if let Some(client) = self.lsp.clone() {
-            let doc = crate::lsp::SqlDocument::open(client, &editor.read(cx).text().to_string());
-            let provider: std::rc::Rc<dyn gpui_kit::component::input::CompletionProvider> =
-                std::rc::Rc::new(doc.clone());
-            editor.update(cx, |st, _| {
-                let lsp = st.lsp_mut();
-                lsp.completion_provider = Some(provider);
-                // Room for `name  Table · schema` without truncation.
-                lsp.completion_menu.max_width = px(460.);
-            });
+            let doc = crate::lsp::SqlDocument::open(client, editor.read(cx).text());
+            let provider = std::rc::Rc::new(doc.clone());
+            editor.update(cx, |st, _| st.set_provider(provider));
             let sync_doc = doc.clone();
             tab.subs.push(cx.subscribe(
                 &editor,
-                move |_, editor, ev: &gpui_kit::component::input::InputEvent, cx| {
-                    if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
-                        sync_doc.sync(&editor.read(cx).text().to_string());
+                move |_, editor, ev: &crate::ui::editor::EditorEvent, cx| {
+                    if matches!(ev, crate::ui::editor::EditorEvent::Change) {
+                        sync_doc.sync(editor.read(cx).text());
                     }
                 },
             ));
             tab.doc = Some(doc);
         } else if let Some(c) = self.completer.clone() {
-            let provider: std::rc::Rc<dyn gpui_kit::component::input::CompletionProvider> =
-                std::rc::Rc::new(c);
-            editor.update(cx, |st, _| {
-                let lsp = st.lsp_mut();
-                lsp.completion_provider = Some(provider);
-                lsp.completion_menu.max_width = px(460.);
-            });
+            editor.update(cx, |st, _| st.set_provider(std::rc::Rc::new(c)));
         }
         self.tabs.push(WorkspaceTab::Sql(tab));
         self.activate_tab(self.tabs.len() - 1, cx);
@@ -2095,7 +2089,7 @@ impl ThumbiApp {
         let dialect = pool.dialect();
         let result_state = tab.result.clone();
         // A completion menu left open over the editor would cover the run.
-        tab.editor.update(cx, |e, cx| e.dismiss_lsp_overlays(cx));
+        tab.editor.update(cx, |e, cx| e.dismiss(cx));
         if let Some(WorkspaceTab::Sql(tab)) = self.tabs.get_mut(ix) {
             tab.running = true;
             tab.output = QueryOutput::running();
@@ -2361,44 +2355,16 @@ impl ThumbiApp {
         }
     }
 
+    /// ⌃Space in the SQL editor: show what could be typed here.
+    fn show_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(WorkspaceTab::Sql(tab)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) {
+            tab.editor.update(cx, |e, cx| e.suggest(window, cx));
+        }
+    }
+
     /// ⌘↵ / ⇧⌘↵. Also bound in the "Input" context (see bind_keys), so
     /// ignore them while the palette owns the keyboard. Safe mode asks
     /// before dangerous statements.
-    /// ⌃Space in the SQL editor: ask the language server for completions at
-    /// the cursor and open the menu over the word being typed.
-    fn show_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_kit::component::input::CompletionProvider as _;
-        let Some(WorkspaceTab::Sql(tab)) = self.active_tab.and_then(|ix| self.tabs.get(ix)) else {
-            return;
-        };
-        let (Some(doc), editor) = (tab.doc.clone(), tab.editor.clone()) else {
-            return;
-        };
-        let (rope, offset) = {
-            let st = editor.read(cx);
-            (st.text().clone(), st.cursor())
-        };
-        let full = rope.to_string();
-        let prefix = crate::lsp::word_prefix(&full, offset);
-        let start = offset.saturating_sub(prefix.len());
-        let context = lsp_types::CompletionContext {
-            trigger_kind: lsp_types::CompletionTriggerKind::INVOKED,
-            trigger_character: None,
-        };
-        let task = doc.completions(&rope, offset, context, window, cx);
-        cx.spawn(async move |_, cx: &mut AsyncApp| {
-            let items = match task.await {
-                Ok(lsp_types::CompletionResponse::Array(items)) => items,
-                Ok(lsp_types::CompletionResponse::List(list)) => list.items,
-                Err(_) => return,
-            };
-            editor.update(cx, |st, cx| {
-                st.present_completion_items(start, prefix, items, cx)
-            });
-        })
-        .detach();
-    }
-
     fn run_action(
         &mut self,
         scope: crate::sql::RunScope,
@@ -2687,11 +2653,7 @@ impl ThumbiApp {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(crate::sql::result_element(&tab.result)),
-                )
+                .child(div().flex_1().child(tab.result.clone()))
                 .child(
                     div()
                         .h(px(crate::settings::bar_h()))
@@ -2781,8 +2743,7 @@ impl ThumbiApp {
                                 .child(text)
                                 .when(!tip.is_empty(), |this| {
                                     this.tooltip(move |w, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tip.clone())
-                                            .build(w, cx)
+                                        crate::ui::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                                     })
                                 })
                         })
@@ -2830,9 +2791,7 @@ impl ThumbiApp {
                             .child(
                                 // No own border / radius: the pane's single
                                 // divider below separates it from the run bar.
-                                gpui_kit::component::input::Editor::new(&tab.editor)
-                                    .bordered(false)
-                                    .h_full(),
+                                crate::ui::editor::Editor::new(&tab.editor),
                             ),
                     )
                     // Drag handle: resize the editor / results split.
@@ -2935,17 +2894,8 @@ impl ThumbiApp {
 
     // ---------- palette + actions ----------
 
-    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
-        // Runs must parallel the rendered command items — build and store together.
-        if mode == PaletteMode::Commands {
-            let (_, runs) = crate::palette::command_rows(self);
-            self.palette_runs = runs;
-        } else {
-            self.palette_runs.clear();
-        }
-        let overlay = PaletteOverlay::open(mode, window, cx);
-        self.palette = Some(overlay);
-        cx.notify();
+    pub(crate) fn tab_labels(&self) -> Vec<String> {
+        self.tabs.iter().map(|t| t.label()).collect()
     }
 
     pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3166,7 +3116,7 @@ impl ThumbiApp {
     /// Forget the workspace of the current connection: tabs, split panes,
     /// history, sidebar selection and pending sidebar edits.
     /// Settings ▸ SQL Editor changed: give every open editor the new values.
-    fn sync_editor_prefs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_editor_prefs(&mut self, cx: &mut Context<Self>) {
         let p = crate::settings::get();
         let now = (p.editor_line_numbers, p.editor_soft_wrap, p.editor_tab_size);
         if now == self.editor_prefs {
@@ -3176,15 +3126,9 @@ impl ThumbiApp {
         for tab in &self.tabs {
             if let WorkspaceTab::Sql(t) = tab {
                 t.editor.update(cx, |e, cx| {
-                    e.set_line_number(now.0, window, cx);
-                    e.set_soft_wrap(now.1, window, cx);
-                    e.set_tab_size(
-                        gpui_kit::component::input::TabSize {
-                            tab_size: now.2 as usize,
-                            hard_tabs: false,
-                        },
-                        cx,
-                    );
+                    e.set_line_number(now.0, cx);
+                    e.set_soft_wrap(now.1, cx);
+                    e.set_tab_size(now.2 as usize, cx);
                 });
             }
         }
@@ -3664,7 +3608,7 @@ impl ThumbiApp {
 
     /// Start the connection's SQL language server (postgres-language-server
     /// for Postgres, sqls for the other SQL engines it knows) and route its
-    /// diagnostics into the matching SQL tab's editor (kit `DiagnosticSet`).
+    /// diagnostics into the matching SQL tab's editor.
     /// `host`/`port`: where the server is reachable from here (the SSH
     /// tunnel's local end for SSH profiles). The process starts off the UI
     /// thread; until it's up (or when there's none) the schema `completer`
@@ -3753,13 +3697,7 @@ impl ThumbiApp {
             if let WorkspaceTab::Sql(t) = tab
                 && t.doc.as_ref().is_some_and(|d| d.uri == uri)
             {
-                t.editor.update(cx, |st, cx| {
-                    if let Some(set) = st.diagnostics_mut() {
-                        set.clear();
-                        set.extend(diags.clone());
-                    }
-                    cx.notify();
-                });
+                t.editor.update(cx, |st, cx| st.set_diagnostics(&diags, cx));
             }
         }
     }
@@ -3783,19 +3721,7 @@ impl ThumbiApp {
             self.close_palette(w, cx);
             return;
         }
-        let names = match mode {
-            PaletteMode::Databases => self.databases.clone(),
-            PaletteMode::Tabs => self.tabs.iter().map(|t| t.label()).collect(),
-            _ => self.connection_labels(),
-        };
-        let ids = self.form.saved.iter().map(|c| c.id.clone()).collect();
         self.open_palette(mode, w, cx);
-        if let Some(p) = self.palette.as_mut() {
-            p.names = names;
-            p.ids = ids;
-            *p.items.borrow_mut() = None;
-        }
-        cx.notify();
     }
 
     fn on_quick_open(&mut self, _: &QuickOpenTables, w: &mut Window, cx: &mut Context<Self>) {
@@ -3808,11 +3734,6 @@ impl ThumbiApp {
             return;
         }
         self.open_palette(PaletteMode::Tables, w, cx);
-        if let Some(p) = self.palette.as_mut() {
-            p.table_rows = self.tables.clone();
-            *p.items.borrow_mut() = None;
-        }
-        cx.notify();
     }
     fn on_close_overlay(&mut self, _: &CloseOverlay, w: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
@@ -3924,11 +3845,7 @@ impl ThumbiApp {
                 .gap_1p5()
                 .text_caption()
                 .text_color(muted)
-                .child(
-                    gpui_kit::component::spinner::Spinner::new()
-                        .xsmall()
-                        .color(muted),
-                )
+                .child(crate::ui::spinner::Spinner::new().xsmall().color(muted))
                 .child("Connecting…")
                 .into_any_element()
         } else {
@@ -4053,7 +3970,7 @@ impl ThumbiApp {
                                     .child(Icon::new(IconName::Layers).size(px(11.)))
                                     .child(label)
                                     .tooltip(move |window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(names.clone())
+                                        crate::ui::tooltip::Tooltip::new(names.clone())
                                             .build(window, cx)
                                     })
                             })),
@@ -4447,7 +4364,7 @@ impl ThumbiApp {
                         .hover(|this| this.bg(muted.opacity(0.12)))
                         .child(Icon::new(IconName::Search).size(px(13.)))
                         .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new("Filter")
+                            crate::ui::tooltip::Tooltip::new("Filter")
                                 .key_binding(crate::kbd::tip("cmd-f"))
                                 .build(window, cx)
                         })
@@ -4787,7 +4704,7 @@ impl ThumbiApp {
                     .hover(|this| this.bg(muted.opacity(0.15)).text_color(foreground))
                     .child(Icon::new(IconName::Plus).size(px(14.)))
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("New Query")
+                        crate::ui::tooltip::Tooltip::new("New Query")
                             .key_binding(crate::kbd::tip("cmd-t"))
                             .build(window, cx)
                     })
@@ -4893,20 +4810,17 @@ impl ThumbiApp {
         match tab_ix.and_then(|ix| self.tabs.get(ix).map(|t| (ix, t))) {
             Some((ix, WorkspaceTab::Grid(g))) => {
                 let body = match (g.view, &g.structure) {
-                    (TabView::Structure, Some(st)) => structure::element(st).into_any_element(),
+                    (TabView::Structure, Some(st)) => st.clone().into_any_element(),
                     (TabView::Index, _) => match &g.indexes {
-                        Some(st) => crate::indexes::element(st).into_any_element(),
+                        Some(st) => st.clone().into_any_element(),
                         None => div().into_any_element(),
                     },
                     (TabView::Triggers, _) => match &g.triggers {
-                        Some(st) => crate::sql::result_element(st).into_any_element(),
+                        Some(st) => st.clone().into_any_element(),
                         None => div().into_any_element(),
                     },
                     (TabView::Ddl, _) => match &g.ddl {
-                        Some(e) => gpui_kit::component::input::Editor::new(e)
-                            .bordered(false)
-                            .h_full()
-                            .into_any_element(),
+                        Some(e) => crate::ui::editor::Editor::new(e).into_any_element(),
                         None => div().into_any_element(),
                     },
                     _ if self.render_docs(g).is_some() => self
@@ -4922,7 +4836,7 @@ impl ThumbiApp {
                             .text_color(cx.theme().red)
                             .child(err)
                             .into_any_element(),
-                        _ => grid::grid_element(&g.state).into_any_element(),
+                        _ => g.state.clone().into_any_element(),
                     },
                 };
                 div()
@@ -5110,15 +5024,11 @@ impl ThumbiApp {
             return div().flex_1().min_h_0().flex().flex_col().child(main);
         }
         div().flex_1().min_h_0().flex().flex_col().child(
-            h_resizable("workspace-split")
-                .child(
-                    resizable_panel()
-                        .size(px(240.))
-                        .size_range(px(180.)..px(400.))
-                        .flex_none()
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(resizable_panel().child(main)),
+            Split::new(&self.sidebar_split, main).left(
+                px(240.),
+                px(180.)..px(400.),
+                self.render_sidebar(cx),
+            ),
         )
     }
 }
@@ -5283,12 +5193,12 @@ impl Render for ThumbiApp {
             self.toast(false, why);
         }
         for (ok, msg) in std::mem::take(&mut self.toasts) {
-            crate::toast::push(window, cx, ok, msg);
+            crate::ui::toast::push(window, cx, ok, msg);
         }
         self.sync_row_detail(window, cx);
         self.sync_fs(cx);
         self.sync_docs(window, cx);
-        self.sync_editor_prefs(window, cx);
+        self.sync_editor_prefs(cx);
         // A tab opened from elsewhere lands in the focused pane.
         if let (Some((l, r)), Some(cur)) = (self.split, self.active_tab)
             && cur != l
@@ -5439,7 +5349,10 @@ impl Render for ThumbiApp {
                     }
                 }
                 this.with_active_grid(w, cx, |st, w, cx| {
-                    st.delegate_mut().edit_neighbour(1, w, cx)
+                    st.delegate_mut().edit_neighbour(1, w, cx);
+                    if let Some((r, c)) = st.delegate().editing_cell() {
+                        st.set_selected_cell(r, c, cx);
+                    }
                 })
             }))
             .on_action(cx.listener(|this, _: &GridEditPrev, w, cx| {
@@ -5471,7 +5384,10 @@ impl Render for ThumbiApp {
                     }
                 }
                 this.with_active_grid(w, cx, |st, w, cx| {
-                    st.delegate_mut().edit_neighbour(-1, w, cx)
+                    st.delegate_mut().edit_neighbour(-1, w, cx);
+                    if let Some((r, c)) = st.delegate().editing_cell() {
+                        st.set_selected_cell(r, c, cx);
+                    }
                 })
             }))
             .on_action(cx.listener(|this, _: &PrevPage, w, cx| {
@@ -5486,13 +5402,11 @@ impl Render for ThumbiApp {
             }))
             // ⌘Z / ⇧⌘Z: text fields handle these themselves (deeper focus);
             // anywhere else they walk the pending changes.
+            .on_action(cx.listener(|this, _: &crate::ui::input::Undo, w, cx| {
+                this.undo_changes(false, w, cx)
+            }))
             .on_action(
-                cx.listener(|this, _: &gpui_kit::component::input::Undo, w, cx| {
-                    this.undo_changes(false, w, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &gpui_kit::component::input::Redo, w, cx| {
+                cx.listener(|this, _: &crate::ui::input::Redo, w, cx| {
                     this.undo_changes(true, w, cx)
                 }),
             )
@@ -5664,10 +5578,18 @@ impl Render for ThumbiApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.colors.background)
-            .text_color(t.colors.foreground)
+            .bg(t.background)
+            .text_color(t.foreground)
             .font_family(crate::settings::ui_font())
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(cx).on_close({
+                let app = cx.weak_entity();
+                move |window, cx| {
+                    let close = app.update(cx, |this, cx| this.on_close_request(window, cx));
+                    if close.unwrap_or(true) {
+                        window.remove_window();
+                    }
+                }
+            }))
             .child(match self.screen {
                 AppScreen::Connection => self.render_connection(window, cx),
                 AppScreen::Workspace => self.render_workspace(window, cx).into_any_element(),
@@ -5699,10 +5621,9 @@ impl Render for ThumbiApp {
                 self.migrate.is_some().then(|| self.render_migrate(cx)),
                 |this, m| this.child(gpui::deferred(m).with_priority(4)),
             )
-            // (Not deferred: the palette's command list dispatches its rows'
-            // actions through the regular element tree.)
             .when_some(
-                self.palette.is_some().then(|| self.render_palette(cx)),
+                (self.palette.is_some())
+                    .then(|| gpui::deferred(self.render_palette(cx)).with_priority(4)),
                 |this, p| this.child(p),
             )
             .when(self.users.is_some(), |this| {
@@ -5720,9 +5641,7 @@ impl Render for ThumbiApp {
             .when(self.audit_list.is_some(), |this| {
                 this.child(gpui::deferred(self.render_audit_list(cx)).with_priority(4))
             })
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }
 
@@ -5799,11 +5718,11 @@ pub(crate) fn fmt_int(n: i64) -> String {
 /// A right-side panel takes its room over a moment when it opens, so it
 /// slides in from the window's edge and the content beside it gives way.
 fn side_panel_in(id: &'static str, width: f32, panel: impl IntoElement) -> impl IntoElement {
-    use gpui_kit::AnimationExt as _;
+    use gpui::AnimationExt as _;
     div().flex_none().h_full().child(panel).with_animation(
         id,
-        gpui_kit::Animation::new(std::time::Duration::from_millis(200))
-            .with_easing(gpui_kit::ease_out_quint()),
+        gpui::Animation::new(std::time::Duration::from_millis(200))
+            .with_easing(gpui::ease_out_quint()),
         move |slot, t| slot.w(px(width * t)),
     )
 }

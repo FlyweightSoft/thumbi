@@ -7,24 +7,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::spinner::Spinner;
+use crate::ui::input::InputEvent;
+use crate::ui::spinner::Spinner;
 
 use super::board_view::reviewing::need_color;
-use super::board_view::{cure, face, own_gh, tag};
+use super::board_view::{face, tag};
 use super::*;
 use crate::github::checkout::{self, Branch, Folder};
 use crate::github::create::{self, Made};
 use crate::github::open::{self, Checks, Item, Need, Open, Review};
 use crate::github::pull::Place;
 use crate::github::{Problem, Source};
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputState};
 use crate::workspaces::Workspace;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Textarea, TextareaState};
 
 /// How old the list gets before it is read again.
 const STALE: Duration = Duration::from_secs(120);
-/// How often a login that was missing is looked for again.
+/// How often it is looked whether it is.
 const RETRY: Duration = Duration::from_secs(10);
 /// A row's height: its two lines and the room around them.
 const ROW_H: f32 = 64.;
@@ -179,8 +179,6 @@ pub(super) struct PullsPage {
     id: String,
     /// The workspace, by id.
     workspace: String,
-    /// The profile whose login reads them (empty: this computer's).
-    profile: String,
     /// Its repositories, and whether each comes from linked code.
     repos: Vec<(String, bool)>,
     read: Option<Result<Open, Problem>>,
@@ -247,17 +245,6 @@ fn repos_with(w: &Workspace, cards: Option<&Vec<String>>) -> Vec<(String, bool)>
     out
 }
 
-/// The login a workspace reads pull requests with: the one chosen for
-/// them, else its board's, else this computer's.
-pub(super) fn login_of(w: &Workspace) -> String {
-    w.github
-        .profile
-        .clone()
-        .or_else(|| w.board.as_ref().map(|b| b.profile.clone()))
-        .filter(|p| p.is_empty() || w.environments.iter().any(|e| e.id == *p))
-        .unwrap_or_default()
-}
-
 /// A notification's workspace, and its pull request if it is about one.
 fn open_notice_parts(id: &str) -> Option<(String, Option<Place>)> {
     let mut parts = id.split('|');
@@ -283,7 +270,7 @@ pub(super) struct PrForm {
     path: String,
     branch: Branch,
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     draft: bool,
     busy: bool,
 }
@@ -348,10 +335,7 @@ impl BranchPull {
 
     /// Where it stands, in a few words, and the colour to show it in: the
     /// most pressing first. `None`: nothing to say yet.
-    fn standing(
-        &self,
-        t: &gpui_kit::component::theme::Theme,
-    ) -> Option<(IconName, Hsla, &'static str)> {
+    fn standing(&self, t: &crate::ui::theme::Theme) -> Option<(IconName, Hsla, &'static str)> {
         let warn = t.warning;
         Some(if self.conflicts {
             (IconName::TriangleAlert, t.red, "Conflicts")
@@ -561,10 +545,6 @@ impl ThumbiApp {
                             repo: repo.to_string(),
                             number: n,
                         });
-                        let login = self
-                            .collection_ix()
-                            .map(|w| login_of(&self.workspaces[w]))
-                            .unwrap_or_default();
                         d.child(
                             Button::new(("ws-code-open-pull", ix))
                                 .small()
@@ -575,7 +555,7 @@ impl ThumbiApp {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     if let Some(place) = place.clone() {
-                                        this.review_with(place, Some(login.clone()), window, cx);
+                                        this.review_pull(place, window, cx);
                                     }
                                 })),
                         )
@@ -641,7 +621,7 @@ impl ThumbiApp {
                             .child(Icon::new(IconName::TriangleAlert).size(px(13.)))
                             .child("Both changed")
                             .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
+                                crate::ui::tooltip::Tooltip::new(
                                     "It has commits of its own and GitHub has new ones: \
                                      merge or rebase them in a terminal or your editor.",
                                 )
@@ -723,7 +703,7 @@ impl ThumbiApp {
             st
         });
         let body_input = cx.new(|cx| {
-            let mut st = TextareaState::new(window, cx)
+            let mut st = InputState::new(window, cx)
                 .auto_grow(4, 12)
                 .placeholder("What it changes, and why (optional)");
             st.set_value(body, window, cx);
@@ -768,11 +748,7 @@ impl ThumbiApp {
             body: form.body.read(cx).value().trim().to_string(),
             draft: form.draft,
         };
-        let login = login_of(&w);
-        let source = Source {
-            profile: login.clone(),
-            workspace: w,
-        };
+        let source = Source { workspace: w };
         let (path, repo_name) = (form.path.clone(), ask.repo.clone());
         let branch_name = ask.branch.clone();
         cx.notify();
@@ -819,9 +795,7 @@ impl ThumbiApp {
             });
             if let Ok(Some((handle, place))) = opened {
                 let _ = cx.update_window(handle, |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.review_with(place, Some(login), window, cx)
-                    });
+                    let _ = weak.update(cx, |this, cx| this.review_pull(place, window, cx));
                 });
             }
         })
@@ -927,7 +901,7 @@ impl ThumbiApp {
                         .bg(t.background)
                         .px(px(8.))
                         .py(px(4.))
-                        .child(Textarea::new(&form.body).appearance(false).bordered(false)),
+                        .child(Input::new(&form.body).bare()),
                 )
                 .child(
                     div()
@@ -990,13 +964,13 @@ impl ThumbiApp {
         let Some(w) = self.workspaces.iter().find(|w| w.id == workspace) else {
             return;
         };
-        let (name, login) = (w.name.clone(), login_of(w));
+        let name = w.name.clone();
         if self.collection.as_ref() != Some(&name) {
             self.open_collection(name, cx);
         }
         self.open_pulls(window, cx);
         if let Some(place) = place {
-            self.review_with(place, Some(login), window, cx);
+            self.review_pull(place, window, cx);
         }
         cx.notify();
     }
@@ -1026,11 +1000,7 @@ impl ThumbiApp {
         let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
             return;
         };
-        let (workspace, profile, repos) = (
-            w.id.clone(),
-            login_of(w),
-            repos_with(w, self.card_repos.get(&w.id)),
-        );
+        let (workspace, repos) = (w.id.clone(), repos_with(w, self.card_repos.get(&w.id)));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search pull requests…"));
         let search_sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -1049,7 +1019,6 @@ impl ThumbiApp {
         self.pulls = Some(PullsPage {
             id: id.clone(),
             workspace,
-            profile,
             repos,
             read: None,
             loading: false,
@@ -1093,8 +1062,7 @@ impl ThumbiApp {
         let Some(page) = self.pulls.as_ref().filter(|_| in_front) else {
             return;
         };
-        let soon = matches!(&page.read, Some(Err(p)) if p.fixable());
-        if soon || page.asked.elapsed() >= STALE {
+        if page.asked.elapsed() >= STALE {
             self.load_pulls(cx);
         }
     }
@@ -1121,10 +1089,7 @@ impl ThumbiApp {
         page.loading = true;
         let (id, turn) = (page.id.clone(), page.turn);
         let names: Vec<String> = page.repos.iter().map(|(r, _)| r.clone()).collect();
-        let source = Source {
-            profile: page.profile.clone(),
-            workspace: w,
-        };
+        let source = Source { workspace: w };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let asked = names.clone();
@@ -1252,10 +1217,7 @@ impl ThumbiApp {
         }
         self.counting_pulls = true;
         let id = w.id.clone();
-        let source = Source {
-            profile: login_of(&w),
-            workspace: w,
-        };
+        let source = Source { workspace: w };
         let asked = repos.clone();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let read = cx
@@ -1313,7 +1275,7 @@ impl ThumbiApp {
             .child(Icon::new(IconName::GitPullRequest).size(px(13.)))
             .child(format!("{total} need you"))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1385,7 +1347,6 @@ impl ThumbiApp {
         page.folders_turn += 1;
         let (id, turn) = (page.id.clone(), page.folders_turn);
         let source = Source {
-            profile: page.profile.clone(),
             workspace: w.clone(),
         };
         let mains = crate::workspaces::code_folders(&w.code);
@@ -1529,24 +1490,6 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    fn set_pulls_login(&mut self, profile: String, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.pulls else {
-            return;
-        };
-        if page.profile == profile {
-            return;
-        }
-        page.profile = profile.clone();
-        page.read = None;
-        page.read_at = None;
-        let id = page.workspace.clone();
-        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
-            w.github.profile = Some(profile);
-            self.persist_workspaces(cx);
-        }
-        self.load_pulls(cx);
-    }
-
     /// Esc: back to the workspace's page. False when it wasn't open.
     pub(super) fn leave_pulls(&mut self, cx: &mut Context<Self>) -> bool {
         let left = self.screen == AppScreen::Connection
@@ -1557,17 +1500,6 @@ impl ThumbiApp {
             cx.notify();
         }
         left
-    }
-
-    fn cure_pulls(&mut self, command: String, cx: &mut Context<Self>) {
-        let Some(w) = self.pulls_workspace() else {
-            return;
-        };
-        let (name, profile) = (
-            w.name.clone(),
-            self.pulls.as_ref().map(|p| p.profile.clone()),
-        );
-        self.sign_in_to_github(&name, &profile.unwrap_or_default(), command, cx);
     }
 
     // ---- drawing ----
@@ -1628,7 +1560,7 @@ impl ThumbiApp {
                             .child(who),
                     ),
             )
-            .child(self.pulls_login(w, page))
+            .child(self.account_button("pulls-account", w, cx))
             .child(self.pulls_bell(w, cx))
             .child(
                 div()
@@ -1652,43 +1584,6 @@ impl ThumbiApp {
                         this.load_folders(cx);
                     }))
                     .into_any_element()
-            })
-    }
-
-    fn pulls_login(&self, w: &Workspace, page: &PullsPage) -> impl IntoElement + use<> {
-        // Whose login reads them.
-        let mut logins = vec![(String::new(), "This Computer".to_string())];
-        logins.extend(
-            w.environments
-                .iter()
-                .map(|e| (e.id.clone(), e.name.clone())),
-        );
-        let current = logins
-            .iter()
-            .find(|(id, _)| *id == page.profile)
-            .map_or("This Computer".to_string(), |(_, name)| name.clone());
-        let chosen = page.profile.clone();
-        Button::new("pulls-login")
-            .toolbar()
-            .outline()
-            .label(format!("Login: {current}"))
-            .tooltip("Whose GitHub login reads them")
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (id, name) in &logins {
-                    let id = id.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(id == chosen)
-                            .on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                with_app(app_of(window, cx), cx, |this, cx| {
-                                    this.set_pulls_login(id, cx)
-                                });
-                            }),
-                    );
-                }
-                menu
             })
     }
 
@@ -1738,7 +1633,7 @@ impl ThumbiApp {
                             .text_color(muted)
                             .child("Open pull requests. Click one to review it here."),
                     )
-                    .child(self.pulls_login(w, page))
+                    .child(self.account_button("pulls-account", w, cx))
                     .child(self.pulls_bell(w, cx)),
             )
             .child(self.pulls_repos(page, cx))
@@ -1762,13 +1657,10 @@ impl ThumbiApp {
         }
     }
 
-    /// The board is another project's, or read with another login.
+    /// The board is another project's, or GitHub is read with another
+    /// account.
     pub(super) fn pulls_anew(&mut self, cx: &mut Context<Self>) {
-        let Some(login) = self.pulls_workspace().map(login_of) else {
-            return;
-        };
         if let Some(page) = &mut self.pulls {
-            page.profile = login;
             page.read = None;
             page.read_at = None;
         }
@@ -1792,9 +1684,8 @@ impl ThumbiApp {
     }
 
     /// The pull request after this one, in the list's order, round to the
-    /// first: where it is, its title, and the login to read it with.
-    pub(super) fn next_pull(&self, place: &Place) -> Option<(Place, String, String)> {
-        let page = self.pulls.as_ref()?;
+    /// first: where it is, and its title.
+    pub(super) fn next_pull(&self, place: &Place) -> Option<(Place, String)> {
         let (pulls, login) = self.open_pull_items();
         let order = in_order(pulls, login, "").concat();
         let at = order.iter().position(|&ix| is_at(&pulls[ix], place));
@@ -1803,15 +1694,13 @@ impl ThumbiApp {
             None => *order.first()?,
         };
         let item = &pulls[next];
-        (Some(next) != at.map(|at| order[at]))
-            .then(|| (place_of(item), item.title.clone(), page.profile.clone()))
+        (Some(next) != at.map(|at| order[at])).then(|| (place_of(item), item.title.clone()))
     }
 
     /// The pull requests in a strip, beside the one being reviewed.
     pub(super) fn pulls_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.theme();
         let (muted, border, fg) = (t.muted_foreground, t.border, t.foreground);
-        let page = self.pulls.as_ref()?;
         let here = self.review.as_ref()?.place()?.clone();
         let (pulls, login) = self.open_pull_items();
         if !pulls.iter().any(|p| !is_at(p, &here)) {
@@ -1828,7 +1717,7 @@ impl ThumbiApp {
         }
         let list = {
             let (pulls, login) = (Rc::new(pulls.to_vec()), login.to_string());
-            let (app, profile, rows) = (cx.entity(), page.profile.clone(), Rc::new(rows));
+            let (app, rows) = (cx.entity(), Rc::new(rows));
             let mut list = uniform_list("pulls-strip", rows.len(), move |range, _, cx| {
                 let t = cx.theme();
                 range
@@ -1861,7 +1750,7 @@ impl ThumbiApp {
                                 ),
                                 (_, None) => (item.waits_for(), muted),
                             };
-                            let (app, profile) = (app.clone(), profile.clone());
+                            let app = app.clone();
                             div()
                                 .id(("pulls-strip-row", row))
                                 .w_full()
@@ -1902,10 +1791,8 @@ impl ThumbiApp {
                                     if selected {
                                         return;
                                     }
-                                    let (place, profile) = (place.clone(), profile.clone());
-                                    app.update(cx, |this, cx| {
-                                        this.review_with(place, Some(profile), window, cx)
-                                    })
+                                    let place = place.clone();
+                                    app.update(cx, |this, cx| this.review_pull(place, window, cx))
                                 })
                                 .into_any_element()
                         }
@@ -2071,14 +1958,8 @@ impl ThumbiApp {
             None => return centered(Spinner::new().into_any_element()),
             Some(Err(problem)) => {
                 return centered(
-                    self.github_problem(
-                        problem,
-                        cure(problem, own_gh(w, &page.profile), None),
-                        |this, cx| this.load_pulls(cx),
-                        |this, command, cx| this.cure_pulls(command, cx),
-                        cx,
-                    )
-                    .into_any_element(),
+                    self.github_problem(w, problem, |this, cx| this.load_pulls(cx), cx)
+                        .into_any_element(),
                 );
             }
             Some(Ok(open)) => open,
@@ -2119,7 +2000,7 @@ impl ThumbiApp {
         }
         let list = {
             let pulls = Rc::new(open.pulls.clone());
-            let (login, app, profile) = (open.login.clone(), cx.entity(), page.profile.clone());
+            let (login, app) = (open.login.clone(), cx.entity());
             let rows = Rc::new(rows);
             let (folders, removing) = (Rc::new(folders), Rc::new(page.removing.clone()));
             let mut list = uniform_list("pulls-list", rows.len(), move |range, _, cx| {
@@ -2127,7 +2008,7 @@ impl ThumbiApp {
                     .map(|ix| match rows[ix] {
                         Row::Head(section, n) => section_row(section, n, cx),
                         Row::Nothing(text) => nothing_row(text, cx),
-                        Row::Pull(p) => pull_row(&pulls[p], ix, &login, &profile, &app, cx),
+                        Row::Pull(p) => pull_row(&pulls[p], ix, &login, &app, cx),
                         Row::Folders => folders_row(&folders, &removing, &app, cx),
                         Row::Folder(f) => folder_row(&folders[f], f, &removing, &app, cx),
                     })
@@ -2508,14 +2389,7 @@ fn is_at(item: &Item, place: &Place) -> bool {
 }
 
 /// One pull request: what it is, and what it waits for.
-fn pull_row(
-    item: &Item,
-    row: usize,
-    login: &str,
-    profile: &str,
-    app: &Entity<ThumbiApp>,
-    cx: &App,
-) -> AnyElement {
+fn pull_row(item: &Item, row: usize, login: &str, app: &Entity<ThumbiApp>, cx: &App) -> AnyElement {
     let t = cx.theme();
     let (muted, fg, border) = (t.muted_foreground, t.foreground, t.border);
     let (icon, color) = match item.draft {
@@ -2565,7 +2439,7 @@ fn pull_row(
                     .text_color(color)
                     .child(waited_for(hours))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
             });
             div()
@@ -2599,7 +2473,7 @@ fn pull_row(
             .child(said)
     });
     let place = place_of(item);
-    let (app, profile) = (app.clone(), profile.to_string());
+    let app = app.clone();
     div()
         .id(("pulls-row", row))
         .w_full()
@@ -2683,10 +2557,8 @@ fn pull_row(
                 .children(item.people.iter().take(3).map(|p| face(p))),
         )
         .on_click(move |_, window, cx| {
-            let (place, profile) = (place.clone(), profile.clone());
-            app.update(cx, |this, cx| {
-                this.review_with(place, Some(profile), window, cx)
-            })
+            let place = place.clone();
+            app.update(cx, |this, cx| this.review_pull(place, window, cx))
         })
         .into_any_element()
 }
@@ -2705,7 +2577,7 @@ pub(super) fn count_of(n: u32, one: &str) -> String {
 #[cfg(test)]
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
-    use super::{hours_since, in_order, login_of, news, open_notice_parts, repos_of, waited_for};
+    use super::{hours_since, in_order, news, open_notice_parts, repos_of, waited_for};
     use crate::github::open::{Checks, Item, Need, Open, Review};
     use crate::workspaces::{CodeLink, Editor, Workspace};
 
@@ -2875,19 +2747,5 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_login_is_the_one_chosen_for_pull_requests() {
-        let mut w = Workspace::default();
-        assert_eq!(login_of(&w), "");
-        w.board = Some(crate::github::Board {
-            profile: "gone".into(),
-            ..Default::default()
-        });
-        // (A profile deleted since: this computer's.)
-        assert_eq!(login_of(&w), "");
-        w.github.profile = Some(String::new());
-        assert_eq!(login_of(&w), "");
     }
 }

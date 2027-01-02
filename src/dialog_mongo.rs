@@ -4,14 +4,13 @@
 //! rewrites the string.
 
 use crate::ui::ButtonPresets as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::tab::TabBar;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::menu::PopupMenuItem;
+use crate::ui::tabs::Tabs;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use super::ConnDialog;
 use crate::conn_mongo::{DEFAULT_URI, MongoAuth, MongoForm, TABS};
@@ -319,7 +318,7 @@ impl ConnDialog {
                 .truncate()
                 .text_color(note_color)
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(note_tip.clone()).build(window, cx)
+                    crate::ui::tooltip::Tooltip::new(note_tip.clone()).build(window, cx)
                 })
                 .child(note)
                 .into_any_element(),
@@ -354,10 +353,10 @@ impl ConnDialog {
                         grow(Input::new(h).into_any_element()),
                         crate::ui::icon_button(
                             ("mg-host-remove", i),
-                            gpui_kit::assets::IconName::Minus,
+                            crate::ui::icon::IconName::Minus,
                             "Remove This Host",
                         )
-                        .with_size(gpui_kit::component::Size::Medium)
+                        .medium()
                         .disabled(!many)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.remove_mongo_host(i, window, cx)
@@ -594,15 +593,15 @@ impl ConnDialog {
             }
         }
 
-        let tabs = TabBar::new("mg-tabs")
-            .underline()
-            .small()
-            .selected_index(m.tab)
-            .children(TABS)
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+        let tabs = Tabs::new(
+            "mg-tabs",
+            TABS,
+            m.tab,
+            cx.listener(|this, ix: &usize, _, cx| {
                 this.form.mongo.tab = *ix;
                 cx.notify();
-            }));
+            }),
+        );
 
         div()
             .flex()

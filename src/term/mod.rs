@@ -8,6 +8,9 @@ pub mod local;
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use crate::ui::button::Button;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::theme::ActiveTheme as _;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point as Cell, Side};
@@ -16,10 +19,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, NamedColor, Processor};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::*;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 use tokio::sync::mpsc::UnboundedSender;
@@ -27,7 +27,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::ssh::shell::{In, Out, Shell};
 use colors::Palette;
 
-gpui_kit::actions!(
+gpui::actions!(
     terminal,
     [
         TermCopy,
@@ -367,11 +367,11 @@ impl Terminal {
                 .bg(chrome)
                 .border_b_1()
                 .border_color(border)
-                .on_action(cx.listener(
-                    |this, _: &gpui_kit::component::input::Escape, window, cx| {
+                .on_action(
+                    cx.listener(|this, _: &crate::ui::input::Escape, window, cx| {
                         this.close_search(window, cx)
-                    },
-                ))
+                    }),
+                )
                 .child(
                     div()
                         .w(px(260.))

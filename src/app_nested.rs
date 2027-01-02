@@ -187,9 +187,7 @@ impl ThumbiApp {
                     )
                 })
                 .child(Icon::new(IconName::ChevronLeft).size(px(14.)))
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Back").build(window, cx)
-                }),
+                .tooltip(|window, cx| crate::ui::tooltip::Tooltip::new("Back").build(window, cx)),
         );
         for (i, (label, opens)) in crumbs.into_iter().enumerate() {
             if i > 0 {

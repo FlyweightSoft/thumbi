@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::input::InputEvent;
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::installed::{Command, ConfigFound, Folder, Scan, Tool, Uninstall};

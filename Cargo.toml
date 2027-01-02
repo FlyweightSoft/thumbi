@@ -7,8 +7,12 @@ description = "Databases, SSH servers, Kubernetes and S3 in one native app"
 repository = "https://github.com/flyweightsoft/thumbi"
 
 [dependencies]
-gpui-kit = { version = "0.6", features = ["tree-sitter-sql"] }
+# The UI engine itself, which Thumbi's own components (src/ui) are built on.
+gpui = { package = "gpui-pre", version = "=0.3.6" }
+# What it runs on: windows, text and drawing on macOS, Windows and Linux.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.6", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 anyhow = "1"
+unicode-segmentation = "1"
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -19,6 +23,8 @@ chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"
+# Reads Markdown; src/ui/markdown draws it.
+markdown = "1"
 lsp-types = { version = "0.97", features = ["proposed"] }
 russh = "0.63"
 # Agent registry checksums (acp_registry), backup compression (backup).
@@ -47,12 +53,11 @@ k8s-openapi = { version = "0.23", features = ["latest"] }
 thiserror = "1"
 base64 = "0.22"
 
-# Local patch of gpui-component 0.6.6: Zed-style LSP completion rows
-# (kind glyph, kind-colored label, bold match, non-italic detail).
+# Headless windows, to test the components of src/ui.
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.6", features = ["test-support"] }
+
 [patch.crates-io]
-gpui-component = { path = "vendor/gpui-component" }
-# Inline Markdown code at the text size (see vendor/gpui-base, "Thumbi patch").
-gpui-base = { path = "vendor/gpui-base" }
 # Don't swap a closing window's content view back to its original class under
 # AppKit's KVO; it aborted on macOS 14 (see vendor/accesskit_macos, "Thumbi patch").
 accesskit_macos = { path = "vendor/accesskit_macos" }

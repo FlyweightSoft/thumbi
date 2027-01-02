@@ -17,15 +17,15 @@ use crate::ui::ButtonPresets as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Root, Sizable as _, TitleBar};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::menu::PopupMenuItem;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::db::{self, SavedConnection, SslMode};
 use crate::engine::Engine;
@@ -850,12 +850,12 @@ impl BackupWindow {
                 window_min_size: Some(size(px(660.), px(380.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| Self::new(mode, preselect, session, window, cx));
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {
@@ -1612,22 +1612,19 @@ impl BackupWindow {
                 for &o in all {
                     let v = view.clone();
                     menu = menu.item(
-                        // Literal flags: no `--` → `—` ligature.
-                        PopupMenuItem::element(move |_, _| {
-                            div().font_features(crate::theme::no_ligatures()).child(o)
-                        })
-                        .checked(picked.iter().any(|p| p == o))
-                        .on_click(move |_, _, cx| {
-                            v.update(cx, |this, cx| {
-                                match this.options.iter().position(|x| x == o) {
-                                    Some(p) => {
-                                        this.options.remove(p);
+                        PopupMenuItem::new(o)
+                            .checked(picked.iter().any(|p| p == o))
+                            .on_click(move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    match this.options.iter().position(|x| x == o) {
+                                        Some(p) => {
+                                            this.options.remove(p);
+                                        }
+                                        None => this.options.push(o.to_string()),
                                     }
-                                    None => this.options.push(o.to_string()),
-                                }
-                                cx.notify();
-                            });
-                        }),
+                                    cx.notify();
+                                });
+                            }),
                     );
                 }
                 menu
@@ -2538,8 +2535,6 @@ impl Render for BackupWindow {
             .size_full()
             .relative()
             .child(self.render_inner(window, cx))
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }

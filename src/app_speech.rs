@@ -285,7 +285,7 @@ impl ThumbiApp {
                         .dropdown_caret(true)
                         .disabled(on || busy)
                         .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.scrollable(true).max_h(px(320.));
+                            menu = menu.max_h(px(320.));
                             for l in &all {
                                 let id = l.id.clone();
                                 let label = match l.here {

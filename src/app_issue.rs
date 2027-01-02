@@ -6,9 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use gpui_kit::component::Selectable as _;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::spinner::Spinner;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::spinner::Spinner;
 use serde::{Deserialize, Serialize};
 
 use super::board_view::{markdown, tag};
@@ -30,7 +29,7 @@ pub(super) struct IssueForm {
     /// What the AI is to write it from.
     ask: Entity<InputState>,
     title: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<InputState>,
     labels: Vec<String>,
     people: Vec<String>,
     /// The board column to put it in, by name.
@@ -136,7 +135,7 @@ impl ThumbiApp {
         });
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            InputState::new(window, cx)
                 .auto_grow(8, 30)
                 .placeholder("What it is about, why, and what counts as done. Markdown works.")
         });
@@ -207,16 +206,12 @@ impl ThumbiApp {
             .unwrap_or_default()
     }
 
-    /// The workspace the form is of, and the login it is made with.
+    /// The workspace the form is of, whose account it is made with.
     fn issue_source(&self) -> Option<Source> {
         let form = self.issue.as_ref()?;
         let w = self.workspaces.iter().find(|w| w.id == form.workspace)?;
-        let profile = (w.board.as_ref().map(|b| b.profile.clone()))
-            .or_else(|| w.github.profile.clone())
-            .unwrap_or_default();
         Some(Source {
             workspace: w.clone(),
-            profile,
         })
     }
 
@@ -802,7 +797,7 @@ impl ThumbiApp {
             .label(if label { "Labels…" } else { "Assign…" })
             .disabled(names.is_empty())
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.max_h(px(360.)).scrollable(true);
+                menu = menu.max_h(px(360.));
                 for name in &names {
                     let pick = name.clone();
                     menu = menu.item(
@@ -903,7 +898,7 @@ impl ThumbiApp {
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(zrem(13.))
-                .child(Textarea::new(&form.body).appearance(false).bordered(false)),
+                .child(Input::new(&form.body).bare()),
         };
 
         let creating = form.creating;

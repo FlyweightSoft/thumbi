@@ -2,10 +2,10 @@
 //! index_algorithm, is_unique): ten rows tall, scrolls with the wheel and
 //! keeps the highlighted entry in view through its `ScrollHandle`.
 
-use gpui_kit::component::table::{TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::table::{TableDelegate, TableState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 const SHOWN: f32 = 10.;
 
@@ -24,7 +24,7 @@ pub fn list<D: TableDelegate + 'static>(
         t.muted_foreground,
         t.popover,
         t.border,
-        t.tokens.table_active,
+        t.table_active,
     );
     let rows = div()
         .id("combo-list")

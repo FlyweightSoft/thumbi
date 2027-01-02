@@ -7,9 +7,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::menu::PopupMenu;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::editor::{Editor, EditorState};
+use crate::ui::input::InputEvent;
+use crate::ui::menu::PopupMenu;
 
 use super::*;
 use crate::workspaces::Workspace;
@@ -239,27 +240,6 @@ impl ThumbiApp {
             variables,
             folder,
             command,
-        };
-        let local = self.local_view(cx);
-        local.update(cx, |view, cx| view.open(start, cx));
-        self.show_local(cx);
-    }
-
-    /// A command in a terminal with no profile: this computer's own
-    /// logins, as any terminal has them.
-    pub(super) fn run_on_this_mac(
-        &mut self,
-        workspace: &str,
-        title: String,
-        command: String,
-        cx: &mut Context<Self>,
-    ) {
-        let start = crate::local::Start {
-            title: format!("{workspace} · {title}"),
-            production: false,
-            variables: Vec::new(),
-            folder: dirs::home_dir(),
-            command: Some(command),
         };
         let local = self.local_view(cx);
         local.update(cx, |view, cx| view.open(start, cx));
@@ -1579,7 +1559,7 @@ impl ThumbiApp {
                     .border_color(border)
                     .rounded(crate::theme::RADIUS_SM)
                     .overflow_hidden()
-                    .child(Editor::new(&edit.variables).bordered(false).h_full()),
+                    .child(Editor::new(&edit.variables)),
             );
         }
         let rows = env::origins(&edit.private, &edit.names(cx), &edit.shared);

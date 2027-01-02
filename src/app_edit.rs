@@ -2,12 +2,12 @@
 //! Data/Structure switch, filter bar, pending sidebar drops/renames, Delete
 //! key and the ⌘S save that commits everything in one transaction.
 
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{Select, SelectEvent};
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
+use crate::ui::select::{Chosen, Select};
 
 use super::*;
 
@@ -28,7 +28,7 @@ pub(super) fn tip(
     keys: &'static str,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |w, cx| {
-        gpui_kit::component::tooltip::Tooltip::new(text)
+        crate::ui::tooltip::Tooltip::new(text)
             .key_binding(crate::kbd::tip(keys))
             .build(w, cx)
     }
@@ -388,10 +388,8 @@ impl ThumbiApp {
         let col_sub = cx.subscribe_here(
             &row.column_select,
             window,
-            move |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(Some(v)) = ev else {
-                    return;
-                };
+            move |this, _, ev: &Chosen, window, cx| {
+                let Chosen(v) = ev;
                 if let Some(tab) = this.grid_tab_mut(ix)
                     && let Some(r) = tab
                         .filters
@@ -409,10 +407,8 @@ impl ThumbiApp {
         let op_sub = cx.subscribe_here(
             &row.op_select,
             window,
-            move |this, _, ev: &SelectEvent<Vec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(Some(v)) = ev else {
-                    return;
-                };
+            move |this, _, ev: &Chosen, window, cx| {
+                let Chosen(v) = ev;
                 if let Some(tab) = this.grid_tab_mut(ix)
                     && let Some(r) = tab
                         .filters
@@ -686,7 +682,7 @@ impl ThumbiApp {
         {
             row.column = Some(col_ix);
             row.op = op;
-            row.sync_pickers(&columns, window, cx);
+            row.sync_pickers(&columns, cx);
             let input = row.value.clone();
             input.update(cx, |s, cx| s.set_value(value, window, cx));
         }
@@ -1492,7 +1488,7 @@ impl ThumbiApp {
                         .and_then(|t| t.filters.rows.get(r))
                         .map(|r| r.column_select.clone())
                 {
-                    sel.update(cx, |s, cx| s.open_menu(w, cx));
+                    sel.update(cx, |s, cx| s.open(w, cx));
                 }
             }))
             .on_action(cx.listener(move |this, _: &FilterOperators, w, cx| {
@@ -1502,7 +1498,7 @@ impl ThumbiApp {
                         .and_then(|t| t.filters.rows.get(r))
                         .map(|r| r.op_select.clone())
                 {
-                    sel.update(cx, |s, cx| s.open_menu(w, cx));
+                    sel.update(cx, |s, cx| s.open(w, cx));
                 }
             }))
             .on_action(cx.listener(move |this, _: &FilterToggle, w, cx| {
@@ -1529,10 +1525,10 @@ impl ThumbiApp {
             .py_1()
             .border_b_1()
             .border_color(border)
-            .bg(t.colors.title_bar);
+            .bg(t.title_bar);
         for (row_ix, row) in tab.filters.rows.iter().enumerate() {
-            let column_menu = Select::new(&row.column_select).small().menu_width(px(240.));
-            let op_menu = Select::new(&row.op_select).small().menu_width(px(160.));
+            let column_menu = Select::new(&row.column_select).small().list_width(px(240.));
+            let op_menu = Select::new(&row.op_select).small().list_width(px(160.));
             let enabled = row.enabled;
             bar = bar.child(
                 div()
@@ -1858,50 +1854,50 @@ impl ThumbiApp {
             .when(view == TabView::Data, |this| {
                 let t = cx.theme();
                 let (fg, muted) = (t.foreground, t.muted_foreground);
-                let settings = Popover::new("page-settings")
-                    .anchor(gpui_kit::Anchor::BottomRight)
-                    .trigger(
-                        Button::new("page-settings-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::SlidersHorizontal).size(px(14.)))
-                            .tooltip("Limit / offset"),
-                    )
-                    .content(move |_, _, _| {
-                        let (l, o) = (limit_in.clone(), offset_in.clone());
-                        let row = |label: &'static str, input: &Entity<InputState>| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().w(px(48.)).text_sm().text_color(fg).child(label))
-                                .child(div().w(px(140.)).child(Input::new(input).small()))
-                        };
+                let settings = Popover::new(
+                    "page-settings",
+                    Button::new("page-settings-btn")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::SlidersHorizontal).size(px(14.)))
+                        .tooltip("Limit / offset"),
+                )
+                .side(Side::Above { end: true })
+                .content(move |_, _| {
+                    let (l, o) = (limit_in.clone(), offset_in.clone());
+                    let row = |label: &'static str, input: &Entity<InputState>| {
                         div()
                             .flex()
-                            .flex_col()
+                            .items_center()
                             .gap_2()
-                            .p_1()
-                            .child(row("Limit", &l))
-                            .child(row("Offset", &o))
-                            .child(
-                                Button::new("page-go")
-                                    .label("Go")
-                                    .small()
-                                    .w_full()
-                                    .on_click(move |_, window, cx| {
-                                        with_app(app_of(window, cx), cx, |this, cx| {
-                                            this.apply_page_inputs(ix, cx)
-                                        });
-                                    }),
-                            )
-                            .child(div().text_caption().text_color(muted).child(
-                                crate::kbd::rich_colored(
-                                    "[cmd-left] / [cmd-right] previous / next page",
-                                    muted,
-                                ),
-                            ))
-                    });
+                            .child(div().w(px(48.)).text_sm().text_color(fg).child(label))
+                            .child(div().w(px(140.)).child(Input::new(input).small()))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_1()
+                        .child(row("Limit", &l))
+                        .child(row("Offset", &o))
+                        .child(
+                            Button::new("page-go")
+                                .label("Go")
+                                .small()
+                                .w_full()
+                                .on_click(move |_, window, cx| {
+                                    with_app(app_of(window, cx), cx, |this, cx| {
+                                        this.apply_page_inputs(ix, cx)
+                                    });
+                                }),
+                        )
+                        .child(div().text_caption().text_color(muted).child(
+                            crate::kbd::rich_colored(
+                                "[cmd-left] / [cmd-right] previous / next page",
+                                muted,
+                            ),
+                        ))
+                });
                 this.child(
                     pill_frame("grid-filters", tab.filters.visible, cx)
                         .gap_1p5()
@@ -1924,7 +1920,7 @@ impl ThumbiApp {
                         .child(
                             icon_btn("page-prev", IconName::ChevronLeft, has_prev, cx)
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Previous page")
+                                    crate::ui::tooltip::Tooltip::new("Previous page")
                                         .key_binding(crate::kbd::tip("cmd-left"))
                                         .build(w, cx)
                                 })
@@ -1938,7 +1934,7 @@ impl ThumbiApp {
                         .child(
                             icon_btn("page-next", IconName::ChevronRight, has_next, cx)
                                 .tooltip(|w, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Next page")
+                                    crate::ui::tooltip::Tooltip::new("Next page")
                                         .key_binding(crate::kbd::tip("cmd-right"))
                                         .build(w, cx)
                                 })
@@ -2016,7 +2012,7 @@ impl ThumbiApp {
                 .px_2()
                 .text_caption()
                 .text_color(cx.theme().muted_foreground)
-                .child(Icon::new(IconName::Lock).xsmall())
+                .child(Icon::new(IconName::Lock).size(rems(0.75)))
                 .child(why)
                 .into_any_element(),
         )

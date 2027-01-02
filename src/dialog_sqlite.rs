@@ -1,10 +1,9 @@
 //! SQLite in the connection dialog: the file, chosen or made here.
 
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::Input;
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::input::Input;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use super::ConnDialog;
 use crate::theme::TextCaption as _;

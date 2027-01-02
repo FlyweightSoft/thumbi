@@ -3,18 +3,14 @@
 //! successful connect it hands the pool to the main view and closes itself.
 
 use crate::theme::TextCaption as _;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::Root;
-use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::Input;
+use crate::ui::menu::PopupMenuItem;
+use crate::ui::select::{Chosen, Select, SelectState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -50,17 +46,17 @@ pub struct ConnDialog {
     opened: db::SavedConnection,
     form: ConnectionForm,
     focus: FocusHandle,
-    /// Tag picker (kit Select): "none" + the environment tags.
-    tag_select: Entity<SelectState<Vec<SharedString>>>,
-    ssl_select: Entity<SelectState<Vec<SharedString>>>,
+    /// Tag picker (a select list): "none" + the environment tags.
+    tag_select: Entity<SelectState>,
+    ssl_select: Entity<SelectState>,
     /// Connection-list group ("No group" + existing groups).
-    group_select: Entity<SelectState<Vec<SharedString>>>,
+    group_select: Entity<SelectState>,
     /// New connection: the engine grid is shown first (the form after a pick).
     choosing: bool,
     /// Highlighted engine in the grid.
     picked: crate::engine::Engine,
     /// "Import from URL": the URL field, shown once the button is pressed.
-    url: Option<Entity<gpui_kit::component::input::InputState>>,
+    url: Option<Entity<crate::ui::input::InputState>>,
     /// MongoDB host inputs' change subscriptions, by position.
     mongo_host_subs: Vec<Subscription>,
     /// The last (layout, height) the window was asked to take: asked once,
@@ -85,7 +81,7 @@ fn ssl_label(m: SslMode) -> &'static str {
 /// Width of the right-aligned label column.
 const LABEL_W: f32 = crate::ui::FIELD_LABEL_W;
 const DIALOG_W: f32 = 600.;
-/// Title bar height (the kit's `TITLE_BAR_HEIGHT`).
+/// Title bar height (as in `ui::titlebar`).
 const TITLE_H: f32 = 34.;
 /// Room kept above the buttons for the status line (two lines), so a
 /// "Connecting…" or an error never moves anything.
@@ -205,16 +201,12 @@ impl ConnDialog {
             .and_then(|t| db::ConnTag::ALL.iter().position(|x| *x == t))
             .map(|i| i + 1)
             .unwrap_or(0);
-        let tag_select =
-            cx.new(|cx| SelectState::new(items, Some(IndexPath::new(selected)), window, cx));
-        let sub = cx.subscribe(
-            &tag_select,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                this.form.tag = value.as_deref().and_then(db::ConnTag::from_label);
-                cx.notify();
-            },
-        );
+        let tag_select = cx.new(|cx| SelectState::new(items, Some(selected), cx));
+        let sub = cx.subscribe(&tag_select, |this, _, ev: &Chosen, cx| {
+            let Chosen(value) = ev;
+            this.form.tag = db::ConnTag::from_label(value);
+            cx.notify();
+        });
         // SSL mode.
         let ssl_items: Vec<SharedString> = SslMode::all()
             .iter()
@@ -224,21 +216,17 @@ impl ConnDialog {
             .iter()
             .position(|m| *m == form.ssl)
             .unwrap_or(1);
-        let ssl_select =
-            cx.new(|cx| SelectState::new(ssl_items, Some(IndexPath::new(ssl_ix)), window, cx));
-        let ssl_sub = cx.subscribe(
-            &ssl_select,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                if let Some(m) = SslMode::all()
-                    .into_iter()
-                    .find(|m| value.as_deref() == Some(ssl_label(*m)))
-                {
-                    this.form.ssl = m;
-                }
-                cx.notify();
-            },
-        );
+        let ssl_select = cx.new(|cx| SelectState::new(ssl_items, Some(ssl_ix), cx));
+        let ssl_sub = cx.subscribe(&ssl_select, |this, _, ev: &Chosen, cx| {
+            let Chosen(value) = ev;
+            if let Some(m) = SslMode::all()
+                .into_iter()
+                .find(|m| value.as_ref() == ssl_label(*m))
+            {
+                this.form.ssl = m;
+            }
+            cx.notify();
+        });
         // Group: existing groups (incl. empty ones) + the profile's own.
         let current_group = ConnectionForm::text(&form.folder, cx).trim().to_string();
         let mut groups = db::load_groups();
@@ -254,24 +242,19 @@ impl ConnDialog {
             .iter()
             .position(|g| !current_group.is_empty() && g.as_ref() == current_group)
             .unwrap_or(0);
-        let group_select =
-            cx.new(|cx| SelectState::new(group_items, Some(IndexPath::new(group_ix)), window, cx));
-        let group_sub = cx.subscribe_in(
-            &group_select,
-            window,
-            |this, _, ev: &SelectEvent<Vec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(value) = ev;
-                let v = value
-                    .as_deref()
-                    .filter(|v| *v != NO_GROUP)
-                    .unwrap_or("")
-                    .to_string();
+        let group_select = cx.new(|cx| SelectState::new(group_items, Some(group_ix), cx));
+        let group_sub =
+            cx.subscribe_in(&group_select, window, |this, _, ev: &Chosen, window, cx| {
+                let Chosen(value) = ev;
+                let v = match value.as_ref() {
+                    NO_GROUP => String::new(),
+                    group => group.to_string(),
+                };
                 this.form
                     .folder
                     .update(cx, |s, cx| s.set_value(v, window, cx));
                 cx.notify();
-            },
-        );
+            });
         let choosing = form.editing.is_none() && ConnectionForm::text(&form.name, cx).is_empty();
         let picked = form.engine;
         let mut subs = vec![sub, ssl_sub, group_sub];
@@ -331,7 +314,7 @@ impl ConnDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let set = |e: &Entity<gpui_kit::component::input::InputState>,
+        let set = |e: &Entity<crate::ui::input::InputState>,
                    v: String,
                    window: &mut Window,
                    cx: &mut App| {
@@ -487,7 +470,7 @@ impl ConnDialog {
                 is_resizable: false,
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let initial = conn.clone().unwrap_or_else(Self::blank);
@@ -507,7 +490,7 @@ impl ConnDialog {
                 );
                 let focus = view.read(cx).focus.clone();
                 focus.focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {
@@ -900,7 +883,7 @@ impl ConnDialog {
                 }))
                 // A long error is cut at two lines: the whole of it on hover.
                 .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+                    crate::ui::tooltip::Tooltip::new(full.clone()).build(window, cx)
                 })
                 .child(text)
         });
@@ -1446,12 +1429,8 @@ impl ConnDialog {
     fn render_engine_grid(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::engine::Engine;
         let t = cx.theme();
-        let (fg, muted, border, active) = (
-            t.foreground,
-            t.muted_foreground,
-            t.border,
-            t.tokens.table_active,
-        );
+        let (fg, muted, border, active) =
+            (t.foreground, t.muted_foreground, t.border, t.table_active);
         let tile = |e: Engine| {
             let on = e == self.picked;
             div()
@@ -1541,10 +1520,10 @@ impl ConnDialog {
                     .child(
                         crate::ui::icon_button(
                             "dlg-url-close",
-                            gpui_kit::assets::IconName::Close,
+                            crate::ui::icon::IconName::Close,
                             "Close",
                         )
-                        .with_size(gpui_kit::component::Size::Medium)
+                        .medium()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.url = None;
                             this.form.notice = None;
@@ -1622,7 +1601,7 @@ impl ConnDialog {
             .filter(|t| crate::engine::parse_url(t).is_some())
             .unwrap_or_default();
         let input = cx.new(|cx| {
-            let mut st = gpui_kit::component::input::InputState::new(window, cx)
+            let mut st = crate::ui::input::InputState::new(window, cx)
                 .placeholder("postgresql://user@host:5432/database");
             st.set_value(clip, window, cx);
             st
@@ -1650,7 +1629,7 @@ impl ConnDialog {
         };
         self.url = None;
         self.choose_engine(parsed.engine, window, cx);
-        let set = |e: &Entity<gpui_kit::component::input::InputState>,
+        let set = |e: &Entity<crate::ui::input::InputState>,
                    v: String,
                    window: &mut Window,
                    cx: &mut App| {
@@ -1704,8 +1683,6 @@ impl Render for ConnDialog {
             .size_full()
             .relative()
             .child(self.render_inner(window, cx))
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }

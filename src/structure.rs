@@ -6,15 +6,14 @@
 //! drop (red), "+ Column" appends a new one (green). ⌘S turns every pending
 //! change into `ALTER TABLE` / `COMMENT ON` DDL run in one transaction.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::table::{Column, TableDelegate, TableState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::db::{GridColumnMeta, Stmt};
 use crate::icons::DbIcon;
@@ -23,21 +22,12 @@ use crate::windows::{app_of, with_app};
 /// Structure grid columns.
 const FIELDS: [(&str, f32); 6] = [
     // Narrow enough that Comment is in view without scrolling sideways.
-    ("column_name", 170.),
-    ("data_type", 150.),
-    ("is_nullable", 84.),
-    ("column_default", 160.),
-    ("foreign_key", 170.),
-    ("comment", 226.),
-];
-/// What each column is called on screen (the keys above are the catalog's).
-const LABELS: [&str; 6] = [
-    "Name",
-    "Type",
-    "Nullable",
-    "Default",
-    "Foreign Key",
-    "Comment",
+    ("Name", 170.),
+    ("Type", 150.),
+    ("Nullable", 84.),
+    ("Default", 160.),
+    ("Foreign Key", 170.),
+    ("Comment", 226.),
 ];
 const F_NAME: usize = 0;
 const F_TYPE: usize = 1;
@@ -627,47 +617,7 @@ impl TableDelegate for StructureDelegate {
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         let (name, width) = FIELDS[col_ix];
-        let mut c = Column::new(name, name);
-        // Fixed column order: this delegate keeps its data by position.
-        c.movable = false;
-        // Cells pad themselves (px_2): tints / editors / frames fill edge to edge.
-        c = c.p_0();
-        c.width = px(width);
-        c.resizable = true;
-        c
-    }
-
-    fn render_last_empty_col(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        // No filler column after the last one.
-        div()
-    }
-
-    fn render_th(
-        &mut self,
-        col_ix: usize,
-        _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .px_2()
-            .text_size(px(crate::settings::table_text()))
-            .font_weight(FontWeight::MEDIUM)
-            .font_family(crate::settings::table_font())
-            .text_color(cx.theme().foreground)
-            .child(LABELS[col_ix])
-    }
-
-    fn render_tr(
-        &mut self,
-        row_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        div().id(("struct-row", row_ix))
+        Column::new(name, px(width))
     }
 
     /// Pending colors stay visible on the selected row (a stronger shade).
@@ -722,8 +672,7 @@ impl TableDelegate for StructureDelegate {
                 .child(
                     Input::new(&ed.input)
                         .xsmall()
-                        .appearance(false)
-                        .bordered(false)
+                        .bare()
                         .w_full()
                         .when(col_ix == F_NULLABLE, |i| i.text_align(TextAlign::Center))
                         // Same size as the cell text (the data grid's editor too).
@@ -809,7 +758,7 @@ impl TableDelegate for StructureDelegate {
                 this.child(
                     Icon::new(IconName::ArrowRight)
                         .size(px(11.))
-                        .text_color(t.colors.muted_foreground),
+                        .text_color(t.muted_foreground),
                 )
             })
             .child(
@@ -821,10 +770,10 @@ impl TableDelegate for StructureDelegate {
                     .map(|this| {
                         if empty {
                             this.italic()
-                                .text_color(t.colors.muted_foreground)
+                                .text_color(t.muted_foreground)
                                 .child(placeholder)
                         } else {
-                            this.text_color(t.colors.foreground).child(text)
+                            this.text_color(t.foreground).child(text)
                         }
                     }),
             )
@@ -833,7 +782,7 @@ impl TableDelegate for StructureDelegate {
                     div()
                         .id(("type-combo", row_ix))
                         .flex_none()
-                        .text_color(t.colors.muted_foreground)
+                        .text_color(t.muted_foreground)
                         .child(Icon::new(IconName::ChevronsUpDown).size(px(12.)))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -901,27 +850,12 @@ pub fn new_state(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<TableState<StructureDelegate>> {
-    cx.new(|cx| {
-        TableState::new(delegate, window, cx)
-            .cell_selectable(true)
-            .row_selectable(true)
-            // No whole-column (vertical) selection highlight.
-            .col_selectable(false)
-            .row_header(false)
-            .sortable(false)
-    })
-}
-
-pub fn element(state: &Entity<TableState<StructureDelegate>>) -> DataTable<StructureDelegate> {
-    DataTable::new(state)
-        // The pane frames the grid; no second rounded border inside it.
-        .bordered(false)
-        .stripe(crate::settings::get().grid_stripes)
+    cx.new(|cx| TableState::new(delegate, window, cx))
 }
 
 #[cfg(test)]
 mod tests {
-    // Not `super::*`: gpui_kit's glob exports its own `test` attribute macro.
+    // Not `super::*`: gpui's glob exports its own `test` attribute macro.
     use super::{GridColumnMeta, StructureDelegate};
 
     fn meta(name: &str, ty: &str, pk: bool) -> GridColumnMeta {

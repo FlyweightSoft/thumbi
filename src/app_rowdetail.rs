@@ -7,15 +7,14 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use crate::ui::calendar::{Calendar, Picked};
+use crate::ui::editor::{CompletionProvider, Editor, EditorEvent, EditorState};
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
+use crate::ui::select::{Chosen, Select, SelectState};
 use anyhow::Result;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
-use gpui_kit::component::input::{
-    CompletionProvider, Editor, EditorState, InputEvent, InputState, Rope, Textarea, TextareaState,
-};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
+use lsp_types::{CompletionItem, CompletionItemKind};
 
 use crate::cell_edit::{NULL_LABEL, choices, is_date_type, replace_parts, split_date, split_time};
 
@@ -27,14 +26,14 @@ const DEFAULT_W: f32 = 380.;
 
 pub(super) enum FieldInput {
     Line(Entity<InputState>),
-    Text(Entity<TextareaState>),
+    Text(Entity<InputState>),
     Json(Entity<EditorState>),
     /// bool / enum: the grid's value list (+ NULL when nullable).
-    Choice(Entity<SelectState<Vec<SharedString>>>),
+    Choice(Entity<SelectState>),
     /// date / timestamp: the value plus a calendar (and a time field).
     DateTime {
         input: Entity<InputState>,
-        calendar: Entity<CalendarState>,
+        calendar: Entity<Calendar>,
         time: Option<Entity<InputState>>,
     },
 }
@@ -115,14 +114,12 @@ fn word_before(text: &str, offset: usize) -> String {
 impl CompletionProvider for JsonKeys {
     fn completions(
         &self,
-        text: &Rope,
+        full: &SharedString,
         offset: usize,
-        _trigger: CompletionContext,
         _window: &mut Window,
         _cx: &mut App,
-    ) -> Task<Result<CompletionResponse>> {
-        let full = text.to_string();
-        let prefix = word_before(&full, offset);
+    ) -> Task<Result<Vec<CompletionItem>>> {
+        let prefix = word_before(full, offset);
         // Only inside a string that could be a key (right after a quote).
         let quoted = full[..offset.saturating_sub(prefix.len()).min(full.len())].ends_with('"');
         let items: Vec<CompletionItem> = if quoted {
@@ -142,14 +139,11 @@ impl CompletionProvider for JsonKeys {
         } else {
             Vec::new()
         };
-        Task::ready(Ok(CompletionResponse::Array(items)))
+        Task::ready(Ok(items))
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        new_text
-            .chars()
-            .last()
-            .is_some_and(|c| c == '"' || c.is_alphanumeric() || c == '_')
+    fn is_trigger(&self, c: char) -> bool {
+        c == '"' || c.is_alphanumeric() || c == '_'
     }
 }
 
@@ -244,20 +238,16 @@ impl ThumbiApp {
                 } else {
                     items.iter().position(|i| i.as_ref() == text)
                 };
-                let st =
-                    cx.new(|cx| SelectState::new(items, selected.map(IndexPath::new), window, cx));
-                subs.push(cx.subscribe_here(
-                    &st,
-                    window,
-                    move |this, _, ev: &SelectEvent<Vec<SharedString>>, _, cx| {
-                        let SelectEvent::Confirm(value) = ev;
-                        match value.as_ref().map(|v| v.as_ref()) {
-                            Some(NULL_LABEL) => this.set_detail_null(col, cx),
-                            Some(v) => this.commit_detail_field(col, v.to_string(), cx),
-                            None => {}
+                let st = cx.new(|cx| SelectState::new(items, selected, cx));
+                subs.push(
+                    cx.subscribe_here(&st, window, move |this, _, ev: &Chosen, _, cx| {
+                        let Chosen(value) = ev;
+                        match value.as_ref() {
+                            NULL_LABEL => this.set_detail_null(col, cx),
+                            v => this.commit_detail_field(col, v.to_string(), cx),
                         }
-                    },
-                ));
+                    }),
+                );
                 FieldInput::Choice(st)
             } else if is_date_type(Some(m)) {
                 let with_time = m.pg_type != "date";
@@ -296,23 +286,13 @@ impl ThumbiApp {
                         }
                     },
                 ));
-                let calendar = cx.new(|cx| {
-                    let mut c = CalendarState::new(window, cx);
-                    if let Some(d) = date {
-                        c.set_date(d, window, cx);
-                    }
-                    c
-                });
+                let calendar = cx.new(|cx| Calendar::new(date, cx));
                 // A picked day rewrites the date part (and saves it).
                 let target = input.clone();
                 subs.push(cx.subscribe_here(
                     &calendar,
                     window,
-                    move |this, _, ev: &CalendarEvent, window, cx| {
-                        let CalendarEvent::Selected(Date::Single(Some(d))) = ev else {
-                            return;
-                        };
-                        let d = *d;
+                    move |this, _, &Picked(d): &Picked, window, cx| {
                         let v = replace_parts(&target.read(cx).value(), Some(d), None, with_time);
                         target.update(cx, |st, cx| st.set_value(v.clone(), window, cx));
                         this.commit_detail_field(col, v, cx);
@@ -364,30 +344,26 @@ impl ThumbiApp {
                         .line_number(false)
                         .soft_wrap(true)
                         .default_value(text);
-                    st.lsp_mut().completion_provider =
-                        Some(Rc::new(JsonKeys { keys }) as Rc<dyn CompletionProvider>);
+                    st.set_provider(Rc::new(JsonKeys { keys }));
                     st
                 });
-                subs.push(
-                    cx.subscribe_here(
-                        &e,
-                        window,
-                        move |this, e, ev: &InputEvent, _, cx| match ev {
-                            InputEvent::Blur => {
-                                let text = e.read(cx).text().to_string();
-                                this.commit_detail_field(col, text, cx);
-                            }
-                            InputEvent::Change => {
-                                this.check_json_field(col, &e.read(cx).text().to_string(), cx)
-                            }
-                            _ => {}
-                        },
-                    ),
-                );
+                subs.push(cx.subscribe_here(
+                    &e,
+                    window,
+                    move |this, e, ev: &EditorEvent, _, cx| match ev {
+                        EditorEvent::Blur => {
+                            let text = e.read(cx).text().to_string();
+                            this.commit_detail_field(col, text, cx);
+                        }
+                        EditorEvent::Change => {
+                            this.check_json_field(col, &e.read(cx).text().clone(), cx)
+                        }
+                    },
+                ));
                 FieldInput::Json(e)
             } else if is_long_text(&m.pg_type) {
                 let t = cx.new(|cx| {
-                    let mut st = TextareaState::new(window, cx).auto_grow(4, 14);
+                    let mut st = InputState::new(window, cx).auto_grow(4, 14);
                     st.set_value(text, window, cx);
                     st
                 });
@@ -639,7 +615,7 @@ impl ThumbiApp {
                                 .small()
                                 .font_family(crate::settings::table_font())
                                 .into_any_element(),
-                            FieldInput::Text(i) => Textarea::new(i)
+                            FieldInput::Text(i) => Input::new(i)
                                 .font_family(crate::settings::table_font())
                                 .into_any_element(),
                             FieldInput::Choice(st) => Select::new(st)
@@ -658,18 +634,14 @@ impl ThumbiApp {
                                         ),
                                     )
                                     .child(
-                                        Popover::new(("detail-cal", col))
-                                            .anchor(Anchor::TopRight)
-                                            .trigger(
-                                                crate::ui::icon_button(("detail-cal-btn", col), IconName::Calendar, "Pick a Date"),
-                                            )
-                                            .content(move |_, _, cx| {
+                                        Popover::new(("detail-cal", col), crate::ui::icon_button(("detail-cal-btn", col), IconName::Calendar, "Pick a Date")).side(Side::Below { end: true })
+                                            .content(move |_, cx| {
                                                 let muted = cx.theme().muted_foreground;
                                                 div()
                                                     .flex()
                                                     .flex_col()
                                                     .gap_2()
-                                                    .child(Calendar::new(&cal))
+                                                    .child(cal.clone())
                                                     .when_some(time.clone(), |d, t| {
                                                         d.child(
                                                             div()
@@ -693,7 +665,7 @@ impl ThumbiApp {
                                 .border_1()
                                 .border_color(if f.error.is_some() { t.red } else { border })
                                 .overflow_hidden()
-                                .child(Editor::new(e).bordered(false).h_full())
+                                .child(Editor::new(e))
                                 .into_any_element(),
                         };
                         let json = matches!(f.input, FieldInput::Json(_));
@@ -815,7 +787,7 @@ impl ThumbiApp {
             })
             .child(Icon::new(IconName::PanelRight).size(px(13.)))
             .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Row Detail")
+                crate::ui::tooltip::Tooltip::new("Row Detail")
                     .key_binding(crate::kbd::tip("cmd-shift-j"))
                     .build(window, cx)
             })

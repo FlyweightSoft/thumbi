@@ -2,8 +2,8 @@
 //! (not the native About panel) so Esc and ⌘W close it like Database's other
 //! secondary windows — GPUI's menu shortcuts never reach a native panel.
 
-use gpui_kit::component::{ActiveTheme as _, Root, TitleBar};
-use gpui_kit::*;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 
 use crate::icons::DbIcon;
 
@@ -33,14 +33,14 @@ impl AboutWindow {
                 is_minimizable: false,
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let view = cx.new(|cx| AboutWindow {
                     focus: cx.focus_handle(),
                 });
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

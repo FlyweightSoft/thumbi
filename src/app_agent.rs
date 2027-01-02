@@ -3,12 +3,12 @@
 //! its SQL to the user in a query tab — running it stays with the user.
 //! Child module of `app`.
 
-use gpui_kit::component::Selectable as _;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::popover::Popover;
-use gpui_kit::component::text::TextView;
+use crate::ui::chat::{Chat, ChatState};
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::markdown::MarkdownText;
+use crate::ui::menu::PopupMenu;
+use crate::ui::place::Side;
+use crate::ui::popover::Popover;
 use serde_json::{Value, json};
 
 use super::*;
@@ -37,8 +37,8 @@ pub struct AiPanel {
     pub width: f32,
     pub drag: Option<(f32, f32)>,
     pub thread: Option<Entity<AgentThread>>,
-    scroller: Option<Entity<MessageScrollerState>>,
-    input: Option<Entity<TextareaState>>,
+    scroller: Option<ChatState>,
+    input: Option<Entity<InputState>>,
     pub agents: std::rc::Rc<Vec<AgentSpec>>,
     sessions: Vec<SessionSummary>,
     host: Option<Host>,
@@ -327,7 +327,7 @@ impl ThumbiApp {
         }
         if self.ai.input.is_none() {
             let input = cx.new(|cx| {
-                TextareaState::new(window, cx)
+                InputState::new(window, cx)
                     .auto_grow(2, 10)
                     .submit_on_enter(true)
                     .placeholder("Ask about your data, or for a query…  (/ commands · @ tables)")
@@ -389,7 +389,6 @@ impl ThumbiApp {
         };
         let _ = std::fs::create_dir_all(&cwd);
         let thread = cx.new(|cx| AgentThread::new(spec, mcp, cwd, cx));
-        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let sub = cx.subscribe(&thread, |this, _, ev: &ThreadEvent, cx| match ev {
             ThreadEvent::Changed => this.sync_ai_scroller(cx),
         });
@@ -405,7 +404,7 @@ impl ThumbiApp {
         self.ai._subs.push(sub);
         self.ai._subs.push(obs);
         self.ai.thread = Some(thread);
-        self.ai.scroller = Some(scroller);
+        self.ai.scroller = Some(ChatState::new());
         self.ai.sessions.clear();
     }
 
@@ -414,17 +413,9 @@ impl ThumbiApp {
             return;
         };
         let n = thread.read(cx).entries.len();
-        sc.update(cx, |s, cx| {
-            let have = s.item_count();
-            if n > have {
-                s.append(n - have, cx);
-            } else if n < have {
-                s.reset(n, cx);
-            }
-            // Streaming grows the last rows only (a tool call can update a
-            // few rows back): remeasure those, not the whole transcript.
-            s.remeasure_items(n.saturating_sub(4)..n, cx);
-        });
+        // Streaming grows the last rows only (a tool call can update a few
+        // rows back): measure those again, not the whole transcript.
+        sc.update(n, n.saturating_sub(4));
         cx.notify();
     }
 
@@ -511,6 +502,7 @@ impl ThumbiApp {
         };
         div()
             .id("bar-ai")
+            .occlude()
             .h(px(26.))
             .px(px(8.))
             .flex()
@@ -528,9 +520,7 @@ impl ThumbiApp {
             )
             .child("AI")
             .children(dot.map(|c| div().size(px(7.)).rounded_full().bg(c)))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-            })
+            .tooltip(move |window, cx| crate::ui::tooltip::Tooltip::new(tip).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.open_ai_signin(window, cx)))
             .into_any_element()
     }
@@ -570,11 +560,7 @@ impl ThumbiApp {
                 .unwrap_or_else(|| "Choose an Agent".into()),
         )
         .dropdown_menu(move |menu, _, _| {
-            agent_choices(
-                menu.max_h(px(420.)).scrollable(true).min_w(px(240.)),
-                &agents,
-                &cur_id,
-            )
+            agent_choices(menu.max_h(px(420.)).min_w(px(240.)), &agents, &cur_id)
         });
         let line = |icon: IconName, color: Hsla, text: String| {
             div()
@@ -595,7 +581,7 @@ impl ThumbiApp {
                 .gap_2()
                 .text_size(zrem(13.))
                 .text_color(muted)
-                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                .child(crate::ui::spinner::Spinner::new().xsmall())
                 .child(if msg.is_empty() {
                     "Starting…".to_string()
                 } else {
@@ -848,6 +834,10 @@ impl ThumbiApp {
             return;
         }
         input.update(cx, |i, cx| i.set_value("", window, cx));
+        // (Scrolled up or not, you want to see your question answered.)
+        if let Some(scroller) = &self.ai.scroller {
+            scroller.to_end();
+        }
         let mut context = self.ai_context(cx);
         let labels: Vec<String> = attachments.iter().map(|a| a.label.clone()).collect();
         for (i, a) in attachments.iter().enumerate() {
@@ -1205,7 +1195,7 @@ impl ThumbiApp {
             // The sparkles fill their box: a size down to match the others.
             .child(Icon::new(IconName::Sparkles).size(px(11.)))
             .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("AI Chat")
+                crate::ui::tooltip::Tooltip::new("AI Chat")
                     .key_binding(crate::kbd::tip("cmd-l"))
                     .build(window, cx)
             })
@@ -1248,7 +1238,7 @@ impl ThumbiApp {
             .icon(IconName::Plus)
             .tooltip("New Chat")
             .dropdown_menu(move |mut menu: PopupMenu, _, _| {
-                menu = menu.max_h(px(460.)).scrollable(true).min_w(px(240.));
+                menu = menu.max_h(px(460.)).min_w(px(240.));
                 let cur = current_spec.clone();
                 menu = menu.item(
                     PopupMenuItem::new(format!("New Chat with {}", cur.name))
@@ -1314,7 +1304,7 @@ impl ThumbiApp {
                 Button::new("ai-history")
                     .ghost()
                     .xsmall()
-                    .icon(Icon::default().data(include_bytes!("../assets/icons/ui/history.svg")))
+                    .icon(Icon::svg(include_bytes!("../assets/icons/ui/history.svg")))
                     .selected(history_on)
                     .tooltip("Chat History")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1493,13 +1483,7 @@ impl ThumbiApp {
             _ => {
                 let Some(sc) = self.ai.scroller.clone() else { return div().into_any_element() };
                 let th = thread_e.clone();
-                MessageScroller::new("ai-messages", sc, move |ix, window, cx| render_entry(&th, ix, window, cx))
-                    .jump_button(true)
-                    .with_content_style(StyleRefinement::default().py(px(10.)))
-                    // Rows space themselves (tight between tool calls).
-                    .with_row_style(StyleRefinement::default().pb(px(0.)))
-                    .size_full()
-                    .into_any_element()
+                Chat::new(&sc, move |ix, window, cx| render_entry(&th, ix, window, cx)).into_any_element()
             }
         }
         };
@@ -1619,7 +1603,7 @@ impl ThumbiApp {
                         .flex()
                         .gap_2()
                         .text_size(px(crate::settings::ui_text()))
-                        .when(i == pick, |d| d.bg(t.tokens.table_active))
+                        .when(i == pick, |d| d.bg(t.table_active))
                         .hover(|d| d.bg(muted.opacity(0.12)))
                         .child(
                             div()
@@ -1727,12 +1711,10 @@ impl ThumbiApp {
                         .map(|(_, p)| p.clone());
                     let is_open = open.is_some();
                     let (oid, opts, cur) = (id.clone(), options.clone(), current.clone());
-                    let btn = Popover::new(("ai-opt-pop", i))
-                        .anchor(Anchor::BottomLeft)
-                        .open(is_open)
-                        .on_open_change(move |open, window, cx| {
+                    let btn = Popover::new(("ai-opt-pop", i), trigger)
+                        .side(Side::Above { end: false })
+                        .open(is_open, move |open, window, cx| {
                             let (oid, opts, cur) = (oid.clone(), opts.clone(), cur.clone());
-                            let open = *open;
                             with_app(app_of(window, cx), cx, |app, cx| {
                                 if open {
                                     app.open_option_picker(oid, opts, cur, window, cx);
@@ -1742,8 +1724,7 @@ impl ThumbiApp {
                                 }
                             });
                         })
-                        .trigger(trigger)
-                        .content(move |_, _, _| match &open {
+                        .content(move |_, _| match &open {
                             Some(p) => p.clone().into_any_element(),
                             None => div().into_any_element(),
                         })
@@ -1799,11 +1780,11 @@ impl ThumbiApp {
                 .gap_2()
                 .text_caption()
                 .text_color(muted)
-                .child(
-                    gpui_kit::component::shimmer::ShimmerText::new("Working…")
-                        .id("ai-working")
-                        .highlight_color(fg),
-                )
+                .child(crate::ui::shimmer::Shimmer::new(
+                    "ai-working",
+                    "Working…",
+                    fg,
+                ))
         });
         let composer = self.ai.input.clone().map(|input| {
             div()
@@ -1813,7 +1794,7 @@ impl ThumbiApp {
                 .rounded(crate::theme::RADIUS_LG)
                 .border_1()
                 .border_color(border)
-                .bg(t.colors.input.opacity(0.3))
+                .bg(t.input.opacity(0.3))
                 .key_context("AiComposer")
                 .on_action(cx.listener(|this, _: &AiPickUp, _, cx| this.ai_pick_move(-1, cx)))
                 .on_action(cx.listener(|this, _: &AiPickDown, _, cx| this.ai_pick_move(1, cx)))
@@ -1873,12 +1854,7 @@ impl ThumbiApp {
                         }),
                     ))
                 })
-                .child(
-                    div()
-                        .px_1()
-                        .pt_1()
-                        .child(Textarea::new(&input).appearance(false).bordered(false)),
-                )
+                .child(div().px_1().pt_1().child(Input::new(&input).bare()))
                 .child(
                     div()
                         .flex()
@@ -2010,7 +1986,7 @@ fn agent_icon(spec: &AgentSpec) -> Icon {
         }
     };
     match bytes {
-        Some(b) => Icon::default().data(&b),
+        Some(b) => Icon::svg(b.to_vec()),
         None => Icon::new(IconName::Bot),
     }
 }
@@ -2097,36 +2073,25 @@ fn render_entry(
             .into_any_element(),
         Entry::Agent { md, .. } => row
             .text_size(ui)
-            .child(
-                TextView::new(md)
-                    .selectable(true)
-                    .stream_fade(true)
-                    .style(text_style(&t))
-                    .code_block_actions(|code, _, _| {
-                        let sql = code.code().to_string();
-                        let is_sql = code.lang().is_none_or(|l| {
-                            let l = l.to_lowercase();
-                            l == "sql" || l == "postgresql" || l == "pgsql" || l == "psql"
-                        });
-                        div().when(is_sql, move |d| {
-                            d.child(
-                                Button::new("code-open-tab")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::ArrowUpRight)
-                                    .tooltip("Open in a query tab")
-                                    .on_click(move |_, window, cx| {
-                                        let sql = sql.clone();
-                                        with_app(app_of(window, cx), cx, |app, cx| {
-                                            if app.pool.is_some() {
-                                                app.open_sql_tab_with(Some(sql), window, cx);
-                                            }
-                                        });
-                                    }),
-                            )
+            .child(MarkdownText::new(md).fade().code_action(|lang, code| {
+                let sql = code.to_string();
+                lang.is_none_or(crate::ui::code::is_sql).then(|| {
+                    Button::new("code-open-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::ArrowUpRight)
+                        .tooltip("Open in a query tab")
+                        .on_click(move |_, window, cx| {
+                            let sql = sql.clone();
+                            with_app(app_of(window, cx), cx, |app, cx| {
+                                if app.pool.is_some() {
+                                    app.open_sql_tab_with(Some(sql), window, cx);
+                                }
+                            });
                         })
-                    }),
-            )
+                        .into_any_element()
+                })
+            }))
             .into_any_element(),
         Entry::Thought { md, expanded } => {
             let expanded = *expanded;
@@ -2151,9 +2116,7 @@ fn render_entry(
                     )
                     .child(Icon::new(IconName::Brain).size(px(12.)))
                     .child(if thinking {
-                        gpui_kit::component::shimmer::ShimmerText::new("Thinking")
-                            .id(("ai-thinking", ix))
-                            .highlight_color(fg)
+                        crate::ui::shimmer::Shimmer::new(("ai-thinking", ix), "Thinking", fg)
                             .into_any_element()
                     } else {
                         "Thought".into_any_element()
@@ -2169,7 +2132,7 @@ fn render_entry(
                         .border_color(border)
                         .text_caption()
                         .text_color(muted)
-                        .child(TextView::new(md).selectable(true).style(text_style(&t))),
+                        .child(MarkdownText::new(md)),
                 )
             })
             .into_any_element()
@@ -2225,7 +2188,7 @@ fn render_entry(
                             div()
                                 .text_caption()
                                 .text_color(muted)
-                                .child(TextView::new(md).selectable(true))
+                                .child(MarkdownText::new(md))
                                 .into_any_element(),
                         ),
                         ToolContent::Diff { path, old, new } => {
@@ -2397,16 +2360,6 @@ impl Palette {
     }
 }
 
-/// Chat Markdown: inline code on a quiet chip instead of the accent.
-fn text_style(t: &Palette) -> gpui_kit::component::text::TextViewStyle {
-    gpui_kit::component::text::TextViewStyle::default()
-        .paragraph_gap(rems(0.6))
-        .inline_code(HighlightStyle {
-            background_color: Some(t.muted_foreground.opacity(0.14)),
-            ..Default::default()
-        })
-}
-
 fn code_box(text: &str, t: &Palette) -> AnyElement {
     div()
         .rounded(crate::theme::RADIUS_MD)
@@ -2543,7 +2496,7 @@ impl Render for OptionPicker {
                             .items_center()
                             .gap_2()
                             .text_size(px(crate::settings::ui_text()))
-                            .when(r == p.pick, |d| d.bg(t.tokens.table_active))
+                            .when(r == p.pick, |d| d.bg(t.table_active))
                             .hover(|d| d.bg(muted.opacity(0.12)))
                             .child(div().w(px(12.)).flex_none().when(selected, |d| {
                                 d.child(Icon::new(IconName::Check).size(px(12.)).text_color(fg))

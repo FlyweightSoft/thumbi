@@ -11,7 +11,7 @@
 //!
 //! [`Driver::edits_documents`]: crate::drivers::Driver::edits_documents
 
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use crate::ui::editor::{Editor, EditorEvent, EditorState};
 
 use crate::drivers::WindowReq;
 use crate::engine::Engine;
@@ -131,8 +131,8 @@ impl ThumbiApp {
                     st.set_readonly(true, cx);
                     st
                 });
-                cx.subscribe(&editor, move |this, _, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::Change) {
+                cx.subscribe(&editor, move |this, _, ev: &EditorEvent, cx| {
+                    if matches!(ev, EditorEvent::Change) {
                         this.docs_changed(state, cx);
                     }
                 })
@@ -360,12 +360,7 @@ impl ThumbiApp {
     /// The JSON view of a tab, when that is what it shows.
     pub(super) fn render_docs(&self, g: &DataTab) -> Option<AnyElement> {
         let editor = g.json.as_ref().filter(|_| g.as_json)?;
-        Some(
-            Editor::new(editor)
-                .bordered(false)
-                .h_full()
-                .into_any_element(),
-        )
+        Some(Editor::new(editor).into_any_element())
     }
 
     /// Table | JSON, beside the bottom bar's view switch.

@@ -7,11 +7,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::spinner::Spinner;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::{Input, InputState};
+use crate::ui::spinner::Spinner;
 
-use super::pulls_view::{count_of, login_of};
+use super::pulls_view::count_of;
 use super::*;
 use crate::github::Source;
 use crate::github::checkout::{self, Branch};
@@ -54,7 +54,7 @@ pub(super) struct CommitForm {
     seen: HashSet<String>,
     /// The file whose lines are shown.
     shown: Option<Shown>,
-    message: Entity<TextareaState>,
+    message: Entity<InputState>,
     /// The AI was asked, so its chat is beside the page.
     with_ai: bool,
     busy: bool,
@@ -110,7 +110,7 @@ impl ThumbiApp {
             return;
         };
         let message = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            InputState::new(window, cx)
                 .auto_grow(2, 8)
                 .placeholder("What this commit does")
         });
@@ -383,10 +383,7 @@ impl ThumbiApp {
         if ask.is_empty() {
             return;
         }
-        let source = Source {
-            profile: login_of(&w),
-            workspace: w,
-        };
+        let source = Source { workspace: w };
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let found = cx
                 .background_executor()
@@ -586,11 +583,7 @@ impl ThumbiApp {
                         .bg(background)
                         .px(px(8.))
                         .py(px(4.))
-                        .child(
-                            Textarea::new(&form.message)
-                                .appearance(false)
-                                .bordered(false),
-                        ),
+                        .child(Input::new(&form.message).bare()),
                 )
                 .children(form.why.as_ref().map(|why| {
                     div()

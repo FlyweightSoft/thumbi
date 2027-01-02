@@ -13,16 +13,63 @@
 //!   icon-only ones [`icon_button`];
 //! - sizes are [`zrem`], so they follow the Interface Size setting.
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Icon, Sizable as _, TitleBar};
-use gpui_kit::*;
+pub mod button;
+pub mod calendar;
+pub mod chat;
+pub mod checkbox;
+pub mod code;
+pub mod command;
+pub mod editor;
+pub mod fold;
+pub mod frame;
+pub mod icon;
+pub mod input;
+pub mod keycap;
+mod look;
+pub mod markdown;
+pub mod menu;
+pub mod place;
+pub mod popover;
+pub mod scrollbar;
+pub mod select;
+pub mod settings;
+pub mod shimmer;
+pub mod spinner;
+pub mod split;
+pub mod switch;
+pub mod table;
+pub mod tabs;
+#[cfg(test)]
+pub(crate) mod testing;
+pub mod theme;
+pub mod titlebar;
+pub mod toast;
+pub mod tooltip;
 
-use gpui_kit::prelude::FluentBuilder as _;
+use self::input::{Input, InputState};
+use self::titlebar::TitleBar;
+use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
+
+use gpui::prelude::FluentBuilder as _;
 
 use crate::theme::{RADIUS_LG, RADIUS_MD};
+
+/// The keys of windows, menus, popovers, select lists, the palette, formatted text and
+/// tables. After every other binding: of two that fit, GPUI takes the later one.
+pub fn bind_keys(cx: &mut App) {
+    frame::bind_keys(cx);
+    menu::bind_keys(cx);
+    popover::bind_keys(cx);
+    select::bind_keys(cx);
+    command::bind_keys(cx);
+    editor::bind_keys(cx);
+    markdown::bind_keys(cx);
+    table::bind_keys(cx);
+}
 
 /// The app's own colour, washed over headers that belong to no connection.
 pub const APP_TINT: u32 = 0x4F7CF7;
@@ -72,7 +119,7 @@ pub fn window_title_bar(title: impl Into<SharedString>, cx: &App) -> TitleBar {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.into()),
         )
-        // (Balances the traffic lights, so the title is truly centred.)
+        // (Balances the traffic lights, so that the title is centred.)
         .child(div().w(px(60.)))
 }
 
@@ -217,7 +264,7 @@ mod sheet_drag {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    use gpui_kit::{Pixels, Point, Size, WindowId, point, px};
+    use gpui::{Pixels, Point, Size, WindowId, point, px};
 
     #[derive(Default)]
     struct Drag {
@@ -287,7 +334,7 @@ mod sheet_drag {
 }
 
 /// A main window is about to be drawn: the sheets in it are that window's.
-pub fn drawing(window: &gpui_kit::Window) {
+pub fn drawing(window: &gpui::Window) {
     sheet_drag::drawing(window.window_handle().window_id());
 }
 
@@ -398,16 +445,16 @@ pub fn sheet_grip(cx: &App) -> Div {
 /// system set to reduce motion shows the sheet at once.
 pub trait SheetIn: Sized {
     /// Put this last on the sheet's backdrop; `id` names the animation.
-    fn sheet_in(self, id: &'static str) -> gpui_kit::AnimationElement<Self>;
+    fn sheet_in(self, id: &'static str) -> gpui::AnimationElement<Self>;
 }
 
-impl SheetIn for gpui_kit::Stateful<Div> {
-    fn sheet_in(self, id: &'static str) -> gpui_kit::AnimationElement<Self> {
-        use gpui_kit::AnimationExt as _;
+impl SheetIn for gpui::Stateful<Div> {
+    fn sheet_in(self, id: &'static str) -> gpui::AnimationElement<Self> {
+        use gpui::AnimationExt as _;
         self.with_animation(
             id,
-            gpui_kit::Animation::new(std::time::Duration::from_millis(180))
-                .with_easing(gpui_kit::ease_out_quint()),
+            gpui::Animation::new(std::time::Duration::from_millis(180))
+                .with_easing(gpui::ease_out_quint()),
             // (48 is the backdrop's own top inset: the card ends there.)
             |sheet, t| {
                 // A sheet that is just arriving opens in its own place,
@@ -618,13 +665,11 @@ pub trait ButtonPresets: Sized {
 
 impl ButtonPresets for Button {
     fn footer(self) -> Self {
-        self.with_size(gpui_kit::component::Size::Medium)
-            .px_3()
-            .min_w(px(64.))
+        self.medium().px_3().min_w(px(64.))
     }
 
     fn beside_field(self) -> Self {
-        self.with_size(gpui_kit::component::Size::Medium).px_3()
+        self.medium().px_3()
     }
 
     fn toolbar(self) -> Self {
@@ -652,7 +697,7 @@ impl ButtonPresets for Button {
 pub fn select_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     // (The height of the text boxes it sits among.)
     Button::new(id)
-        .with_size(gpui_kit::component::Size::Medium)
+        .medium()
         .outline()
         .w_full()
         .justify_between()

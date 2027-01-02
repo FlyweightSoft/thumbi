@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::console::{self, HistoryItem, Source};
@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// the next render (the line count is only known there).
 #[derive(Default)]
 pub struct ConsoleScroll {
-    pub handle: gpui_kit::UniformListScrollHandle,
+    pub handle: gpui::UniformListScrollHandle,
     pub stick: std::cell::Cell<bool>,
 }
 
@@ -37,12 +37,8 @@ impl BottomPanel {
     /// Same glyphs as the status-bar buttons.
     pub fn icon(self) -> Icon {
         match self {
-            BottomPanel::Console => {
-                Icon::default().data(include_bytes!("../assets/icons/ui/console.svg"))
-            }
-            BottomPanel::History => {
-                Icon::default().data(include_bytes!("../assets/icons/ui/history.svg"))
-            }
+            BottomPanel::Console => Icon::svg(include_bytes!("../assets/icons/ui/console.svg")),
+            BottomPanel::History => Icon::svg(include_bytes!("../assets/icons/ui/history.svg")),
             BottomPanel::Problems => Icon::new(IconName::TriangleAlert),
         }
     }
@@ -295,7 +291,7 @@ impl ThumbiApp {
                                 .hover(|d| d.text_color(fg).bg(muted.opacity(0.12)))
                                 .child(Icon::new(IconName::Play).size(px(11.)))
                                 .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Run in New Tab")
+                                    crate::ui::tooltip::Tooltip::new("Run in New Tab")
                                         .build(window, cx)
                                 })
                                 .on_click(move |_, window, cx| {
@@ -603,7 +599,7 @@ impl ThumbiApp {
         if self.console_scroll.stick.replace(false) {
             self.console_scroll
                 .handle
-                .scroll_to_item(lines.len() - 1, gpui_kit::ScrollStrategy::Bottom);
+                .scroll_to_item(lines.len() - 1, gpui::ScrollStrategy::Bottom);
         }
         let (size, font) = (
             crate::settings::table_text() - 1.,
@@ -816,13 +812,8 @@ impl ThumbiApp {
     ) {
         self.activate_tab(tab_ix, cx);
         if let Some(WorkspaceTab::Sql(s)) = self.tabs.get(tab_ix) {
-            s.editor.update(cx, |st, cx| {
-                st.set_cursor_position(
-                    gpui_kit::component::input::Position::new(pos.line, pos.character),
-                    window,
-                    cx,
-                )
-            });
+            s.editor
+                .update(cx, |st, cx| st.set_cursor_position(pos, window, cx));
         }
     }
 
@@ -858,9 +849,7 @@ impl ThumbiApp {
             .hover(|d| d.bg(muted.opacity(0.12)).text_color(fg))
             .child(count(IconName::CircleX, errors, red))
             .child(count(IconName::TriangleAlert, warnings, yellow))
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Problems").build(window, cx)
-            })
+            .tooltip(|window, cx| crate::ui::tooltip::Tooltip::new("Problems").build(window, cx))
             .on_click(
                 cx.listener(|this, _, _, cx| this.toggle_bottom_panel(BottomPanel::Problems, cx)),
             )
@@ -907,7 +896,7 @@ impl ThumbiApp {
             })
             .child(icon)
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip)
+                crate::ui::tooltip::Tooltip::new(tip)
                     .key_binding(crate::kbd::tip(keys))
                     .build(window, cx)
             })

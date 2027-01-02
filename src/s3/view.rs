@@ -28,16 +28,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::ui::button::Button;
+use crate::ui::editor::{Editor, EditorState};
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use crate::ui::split::{Split, SplitState};
+use crate::ui::theme::ActiveTheme as _;
 use gpui::prelude::FluentBuilder as _;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, ResizableState, Selectable as _, Sizable as _,
-    h_resizable, resizable_panel,
-};
-use gpui_kit::*;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 
@@ -144,7 +144,7 @@ struct Preview {
 pub struct StoreView {
     store: Arc<Store>,
     /// Where the line between the list and the preview pane was dragged.
-    preview_split: Entity<ResizableState>,
+    preview_split: Entity<SplitState>,
     /// The saved connection it was opened with.
     conn: crate::db::SavedConnection,
     /// The buckets, as last listed (made and deleted ones included).
@@ -308,7 +308,7 @@ impl StoreView {
             filter: String::new(),
             search: None,
             preview_open: true,
-            preview_split: cx.new(|_| ResizableState::default()),
+            preview_split: cx.new(|_| SplitState::default()),
             viewer: false,
             preview: None,
             jobs: Vec::new(),
@@ -1516,7 +1516,7 @@ impl StoreView {
             .dropdown_caret(true)
             .tooltip("Bucket")
             .dropdown_menu(move |menu, window, cx| {
-                let mut menu = menu.scrollable(true).max_h(px(420.));
+                let mut menu = menu.max_h(px(420.));
                 for name in &buckets {
                     let (this, name) = (this.clone(), name.clone());
                     menu = menu.item(
@@ -2275,12 +2275,8 @@ impl StoreView {
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
-        let (fg, muted, active, accent) = (
-            t.foreground,
-            t.muted_foreground,
-            t.tokens.table_active,
-            t.accent,
-        );
+        let (fg, muted, active, accent) =
+            (t.foreground, t.muted_foreground, t.table_active, t.accent);
         let Some(entry) = self.rows.get(ix) else {
             return div().h(px(crate::settings::row_h())).into_any_element();
         };
@@ -2716,12 +2712,7 @@ impl StoreView {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(Editor::new(editor).bordered(false).h_full()),
-                    )
+                    .child(div().flex_1().min_h_0().child(Editor::new(editor)))
                     .when(*cut, |d| {
                         d.child(
                             div()
@@ -3030,7 +3021,7 @@ impl Render for StoreView {
         }
         self.ensure_info_inputs(window, cx);
         self.ensure_settings_inputs(window, cx);
-        self.ensure_rich();
+        self.ensure_rich(cx);
         let t = cx.theme();
         let (muted, border, red, background) = (t.muted_foreground, t.border, t.red, t.background);
         let count = self.rows.len();
@@ -3133,13 +3124,7 @@ impl Render for StoreView {
                 .into_any_element()
         } else {
             // The line between the list and the preview pane can be dragged.
-            let mut split = h_resizable("s3-preview-split")
-                .with_state(&self.preview_split)
-                .child(
-                    resizable_panel()
-                        .size_range(px(320.)..Pixels::MAX)
-                        .child(list_pane),
-                );
+            let mut split = Split::new(&self.preview_split, list_pane).main_min(px(320.));
             if self.preview_open {
                 let tab = |id: &'static str,
                            label: &'static str,
@@ -3163,18 +3148,16 @@ impl Render for StoreView {
                     .border_color(border)
                     .child(tab("s3-tab-preview", "Preview", false, cx))
                     .child(tab("s3-tab-info", "Info", true, cx));
-                split = split.child(
-                    resizable_panel()
-                        .size(px(440.))
-                        .size_range(px(280.)..px(1600.))
-                        .flex_none()
-                        .child(div().size_full().flex().flex_col().child(tabs).child(
-                            div().flex_1().min_h_0().child(if self.info_pane {
-                                self.render_info(cx)
-                            } else {
-                                self.render_preview(false, cx)
-                            }),
-                        )),
+                split = split.right(
+                    px(440.),
+                    px(280.)..px(1600.),
+                    div().size_full().flex().flex_col().child(tabs).child(
+                        div().flex_1().min_h_0().child(if self.info_pane {
+                            self.render_info(cx)
+                        } else {
+                            self.render_preview(false, cx)
+                        }),
+                    ),
                 );
             }
             div()

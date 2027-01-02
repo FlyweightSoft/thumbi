@@ -4,9 +4,9 @@
 //! the editor: a name field, a checkbox per saved connection, and the code
 //! links with their editors.
 
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::menu::PopupMenu;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::InputEvent;
+use crate::ui::menu::PopupMenu;
 
 use super::*;
 use crate::workspaces::{self, Editor, Workspace};
@@ -1053,27 +1053,26 @@ impl ThumbiApp {
                     // Folding draws the tiles up under the heading and
                     // unfolding lets them down, so the cards below move
                     // rather than jump.
-                    .child(
-                        gpui_kit::component::collapsible::Collapsible::new()
-                            .open(!folded)
-                            .motion_id(SharedString::from(format!("fold-{}", ws_group_key(group))))
-                            .content(if empty {
-                                div()
-                                    .px(px(4.))
-                                    .py(px(10.))
-                                    .text_size(zrem(13.))
-                                    .font_family(ui.clone())
-                                    .text_color(muted)
-                                    .child(if group.is_some() {
-                                        "Nothing here yet. Drag a workspace onto this group, or \
+                    .child(crate::ui::fold::Fold::new(
+                        SharedString::from(format!("fold-{}", ws_group_key(group))),
+                        !folded,
+                        if empty {
+                            div()
+                                .px(px(4.))
+                                .py(px(10.))
+                                .text_size(zrem(13.))
+                                .font_family(ui.clone())
+                                .text_color(muted)
+                                .child(if group.is_some() {
+                                    "Nothing here yet. Drag a workspace onto this group, or \
                                          right-click one and choose Move to Group."
-                                    } else {
-                                        "Drop a workspace here to take it out of its group."
-                                    })
-                            } else {
-                                tile_grid(rows).pt(px(8.))
-                            }),
-                    ),
+                                } else {
+                                    "Drop a workspace here to take it out of its group."
+                                })
+                        } else {
+                            tile_grid(rows).pt(px(8.))
+                        },
+                    )),
             );
         }
         if query.is_empty() {
@@ -1169,7 +1168,7 @@ impl ThumbiApp {
             .cursor_pointer()
             .hover(move |d| d.border_color(primary.opacity(0.6)))
             .child(if opening {
-                gpui_kit::component::spinner::Spinner::new()
+                crate::ui::spinner::Spinner::new()
                     .xsmall()
                     .color(muted)
                     .into_any_element()
@@ -1194,7 +1193,7 @@ impl ThumbiApp {
                     .bg(crate::theme::on_surface(tag.color()))
             }))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -1258,7 +1257,7 @@ impl ThumbiApp {
                 let keys = (query.is_empty() && n < super::home_view::SHORTCUTS)
                     .then(|| Self::kbd_hint(&format!("cmd-{}", n + 1)));
                 // The tile is a wash of the workspace's own colour.
-                let tint = gpui_kit::rgb(crate::icons::workspace_color(&w.name));
+                let tint = gpui::rgb(crate::icons::workspace_color(&w.name));
                 div()
                     .id(SharedString::from(format!("ws-row-{}", w.name)))
                     // Drag it onto another group's card to move it there.
@@ -1918,7 +1917,7 @@ impl ThumbiApp {
                         .label("Add Connection")
                         .dropdown_caret(true)
                         .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.scrollable(true).max_h(px(420.)).item(
+                            let mut menu = menu.max_h(px(420.)).item(
                                 PopupMenuItem::new("New Connection…")
                                     .icon(IconName::Plus)
                                     .on_click({

@@ -58,10 +58,7 @@ impl ThumbiApp {
     fn tend_with(&self) -> Option<(Source, String, Arc<Pull>)> {
         let workspace = self.review_workspace()?.clone();
         let page = self.review.as_ref()?;
-        let source = Source {
-            workspace,
-            profile: page.profile.clone()?,
-        };
+        let source = Source { workspace };
         Some((source, page.id.clone(), page.pull.clone()?))
     }
 
@@ -821,5 +818,5 @@ fn choice(
 
 /// A tooltip for something that isn't a button.
 fn tip_of(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+    move |window, cx| crate::ui::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }

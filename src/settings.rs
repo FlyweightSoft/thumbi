@@ -7,14 +7,11 @@
 
 use std::sync::{LazyLock, RwLock};
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::setting::{
-    NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
-};
-use gpui_kit::component::{ActiveTheme as _, IndexPath, Root, Sizable as _, TitleBar};
-use gpui_kit::*;
+use crate::ui::icon::IconName;
+use crate::ui::select::{Chosen, Select, SelectState};
+use crate::ui::settings::{Control, Group, Item, Page, Settings, SettingsState};
+use crate::ui::theme::ActiveTheme as _;
+use gpui::*;
 use serde::{Deserialize, Serialize};
 
 use crate::themes;
@@ -647,15 +644,15 @@ pub fn toggle_group_collapsed(cx: &mut App, name: &str) {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct OpenSettings(Option<AnyWindowHandle>);
+struct OpenSettings(Option<(AnyWindowHandle, WeakEntity<SettingsState>)>);
 impl Global for OpenSettings {}
 
-type FontSelect = Entity<SelectState<SearchableVec<SharedString>>>;
+type FontSelect = Entity<SelectState>;
 
 pub struct SettingsWindow {
     focus: FocusHandle,
-    /// Searchable pickers: a system has hundreds of families, too many for the
-    /// kit's (non-virtualized) dropdown menu.
+    pages: Entity<SettingsState>,
+    /// Searchable pickers: a system has hundreds of families.
     ui_font: FontSelect,
     table_font: FontSelect,
     editor_font: FontSelect,
@@ -665,13 +662,26 @@ pub struct SettingsWindow {
 impl SettingsWindow {
     /// Open (or focus) the settings window.
     pub fn open(cx: &mut App) {
-        if let Some(handle) = cx.default_global::<OpenSettings>().0
+        Self::show(None, cx);
+    }
+
+    /// The same, at one of its pages.
+    pub fn open_at(page: &'static str, cx: &mut App) {
+        Self::show(Some(page), cx);
+    }
+
+    fn show(page: Option<&'static str>, cx: &mut App) {
+        if let Some((handle, pages)) = cx.default_global::<OpenSettings>().0.clone()
             && cx
                 .update_window(handle, |_, window, _| window.activate_window())
                 .is_ok()
         {
+            if let Some(page) = page {
+                let _ = pages.update(cx, |pages, cx| pages.show(page, cx));
+            }
             return;
         }
+        let mut opened = None;
         let bounds = Bounds::centered(None, size(px(860.), px(600.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -679,10 +689,15 @@ impl SettingsWindow {
                 window_min_size: Some(size(px(560.), px(360.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             |window, cx| {
                 let view = cx.new(|cx| SettingsWindow::new(window, cx));
+                let pages = view.read(cx).pages.clone();
+                if let Some(page) = page {
+                    pages.update(cx, |pages, cx| pages.show(page, cx));
+                }
+                opened = Some(pages.downgrade());
                 view.read(cx).focus.clone().focus(window, cx);
                 // Follow the system's light / dark with only this window
                 // open, as the main window does.
@@ -697,11 +712,11 @@ impl SettingsWindow {
                         }
                     })
                     .detach();
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {
-            Ok(handle) => cx.set_global(OpenSettings(Some(handle.into()))),
+            Ok(handle) => cx.set_global(OpenSettings(opened.map(|pages| (handle.into(), pages)))),
             Err(e) => log::warn!("settings window failed to open: {e}"),
         }
     }
@@ -711,25 +726,12 @@ impl SettingsWindow {
         let p = get();
         let mut picker = |current: &str, set: fn(&mut Prefs, String)| {
             let ix = fonts.iter().position(|f| f.as_ref() == current);
-            let state = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(fonts.clone()),
-                    ix.map(IndexPath::new),
-                    window,
-                    cx,
-                )
-                .searchable(true)
+            let state = cx.new(|cx| SelectState::new(fonts.clone(), ix, cx).searchable(window, cx));
+            let sub = cx.subscribe(&state, move |_, _, ev: &Chosen, cx| {
+                let Chosen(v) = ev;
+                let v = v.to_string();
+                update(cx, |p| set(p, v));
             });
-            let sub = cx.subscribe(
-                &state,
-                move |_, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                    let SelectEvent::Confirm(Some(v)) = ev else {
-                        return;
-                    };
-                    let v = v.to_string();
-                    update(cx, |p| set(p, v));
-                },
-            );
             (state, sub)
         };
         let (ui_font, s1) = picker(&p.ui_font_family, |p, v| p.ui_font_family = v);
@@ -737,6 +739,7 @@ impl SettingsWindow {
         let (editor_font, s3) = picker(&p.editor_font_family, |p, v| p.editor_font_family = v);
         Self {
             focus: cx.focus_handle(),
+            pages: cx.new(|cx| SettingsState::new(window, cx)),
             ui_font,
             table_font,
             editor_font,
@@ -744,35 +747,32 @@ impl SettingsWindow {
         }
     }
 
-    /// A font picker row: the Select plus a reset to the default family.
-    fn font_field(
+    /// A font picker, which has its default back with the page's others.
+    fn font(
+        title: &'static str,
         state: &FontSelect,
-        family: fn(&mut Prefs) -> &mut String,
-    ) -> SettingField<SharedString> {
-        let default = family(&mut Prefs::default()).clone();
-        let render_state = state.clone();
-        let reset_state = state.clone();
-        let dirty_default = default.clone();
-        SettingField::render(move |_, _, _| Select::new(&render_state).small().w(px(200.)))
-            .on_reset(
-                move |_| *family(&mut (*get()).clone()) != dirty_default,
-                move |window, cx| {
-                    let v = default.clone();
-                    update(cx, |p| *family(p) = v.clone());
-                    reset_state.update(cx, |s, cx| {
-                        s.set_selected_value(&SharedString::from(v), window, cx)
-                    });
-                },
-            )
+        get: fn(&Prefs) -> &String,
+        set: fn(&mut Prefs, String),
+    ) -> Item {
+        let default = get(&Prefs::default()).clone();
+        let (shown, reset, same) = (state.clone(), state.clone(), default.clone());
+        let control = Control::drawn(move |_, _| Select::new(&shown).small().w(px(200.))).on_reset(
+            move |_| *get(&crate::settings::get()) != same,
+            move |cx| {
+                update(cx, |p| set(p, default.clone()));
+                reset.update(cx, |s, cx| s.set_value(&default, cx));
+            },
+        );
+        Item::new(title, control)
     }
 
     /// One appearance's themes as preview cards: each drawn in its own
     /// colors (page, text, accent and four syntax hues), the chosen one
     /// framed. Picking a card sets that appearance's theme; the Mode
     /// decides which of the two shows.
-    fn theme_cards(light: bool) -> SettingItem {
+    fn theme_cards(light: bool) -> Item {
         use crate::theme::TextCaption as _;
-        SettingItem::render(move |_, _, cx| {
+        let cards = Control::drawn(move |_, cx| {
             let t = cx.theme();
             let (muted, border, accent, fg) =
                 (t.muted_foreground, t.border, t.primary, t.foreground);
@@ -881,15 +881,17 @@ impl SettingsWindow {
                         })),
                 )
                 .child(div().flex().flex_wrap().gap_3().children(cards))
-        })
+        });
+        let title = if light { "Light Theme" } else { "Dark Theme" };
+        Item::new(title, cards).wide()
     }
 
     /// Custom themes: copy the showing theme into a file to edit, open the
     /// folder, and say which files could not be read.
-    fn custom_themes() -> SettingItem {
+    fn custom_themes() -> Item {
         use crate::theme::TextCaption as _;
-        use gpui_kit::component::button::Button;
-        SettingItem::render(move |_, _, cx| {
+        use crate::ui::button::Button;
+        let custom = Control::drawn(move |_, cx| {
             let t = cx.theme();
             let (muted, danger) = (t.muted_foreground, t.danger);
             let errors = themes::custom_errors();
@@ -954,388 +956,494 @@ impl SettingsWindow {
                         .text_color(danger)
                         .child(format!("{file}: {why}"))
                 }))
-        })
+        });
+        Item::new("Custom Themes", custom)
+            .about("JSON file, themes folder")
+            .wide()
     }
 
-    fn pages(&self) -> Vec<SettingPage> {
-        let d = Prefs::default();
-        let modes: Vec<(SharedString, SharedString)> = Appearance::available()
-            .into_iter()
-            .map(|a| (SharedString::from(a.label()), SharedString::from(a.label())))
-            .collect();
-        let size_opts = |(min, max): (f32, f32)| NumberFieldOptions {
-            min: min as f64,
-            max: max as f64,
-            step: 1.,
-        };
+    /// The GitHub accounts signed in, and which one is shared.
+    fn github_accounts() -> Item {
+        use crate::github::account;
+        use crate::github_sign_in::{self, SignInWindow};
+        use crate::theme::TextCaption as _;
+        use crate::ui::button::Button;
+        use gpui::prelude::FluentBuilder as _;
+        let accounts = Control::drawn(move |_, cx| {
+            let t = cx.theme();
+            let (muted, border) = (t.muted_foreground, t.border);
+            let shared = account::shared().map(|a| a.id);
+            let all = account::all();
+            let none = all.is_empty();
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(none, |d| {
+                    d.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Nobody is signed in."),
+                    )
+                })
+                .children(all.into_iter().enumerate().map(|(ix, a)| {
+                    let is_shared = shared.as_ref() == Some(&a.id);
+                    let (share, out, page) =
+                        (a.id.clone(), a.clone(), account::permissions_page(&a));
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().text_sm().child(a.login.clone()))
+                                .child(div().text_caption().text_color(muted).child(
+                                    match is_shared {
+                                        true => "Shared: every workspace without its own account",
+                                        false => "Only the workspaces that chose it",
+                                    },
+                                )),
+                        )
+                        .when(!is_shared, |d| {
+                            d.child(
+                                Button::new(("github-share", ix))
+                                    .small()
+                                    .label("Make Shared")
+                                    .on_click(move |_, window, cx| {
+                                        if let Err(why) = account::share(&share) {
+                                            say_why(why, window, cx);
+                                        }
+                                        github_sign_in::changed(cx);
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new(("github-permissions", ix))
+                                .small()
+                                .label("Permissions")
+                                .tooltip(
+                                    "On GitHub: what Thumbi may do, in which organisations, and \
+                                     how to take it back",
+                                )
+                                .on_click(move |_, _, cx| cx.open_url(&page)),
+                        )
+                        .child(
+                            Button::new(("github-sign-out", ix))
+                                .small()
+                                .label("Sign Out…")
+                                .on_click(move |_, window, cx| sign_out(&out, window, cx)),
+                        )
+                }))
+                .child(
+                    div().flex().child(
+                        Button::new("github-add")
+                            .small()
+                            .when(none, |b| b.primary())
+                            .label(match shared.is_some() {
+                                true => "Add Account…",
+                                false => "Sign In the Shared Account…",
+                            })
+                            .on_click(move |_, _, cx| match shared.is_some() {
+                                true => SignInWindow::open(
+                                    "One more account, for the workspaces that choose it.".into(),
+                                    false,
+                                    std::rc::Rc::new(|_, _| {}),
+                                    cx,
+                                ),
+                                false => SignInWindow::open_shared(|_| {}, cx),
+                            }),
+                    ),
+                )
+        });
+        Item::new("Accounts", accounts)
+            .about("sign in, sign out, shared account, token")
+            .wide()
+    }
 
-        // One group per page, so the sidebar lists pages only (a page with
-        // several titled groups also lists them as scroll-to entries, which
-        // looked broken on pages too short to scroll).
-        let appearance = SettingPage::new("Appearance")
-            .icon(IconName::Palette)
-            .description("Light or dark, the theme, and the fonts and sizes used across the app.")
-            .group(
-            SettingGroup::new()
-                .title("Theme")
-                .item(
-                    SettingItem::new(
-                        "Appearance",
-                        SettingField::dropdown(
-                            modes,
-                            |_| get().appearance.label().into(),
-                            |v: SharedString, cx| {
-                                update(cx, |p| p.appearance = Appearance::from_label(&v))
-                            },
-                        )
-                        .default_value(SharedString::from(d.appearance.label())),
-                    )
-                    .description("System follows your Mac's light or dark appearance."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Accent Color",
-                        SettingField::dropdown(
-                            ACCENTS
-                                .iter()
-                                .map(|(n, _, _)| (SharedString::from(*n), SharedString::from(*n)))
-                                .collect(),
-                            |_| get().accent.clone().into(),
-                            |v: SharedString, cx| update(cx, |p| p.accent = v.to_string()),
-                        )
-                        .default_value(SharedString::from(d.accent.clone())),
-                    )
-                    .description(
-                        "The colour of buttons, focus rings and selections. “Theme” keeps each theme's own.",
-                    ),
-                )
-                .item(Self::theme_cards(true))
-                .item(Self::theme_cards(false))
-                .item(Self::custom_themes()),
-        )
-        .group(
-            SettingGroup::new()
-                .title("Text and Density")
-                .item(
-                    SettingItem::new(
-                        "Density",
-                        SettingField::dropdown(
-                            DENSITIES
-                                .iter()
-                                .map(|(n, _)| (SharedString::from(*n), SharedString::from(*n)))
-                                .collect(),
-                            |_| get().density.clone().into(),
-                            |v: SharedString, cx| update(cx, |p| p.density = v.to_string()),
-                        )
-                        .default_value(SharedString::from(d.density.clone())),
-                    )
-                    .description("Height of rows, bars and tabs, apart from the text size."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Interface Font",
-                        Self::font_field(&self.ui_font, |p| &mut p.ui_font_family),
-                    )
-                    .description("Sidebar, tabs, title bar, menus and dialogs."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Interface Size",
-                        SettingField::number_input(
-                            size_opts(UI_SIZE_RANGE),
-                            |_| get().ui_font_size as f64,
-                            |v, cx| update(cx, |p| p.ui_font_size = v as f32),
-                        )
-                        .default_value(d.ui_font_size as f64),
-                    )
-                    .description("Scales the whole interface."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Table Font",
-                        Self::font_field(&self.table_font, |p| &mut p.table_font_family),
-                    )
-                    .description("Data grid and structure view."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Table Size",
-                        SettingField::number_input(
-                            size_opts(TABLE_SIZE_RANGE),
-                            |_| get().table_font_size as f64,
-                            |v, cx| update(cx, |p| p.table_font_size = v as f32),
-                        )
-                        .default_value(d.table_font_size as f64),
-                    )
-                    .description("Column widths scale with it."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Editor Font",
-                        Self::font_field(&self.editor_font, |p| &mut p.editor_font_family),
-                    )
-                    .description("SQL editor, JSON view, console, history and query previews."),
-                )
-                .item(
-                    SettingItem::new(
-                        "Editor Size",
-                        SettingField::number_input(
-                            size_opts(TABLE_SIZE_RANGE),
-                            |_| get().editor_font_size as f64,
-                            |v, cx| update(cx, |p| p.editor_font_size = v as f32),
-                        )
-                        .default_value(d.editor_font_size as f64),
-                    ),
-                ),
-        );
-        let interface = SettingPage::new("Interface")
-            .icon(IconName::PanelLeft)
-            .description("How the sidebar lists your databases, and which editor opens code.")
-            .group(
-                SettingGroup::new().title("Layout").item(
-                    SettingItem::new(
-                        "Sidebar Layout",
-                        SettingField::dropdown(
-                            SIDEBAR_LAYOUTS
-                                .iter()
-                                .map(|n| (SharedString::from(*n), SharedString::from(*n)))
-                                .collect(),
-                            |_| get().sidebar_layout.clone().into(),
-                            |v: SharedString, cx| update(cx, |p| p.sidebar_layout = v.to_string()),
-                        )
-                        .default_value(SharedString::from(d.sidebar_layout.clone())),
-                    )
-                    .description(
-                        "Objects lists the connected database only. Connections tree lists \
-                         every saved connection by group, with the connected one's objects \
-                         nested under it.",
-                    ),
-                ),
-            )
-            .group(
-                SettingGroup::new()
-                    .title("Grouping")
-                    .item(
-                        SettingItem::new(
-                            "Group by Name Prefix",
-                            SettingField::switch(
-                                |_| get().sidebar_group_by_prefix,
-                                |v, cx| update(cx, |p| p.sidebar_group_by_prefix = v),
-                            )
-                            .default_value(d.sidebar_group_by_prefix),
-                        )
-                        .description(
-                            "Gather tables and collections that share a name prefix, such \
-                             as ai_messages and ai_settings, under one folder. A prefix \
-                             only one of them has makes no folder.",
-                        ),
-                    )
-                    .item(
-                        SettingItem::new(
-                            "Prefixes",
-                            SettingField::input(
-                                |_| get().sidebar_group_prefixes.clone().into(),
-                                |v: SharedString, cx| {
-                                    update(cx, |p| p.sidebar_group_prefixes = v.to_string())
-                                },
-                            )
-                            .default_value(SharedString::from(d.sidebar_group_prefixes.clone())),
-                        )
-                        .description(
-                            "The prefixes to group, separated by commas: ai_, bill_. Leave \
-                             empty to group every prefix.",
-                        ),
-                    ),
-            )
-            .group(
-                SettingGroup::new().title("Workspaces").item(
-                    SettingItem::new(
-                        "Code Editor",
-                        SettingField::dropdown(
-                            DEFAULT_EDITORS
-                                .iter()
-                                .map(|n| (SharedString::from(*n), SharedString::from(*n)))
-                                .collect(),
-                            |_| get().default_editor.clone().into(),
-                            |v: SharedString, cx| update(cx, |p| p.default_editor = v.to_string()),
-                        )
-                        .default_value(SharedString::from(d.default_editor.clone())),
-                    )
-                    .description(
-                        "The editor a workspace's linked folders and .code-workspace files \
-                         open in. Each link can be changed to the other one.",
-                    ),
-                ),
-            );
-        let data = SettingPage::new("Data Grid")
-            .icon(IconName::Table2)
-            .description("How rows, empty values and columns are shown in tables.");
-        let switch = |title: &'static str,
-                      desc: &'static str,
-                      get_v: fn(&Prefs) -> bool,
-                      set_v: fn(&mut Prefs, bool),
-                      default: bool| {
-            SettingItem::new(
-                title,
-                SettingField::switch(
-                    move |_| get_v(&get()),
-                    move |v, cx| update(cx, |p| set_v(p, v)),
-                )
-                .default_value(default),
-            )
-            .description(desc)
-        };
-        let general_group = SettingGroup::new()
-            .title("Startup & Connections")
+    fn pages(&self) -> Vec<Page> {
+        let general = Group::new("Startup & Connections")
             .item(switch(
                 "Reopen Last Connection",
                 "Connect to the last used database when the app starts.",
                 |p| p.reopen_last,
                 |p, v| p.reopen_last = v,
-                d.reopen_last,
             ))
             .item(
-                SettingItem::new(
+                number(
                     "Query Timeout",
-                    SettingField::number_input(
-                        NumberFieldOptions {
-                            min: 0.,
-                            max: 86_400.,
-                            step: 30.,
-                        },
-                        |_| get().query_timeout_secs as f64,
-                        |v, cx| update(cx, |p| p.query_timeout_secs = v as u32),
-                    )
-                    .default_value(d.query_timeout_secs as f64),
+                    (0., 86_400.),
+                    30.,
+                    |p| p.query_timeout_secs as f32,
+                    |p, v| p.query_timeout_secs = v as u32,
                 )
-                .description(
+                .about(
                     "Stops a query that runs longer than this many seconds. 0 never stops \
                      it. Applies after reconnecting.",
                 ),
             );
         #[cfg(target_os = "linux")]
-        let general_group = general_group.item(
-            SettingItem::new(
+        let general = general.item(
+            choice(
                 "Graphics Device",
-                SettingField::dropdown(
-                    gpu_options(),
-                    |_| get().gpu_device.clone().into(),
-                    |v: SharedString, cx| update(cx, |p| p.gpu_device = v.to_string()),
-                )
-                .default_value(SharedString::default()),
+                gpu_options(),
+                |p| &p.gpu_device,
+                |p, v| p.gpu_device = v,
             )
-            .description("GPU used for rendering. Restart Thumbi to apply."),
+            .about("GPU used for rendering. Restart Thumbi to apply."),
         );
-        let general = SettingPage::new("General")
-            .icon(IconName::Settings2)
-            .description("What happens at launch, and how long a query may run.")
-            .group(general_group);
-        let editor = SettingPage::new("SQL Editor")
-            .icon(IconName::SquareTerminal)
-            .description("How the query editor looks and how it types for you.")
-            .group(
-                SettingGroup::new()
-                    .title("Editor")
-                    .item(switch(
-                        "Line Numbers",
-                        "Show the gutter with line numbers.",
-                        |p| p.editor_line_numbers,
-                        |p, v| p.editor_line_numbers = v,
-                        d.editor_line_numbers,
-                    ))
-                    .item(switch(
-                        "Soft Wrap",
-                        "Wrap long lines instead of scrolling sideways.",
-                        |p| p.editor_soft_wrap,
-                        |p, v| p.editor_soft_wrap = v,
-                        d.editor_soft_wrap,
-                    ))
-                    .item(
-                        SettingItem::new(
-                            "Tab Size",
-                            SettingField::number_input(
-                                NumberFieldOptions {
-                                    min: 1.,
-                                    max: 8.,
-                                    step: 1.,
-                                },
-                                |_| get().editor_tab_size as f64,
-                                |v, cx| update(cx, |p| p.editor_tab_size = v as u32),
-                            )
-                            .default_value(d.editor_tab_size as f64),
-                        )
-                        .description("Spaces per indent level."),
-                    )
-                    .item(switch(
-                        "Uppercase Keywords",
-                        "Completions insert SQL keywords in UPPERCASE.",
-                        |p| p.editor_uppercase_keywords,
-                        |p, v| p.editor_uppercase_keywords = v,
-                        d.editor_uppercase_keywords,
-                    )),
-            );
-        let data = data
-            .group(
-                SettingGroup::new()
-                    .title("Display")
-                    .item(switch(
-                        "Alternating Row Colors",
-                        "Stripe every other row.",
-                        |p| p.grid_stripes,
-                        |p, v| p.grid_stripes = v,
-                        d.grid_stripes,
-                    ))
-                    .item(
-                        SettingItem::new(
-                            "NULL Display",
-                            SettingField::input(
-                                |_| get().null_text.clone().into(),
-                                |v: SharedString, cx| update(cx, |p| p.null_text = v.to_string()),
-                            )
-                            .default_value(SharedString::from(d.null_text.clone())),
-                        )
-                        .description("The text shown in a cell that holds NULL."),
+        let theme = Group::new("Theme")
+            .item(
+                Item::new(
+                    "Appearance",
+                    Control::choice(
+                        "Appearance",
+                        names(Appearance::available().into_iter().map(|a| a.label())),
+                        |_| get().appearance.label().into(),
+                        |v, cx| update(cx, |p| p.appearance = Appearance::from_label(&v)),
+                        Appearance::default().label(),
                     ),
+                )
+                .about("System follows your Mac's light or dark appearance."),
             )
-            .group(
-                SettingGroup::new().title("Column Order").item(
-                    SettingItem::new(
-                        "Audit Columns",
-                        SettingField::input(
-                            |_| get().audit_columns.clone().into(),
-                            |v: SharedString, cx| update(cx, |p| p.audit_columns = v.to_string()),
-                        )
-                        .default_value(SharedString::from(d.audit_columns.clone())),
-                    )
-                    .description(
-                        "Column names, separated by commas, that go last in a table in \
-                         this order. A database can have its own list (Tools menu).",
-                    ),
+            .item(
+                choice(
+                    "Accent Color",
+                    names(ACCENTS.iter().map(|(n, _, _)| *n)),
+                    |p| &p.accent,
+                    |p, v| p.accent = v,
+                )
+                .about(
+                    "The colour of buttons, focus rings and selections. “Theme” keeps each \
+                     theme's own.",
+                ),
+            )
+            .item(Self::theme_cards(true))
+            .item(Self::theme_cards(false))
+            .item(Self::custom_themes());
+        let text = Group::new("Text and Density")
+            .item(
+                choice(
+                    "Density",
+                    names(DENSITIES.iter().map(|(n, _)| *n)),
+                    |p| &p.density,
+                    |p, v| p.density = v,
+                )
+                .about("Height of rows, bars and tabs, apart from the text size."),
+            )
+            .item(
+                Self::font(
+                    "Interface Font",
+                    &self.ui_font,
+                    |p| &p.ui_font_family,
+                    |p, v| p.ui_font_family = v,
+                )
+                .about("Sidebar, tabs, title bar, menus and dialogs."),
+            )
+            .item(
+                number(
+                    "Interface Size",
+                    UI_SIZE_RANGE,
+                    1.,
+                    |p| p.ui_font_size,
+                    |p, v| p.ui_font_size = v,
+                )
+                .about("Scales the whole interface."),
+            )
+            .item(
+                Self::font(
+                    "Table Font",
+                    &self.table_font,
+                    |p| &p.table_font_family,
+                    |p, v| p.table_font_family = v,
+                )
+                .about("Data grid and structure view."),
+            )
+            .item(
+                number(
+                    "Table Size",
+                    TABLE_SIZE_RANGE,
+                    1.,
+                    |p| p.table_font_size,
+                    |p, v| p.table_font_size = v,
+                )
+                .about("Column widths scale with it."),
+            )
+            .item(
+                Self::font(
+                    "Editor Font",
+                    &self.editor_font,
+                    |p| &p.editor_font_family,
+                    |p, v| p.editor_font_family = v,
+                )
+                .about("SQL editor, JSON view, console, history and query previews."),
+            )
+            .item(number(
+                "Editor Size",
+                TABLE_SIZE_RANGE,
+                1.,
+                |p| p.editor_font_size,
+                |p, v| p.editor_font_size = v,
+            ));
+        let layout = Group::new("Layout").item(
+            choice(
+                "Sidebar Layout",
+                names(SIDEBAR_LAYOUTS.iter().copied()),
+                |p| &p.sidebar_layout,
+                |p, v| p.sidebar_layout = v,
+            )
+            .about(
+                "Objects lists the connected database only. Connections tree lists every \
+                 saved connection by group, with the connected one's objects nested under it.",
+            ),
+        );
+        let grouping = Group::new("Grouping")
+            .item(switch(
+                "Group by Name Prefix",
+                "Gather tables and collections that share a name prefix, such as \
+                 ai_messages and ai_settings, under one folder. A prefix only one of them \
+                 has makes no folder.",
+                |p| p.sidebar_group_by_prefix,
+                |p, v| p.sidebar_group_by_prefix = v,
+            ))
+            .item(
+                text_field(
+                    "Prefixes",
+                    |p| &p.sidebar_group_prefixes,
+                    |p, v| p.sidebar_group_prefixes = v,
+                )
+                .about(
+                    "The prefixes to group, separated by commas: ai_, bill_. Leave empty to \
+                     group every prefix.",
                 ),
             );
-        let safety = SettingPage::new("Safe Mode")
-            .icon(IconName::ShieldCheck)
-            .description("Questions the app asks before it changes your data.")
-            .group(
-            SettingGroup::new()
-                .title("Confirmations")
-                .item(switch(
-                    "Confirm Dangerous Queries",
-                    "Ask before DROP, TRUNCATE, ALTER, or UPDATE / DELETE without WHERE.",
-                    |p| p.confirm_destructive,
-                    |p, v| p.confirm_destructive = v,
-                    d.confirm_destructive,
-                ))
-                .item(switch(
-                    "Confirm Before Saving",
-                    "Ask before saving pending changes, or before a query writes to the database.",
-                    |p| p.confirm_save,
-                    |p, v| p.confirm_save = v,
-                    d.confirm_save,
-                )),
+        let workspaces = Group::new("Workspaces").item(
+            choice(
+                "Code Editor",
+                names(DEFAULT_EDITORS.iter().copied()),
+                |p| &p.default_editor,
+                |p, v| p.default_editor = v,
+            )
+            .about(
+                "The editor a workspace's linked folders and .code-workspace files open in. \
+                 Each link can be changed to the other one.",
+            ),
         );
-        vec![general, appearance, interface, editor, data, safety]
+        let editor = Group::new("Editor")
+            .item(switch(
+                "Line Numbers",
+                "Show the gutter with line numbers.",
+                |p| p.editor_line_numbers,
+                |p, v| p.editor_line_numbers = v,
+            ))
+            .item(switch(
+                "Soft Wrap",
+                "Wrap long lines instead of scrolling sideways.",
+                |p| p.editor_soft_wrap,
+                |p, v| p.editor_soft_wrap = v,
+            ))
+            .item(
+                number(
+                    "Tab Size",
+                    (1., 8.),
+                    1.,
+                    |p| p.editor_tab_size as f32,
+                    |p, v| p.editor_tab_size = v as u32,
+                )
+                .about("Spaces per indent level."),
+            )
+            .item(switch(
+                "Uppercase Keywords",
+                "Completions insert SQL keywords in UPPERCASE.",
+                |p| p.editor_uppercase_keywords,
+                |p, v| p.editor_uppercase_keywords = v,
+            ));
+        let display = Group::new("Display")
+            .item(switch(
+                "Alternating Row Colors",
+                "Stripe every other row.",
+                |p| p.grid_stripes,
+                |p, v| p.grid_stripes = v,
+            ))
+            .item(
+                text_field("NULL Display", |p| &p.null_text, |p, v| p.null_text = v)
+                    .about("The text shown in a cell that holds NULL."),
+            );
+        let order = Group::new("Column Order").item(
+            text_field(
+                "Audit Columns",
+                |p| &p.audit_columns,
+                |p, v| p.audit_columns = v,
+            )
+            .about(
+                "Column names, separated by commas, that go last in a table in this order. \
+                 A database can have its own list (Tools menu).",
+            ),
+        );
+        let confirm = Group::new("Confirmations")
+            .item(switch(
+                "Confirm Dangerous Queries",
+                "Ask before DROP, TRUNCATE, ALTER, or UPDATE / DELETE without WHERE.",
+                |p| p.confirm_destructive,
+                |p, v| p.confirm_destructive = v,
+            ))
+            .item(switch(
+                "Confirm Before Saving",
+                "Ask before saving pending changes, or before a query writes to the database.",
+                |p| p.confirm_save,
+                |p, v| p.confirm_save = v,
+            ));
+        vec![
+            Page::new(
+                "General",
+                IconName::Settings2,
+                "What happens at launch, and how long a query may run.",
+            )
+            .group(general),
+            Page::new(
+                "Appearance",
+                IconName::Palette,
+                "Light or dark, the theme, and the fonts and sizes used across the app.",
+            )
+            .group(theme)
+            .group(text),
+            Page::new(
+                "Interface",
+                IconName::PanelLeft,
+                "How the sidebar lists your databases, and which editor opens code.",
+            )
+            .group(layout)
+            .group(grouping)
+            .group(workspaces),
+            Page::new(
+                "GitHub",
+                IconName::GitPullRequest,
+                "The shared account, and any that a workspace uses in its place.",
+            )
+            .group(Group::new("Accounts").item(Self::github_accounts())),
+            Page::new(
+                "SQL Editor",
+                IconName::SquareTerminal,
+                "How the query editor looks and how it types for you.",
+            )
+            .group(editor),
+            Page::new(
+                "Data Grid",
+                IconName::Table2,
+                "How rows, empty values and columns are shown in tables.",
+            )
+            .group(display)
+            .group(order),
+            Page::new(
+                "Safe Mode",
+                IconName::ShieldCheck,
+                "Questions the app asks before it changes your data.",
+            )
+            .group(confirm),
+        ]
     }
+}
+
+fn say_why(why: String, window: &mut Window, cx: &mut App) {
+    let answers = [PromptButton::ok("OK")];
+    drop(window.prompt(PromptLevel::Warning, &why, None, &answers, cx));
+}
+
+/// Ask, then sign a GitHub account out of this computer.
+fn sign_out(account: &crate::github::account::Account, window: &mut Window, cx: &mut App) {
+    let id = account.id.clone();
+    let sure = crate::dialog_keys::confirm(
+        window,
+        PromptLevel::Warning,
+        &format!("Sign {} out of Thumbi?", account.login),
+        Some(
+            "Workspaces that use this account stop showing GitHub until you sign in again. To take \
+             back what Thumbi may do, use Permissions first.",
+        ),
+        "Sign Out",
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if !sure.await {
+                return;
+            }
+            let gone = cx
+                .background_executor()
+                .spawn(async move { crate::github::account::forget(&id) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                if let Err(why) = gone {
+                    say_why(why, window, cx);
+                }
+                crate::github_sign_in::changed(cx);
+            });
+        })
+        .detach();
+}
+
+fn names(names: impl Iterator<Item = &'static str>) -> Vec<(SharedString, SharedString)> {
+    names.map(|n| (n.into(), n.into())).collect()
+}
+
+// A preference as a setting, its default being that of `Prefs`.
+
+fn switch(
+    title: &'static str,
+    about: &'static str,
+    of: fn(&Prefs) -> bool,
+    set: fn(&mut Prefs, bool),
+) -> Item {
+    let set = move |on, cx: &mut App| update(cx, |p| set(p, on));
+    let default = of(&Prefs::default());
+    Item::new(
+        title,
+        Control::switch(title, move |_| of(&get()), set, default),
+    )
+    .about(about)
+}
+
+fn choice(
+    title: &'static str,
+    options: Vec<(SharedString, SharedString)>,
+    of: fn(&Prefs) -> &String,
+    set: fn(&mut Prefs, String),
+) -> Item {
+    let now = move |_: &App| of(&get()).clone().into();
+    let set = move |v: SharedString, cx: &mut App| update(cx, |p| set(p, v.to_string()));
+    let default = of(&Prefs::default()).clone();
+    Item::new(title, Control::choice(title, options, now, set, default))
+}
+
+fn text_field(title: &'static str, of: fn(&Prefs) -> &String, set: fn(&mut Prefs, String)) -> Item {
+    let now = move |_: &App| of(&get()).clone().into();
+    let set = move |v: SharedString, cx: &mut App| update(cx, |p| set(p, v.to_string()));
+    let default = of(&Prefs::default()).clone();
+    Item::new(title, Control::text(title, now, set, default))
+}
+
+fn number(
+    title: &'static str,
+    (least, most): (f32, f32),
+    step: f64,
+    of: fn(&Prefs) -> f32,
+    set: fn(&mut Prefs, f32),
+) -> Item {
+    let set = move |v: f64, cx: &mut App| update(cx, |p| set(p, v as f32));
+    let default = of(&Prefs::default()) as f64;
+    let range = least as f64..=most as f64;
+    let control = Control::number(title, range, step, move |_| of(&get()) as f64, set, default);
+    Item::new(title, control)
 }
 
 /// Font families for the pickers: "System" (the platform UI font) first,
@@ -1362,13 +1470,6 @@ fn font_options(cx: &App) -> Vec<SharedString> {
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let page_head = div()
-            .text_size(px(16.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .border_b_0()
-            .pb_1()
-            .style()
-            .clone();
         div()
             .track_focus(&self.focus)
             .key_context(crate::dialog_keys::CONTEXT)
@@ -1381,20 +1482,10 @@ impl Render for SettingsWindow {
             .font_family(ui_font())
             .child(crate::ui::window_title_bar("Settings", cx))
             .child(
-                div().flex_1().min_h_0().child(
-                    Settings::new("thumbi-settings")
-                        .small()
-                        // Each group in its own bordered card, under a
-                        // larger page title: the look of the app's pages.
-                        .with_group_variant(
-                            gpui_kit::component::group_box::GroupBoxVariant::Outline,
-                        )
-                        .pages(
-                            self.pages()
-                                .into_iter()
-                                .map(|page| page.header_style(&page_head)),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Settings::new(&self.pages, self.pages())),
             )
     }
 }

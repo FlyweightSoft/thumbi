@@ -3,8 +3,8 @@
 //! out of a kubeconfig); the token, or the client key, is the profile's
 //! secret and goes to the Keychain.
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::*;
+use crate::ui::input::InputState;
+use gpui::*;
 
 use std::path::PathBuf;
 

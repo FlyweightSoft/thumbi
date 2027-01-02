@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{Pixels, px};
+use gpui::{Pixels, px};
 
 /// Width that fits `header` and `values` in the table font (mono-ish
 /// estimate: ~0.62 em per char), within 56–460 px.

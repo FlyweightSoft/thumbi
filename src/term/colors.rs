@@ -3,7 +3,7 @@
 
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
-use gpui_kit::{Hsla, Rgba, rgb};
+use gpui::{Hsla, Rgba, rgb};
 
 /// Normal then bright: black, red, green, yellow, blue, magenta, cyan, white.
 const DARK: [u32; 16] = [

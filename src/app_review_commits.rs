@@ -54,7 +54,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut() else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         if page.scope == scope && !page.scope_loading {
@@ -75,7 +75,7 @@ impl ThumbiApp {
         };
         page.scope_loading = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         let place = pull.place.clone();
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -162,7 +162,7 @@ impl ThumbiApp {
             .tooltip("All the changes, one commit's, or those since your last review")
             .loading(page.scope_loading)
             .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.max_h(px(420.)).scrollable(true).min_w(px(320.));
+                let mut menu = menu.max_h(px(420.)).min_w(px(320.));
                 let pick = |scope: Scope| {
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                         let scope = scope.clone();

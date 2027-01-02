@@ -2,10 +2,8 @@
 // `cargo run` still shows logs). `--mcp-bridge` keeps working over its pipes.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use gpui_kit::assets::AllAssets;
-use gpui_kit::component::Root;
-use gpui_kit::component::TitleBar;
-use gpui_kit::*;
+use crate::ui::icon::Assets;
+use gpui::*;
 
 mod about;
 mod acp;
@@ -37,6 +35,7 @@ mod erd_view;
 mod export;
 mod filter;
 mod github;
+mod github_sign_in;
 mod grid;
 mod hints;
 mod icons;
@@ -68,7 +67,6 @@ mod structure;
 mod term;
 mod theme;
 mod themes;
-mod toast;
 mod tool_window;
 mod ui;
 mod undo;
@@ -105,17 +103,18 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     #[cfg(target_os = "linux")]
     settings::apply_gpu_preference();
-    let app = gpui_kit::application().with_assets(AllAssets);
+    let app = gpui_platform::application().with_assets(Assets);
     // Dock click / relaunch while running: bring the main window back, or
     // reopen it on the welcome screen if it was closed.
     app.on_reopen(show_main_window);
     dock::set_process_name();
     app.run(move |cx: &mut App| {
-        gpui_kit::init(cx);
+        ui::input::bind_keys(cx);
         actions::bind_keys(cx);
         dialog_keys::bind_keys(cx);
         term::bind_keys(cx);
         tool_window::bind_keys(cx);
+        ui::bind_keys(cx);
         updater::init(cx);
         // A notification clicked: open what it was about.
         if let Some(mut clicked) = notices::start() {
@@ -211,7 +210,7 @@ fn open_main_window(cx: &mut App, start: Start) {
             window_min_size: Some(size(px(720.), px(440.))),
             focus: !crate::background(),
             display_id,
-            ..TitleBar::window_options()
+            ..crate::ui::titlebar::window_options()
         },
         |window, cx| {
             let initial = db::load_connections()
@@ -219,15 +218,12 @@ fn open_main_window(cx: &mut App, start: Start) {
                 .next()
                 .unwrap_or_else(db::dev_default);
             let form = conn::ConnectionForm::new(window, cx, &initial);
-            let filter = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx).placeholder("Filter…")
-            });
-            let conn_search = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx).placeholder("Search…")
-            });
+            let filter =
+                cx.new(|cx| crate::ui::input::InputState::new(window, cx).placeholder("Filter…"));
+            let conn_search =
+                cx.new(|cx| crate::ui::input::InputState::new(window, cx).placeholder("Search…"));
             let history_search = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx)
-                    .placeholder("Search history…")
+                crate::ui::input::InputState::new(window, cx).placeholder("Search history…")
             });
             let view =
                 cx.new(|cx| app::ThumbiApp::new(form, filter, conn_search, history_search, cx));
@@ -269,7 +265,7 @@ fn open_main_window(cx: &mut App, start: Start) {
                     }
                 }),
             }
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.new(|_| crate::ui::frame::Frame::new(view))
         },
     );
     match result {

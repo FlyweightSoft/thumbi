@@ -3,16 +3,19 @@
 //! as a coloured badge and name (like an editor's project widget), the
 //! database and schema pickers sit beside it, and icon buttons on the right.
 
+use std::rc::Rc;
+
 use super::*;
+use crate::ui::menu::{self, Fill, PopupMenu};
 
 /// The bar's text colours: (foreground, muted).
 pub(super) fn colors(cx: &App) -> (Hsla, Hsla) {
     let t = cx.theme();
-    (t.colors.foreground, t.colors.muted_foreground)
+    (t.foreground, t.muted_foreground)
 }
 
 fn hover_bg(cx: &App) -> Hsla {
-    cx.theme().colors.foreground.opacity(0.09)
+    cx.theme().foreground.opacity(0.09)
 }
 
 /// A widget of the bar: a rounded hit area that lights up under the pointer
@@ -20,15 +23,23 @@ fn hover_bg(cx: &App) -> Hsla {
 #[derive(IntoElement)]
 pub(super) struct BarItem {
     base: Stateful<Div>,
-    selected: bool,
+    menu: Option<Fill>,
 }
 
 impl BarItem {
     pub(super) fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            base: div().id(id),
-            selected: false,
+            base: div().id(id).occlude(),
+            menu: None,
         }
+    }
+
+    pub(super) fn dropdown_menu(
+        mut self,
+        fill: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.menu = Some(Rc::new(fill));
+        self
     }
 }
 
@@ -52,24 +63,24 @@ impl ParentElement for BarItem {
     }
 }
 
-impl gpui_kit::component::Selectable for BarItem {
-    fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        self.selected
-    }
-}
-
-impl DropdownMenu for BarItem {}
-
 impl RenderOnce for BarItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fg, _) = colors(cx);
         let hover = hover_bg(cx);
+        let id = self.base.interactivity().element_id.clone();
+        let (click, panel) = self
+            .menu
+            .map(|fill| menu::opener(id, fill, window, cx))
+            .unzip();
+        let panel = panel.flatten();
         self.base
+            .when_some(click, |d, f| {
+                d.role(Role::Button)
+                    .focusable()
+                    .tab_index(0)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |ev, window, cx| f(ev, window, cx))
+            })
             .h(px(26.))
             .px_1p5()
             .flex()
@@ -80,8 +91,9 @@ impl RenderOnce for BarItem {
             .text_sm()
             .font_family(crate::settings::ui_font())
             .text_color(fg)
-            .when(self.selected, |this| this.bg(hover))
+            .when(panel.is_some(), |this| this.bg(hover))
             .hover(|this| this.bg(hover))
+            .children(panel)
     }
 }
 
@@ -103,6 +115,7 @@ pub(super) fn icon_button(
     let hover = hover_bg(cx);
     div()
         .id(id)
+        .occlude()
         .size(px(26.))
         .flex()
         .flex_none()
@@ -113,7 +126,7 @@ pub(super) fn icon_button(
         .hover(|this| this.bg(hover))
         .child(Icon::new(icon).size(px(15.)))
         .tooltip(move |window, cx| {
-            let tooltip = gpui_kit::component::tooltip::Tooltip::new(tip);
+            let tooltip = crate::ui::tooltip::Tooltip::new(tip);
             if keys.is_empty() {
                 tooltip.build(window, cx)
             } else {
@@ -157,5 +170,5 @@ pub(super) fn bar(tint: u32, cx: &App) -> TitleBar {
     TitleBar::new()
         .bg(crate::ui::glass(t.title_bar, tint, 1., cx))
         .border_color(t.title_bar_border)
-        .text_color(t.colors.foreground)
+        .text_color(t.foreground)
 }

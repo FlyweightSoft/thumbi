@@ -6,15 +6,15 @@
 use crate::theme::TextCaption as _;
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Icon, Root, Sizable as _, TitleBar};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputState};
+use crate::ui::menu::PopupMenuItem;
+use crate::ui::theme::ActiveTheme as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::ui::ButtonPresets as _;
 use serde_json::Value;
@@ -368,7 +368,7 @@ impl ExportWindow {
                 window_min_size: Some(size(px(500.), px(480.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| ExportWindow::new(pool, source, window, cx));
@@ -376,7 +376,7 @@ impl ExportWindow {
                 let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
                 crate::windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {
@@ -1363,15 +1363,13 @@ impl Render for ExportWindow {
         if !self.busy
             && let Some((ok, msg)) = self.notice.take()
         {
-            crate::toast::push_top(window, cx, Some(ok), msg);
+            crate::ui::toast::push_top(window, cx, Some(ok), msg);
         }
         div()
             .size_full()
             .relative()
             .child(self.render_inner(window, cx))
-            .children(gpui_kit::component::Root::render_notification_layer(
-                window, cx,
-            ))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }
 

@@ -5,8 +5,8 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::text::TextView;
+use crate::ui::input::{Input, InputState};
+use crate::ui::markdown::{Markdown, MarkdownText};
 
 use super::*;
 use crate::s3::filter::{self, Filters};
@@ -40,7 +40,7 @@ pub(super) struct InfoInputs {
     content_type: Entity<InputState>,
     cache_control: Entity<InputState>,
     disposition: Entity<InputState>,
-    tags: Entity<TextareaState>,
+    tags: Entity<InputState>,
 }
 
 /// A size being worked out (or worked out).
@@ -55,7 +55,7 @@ pub(super) struct UsageState {
 #[derive(Default)]
 pub(super) struct RichCache {
     pub table: Option<Vec<Vec<String>>>,
-    pub markdown: Option<SharedString>,
+    pub markdown: Option<Entity<Markdown>>,
     pub json: Option<Result<serde_json::Value, String>>,
     pub open: HashSet<String>,
 }
@@ -177,7 +177,7 @@ impl StoreView {
             cache_control: field(&cc, "max-age=3600", window, cx),
             disposition: field(&cd, "attachment; filename=…", window, cx),
             tags: cx.new(|cx| {
-                let mut st = TextareaState::new(window, cx)
+                let mut st = InputState::new(window, cx)
                     .auto_grow(3, 8)
                     .placeholder("env=dev\nowner=me");
                 st.set_value(tags_text, window, cx);
@@ -471,7 +471,7 @@ impl StoreView {
         let (fg, muted, active, accent, border) = (
             t.foreground,
             t.muted_foreground,
-            t.tokens.table_active,
+            t.table_active,
             t.accent,
             t.border,
         );
@@ -567,7 +567,7 @@ impl StoreView {
     // ---- richer previews ----
 
     /// Parse what the rich form of a text preview needs (once).
-    pub(super) fn ensure_rich(&mut self) {
+    pub(super) fn ensure_rich(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.preview.as_mut() else {
             return;
         };
@@ -582,7 +582,7 @@ impl StoreView {
                 p.cache.table = Some(preview::parse_table(text, sep, ROWS_MAX));
             }
             Rich::Markdown if p.cache.markdown.is_none() => {
-                p.cache.markdown = Some(text.clone().into());
+                p.cache.markdown = Some(cx.new(|cx| Markdown::open(text.clone(), cx)));
             }
             Rich::Json if p.cache.json.is_none() => {
                 let parsed = serde_json::from_str::<serde_json::Value>(text)
@@ -619,13 +619,9 @@ impl StoreView {
                 let text = p.cache.markdown.clone()?;
                 Some(
                     div()
-                        .id("s3-md")
                         .size_full()
-                        .overflow_y_scroll()
-                        .px_5()
-                        .py_4()
                         .text_sm()
-                        .child(TextView::markdown("s3-md-text", text))
+                        .child(MarkdownText::new(&text).scroll(px(20.), px(16.)))
                         .into_any_element(),
                 )
             }
@@ -990,7 +986,7 @@ impl StoreView {
                             )
                             .child(section("Tags"));
                         body = match &info.tags {
-                            Ok(_) => body.child(Textarea::new(&inputs.tags)).child(
+                            Ok(_) => body.child(Input::new(&inputs.tags)).child(
                                 div()
                                     .flex()
                                     .items_center()

@@ -3,9 +3,9 @@
 //! Keybindings are bound in [`bind_keys`] with the `ThumbiApp` key context.
 //! Views handle them with `.on_action(cx.listener(...))`.
 
-use gpui_kit::*;
+use gpui::*;
 
-gpui_kit::actions!(
+gpui::actions!(
     database,
     [
         TogglePalette,
@@ -234,10 +234,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-enter", RunCurrent, Some("ThumbiApp")),
         KeyBinding::new("secondary-shift-enter", RunAll, Some("ThumbiApp")),
         KeyBinding::new("secondary-.", StopQuery, Some("ThumbiApp")),
-        // The gpui-base input layer binds secondary-enter (cmd+enter on macOS)
-        // in its own "Input" context, which shadows ThumbiApp while the SQL
-        // editor is focused — exactly when users press it. Bind there too so
-        // ⌘↵ always runs. (The keyboard action below ignores it while the
+        // In the SQL editor too, before any key of the editor's own: ⌘↵
+        // always runs. (The keyboard action below ignores it while the
         // command palette is open.)
         KeyBinding::new("secondary-enter", RunCurrent, Some("Input")),
         KeyBinding::new("secondary-shift-enter", RunAll, Some("Input")),
@@ -255,7 +253,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary--", DecreaseFontSize, Some("ThumbiApp")),
         KeyBinding::new("secondary-0", ResetFontSize, Some("ThumbiApp")),
         // Structure data_type editor: arrows move through the type list,
-        // Enter takes the highlighted type (registered after the kit, so
+        // Enter takes the highlighted type (bound for the list too, so
         // these win over the input's own up / down / enter).
         KeyBinding::new("up", TypePickUp, Some("TypePicker > Input")),
         // AI composer: ↑↓ / Tab pick from the `/` and `@` lists, Esc stops a reply.
@@ -271,14 +269,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TypePickConfirm, Some("TypePicker > Input")),
         // ⌘S commits every pending grid / structure / sidebar change.
         KeyBinding::new("secondary-s", SaveChanges, Some("ThumbiApp")),
-        KeyBinding::new(
-            "secondary-z",
-            gpui_kit::component::input::Undo,
-            Some("ThumbiApp"),
-        ),
+        KeyBinding::new("secondary-z", crate::ui::input::Undo, Some("ThumbiApp")),
         KeyBinding::new(
             "secondary-shift-z",
-            gpui_kit::component::input::Redo,
+            crate::ui::input::Redo,
             Some("ThumbiApp"),
         ),
         KeyBinding::new("secondary-q", Quit, None),

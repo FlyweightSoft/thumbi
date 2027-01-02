@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::*;
+use gpui::*;
 
 use crate::ssh::Session;
 use crate::ssh::exec::{Followed, follow};

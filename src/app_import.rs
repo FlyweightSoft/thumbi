@@ -6,10 +6,10 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{Icon, Root, TitleBar};
+use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::menu::PopupMenuItem;
 use serde_json::{Map, Value};
 
 use super::*;
@@ -335,7 +335,7 @@ impl ImportFileWindow {
                 window_min_size: Some(size(px(520.), px(440.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| {
@@ -361,7 +361,7 @@ impl ImportFileWindow {
                 let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
                 windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {

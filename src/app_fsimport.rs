@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Icon, Root, TitleBar};
+use crate::ui::button::Button;
+use crate::ui::icon::Icon;
+use crate::ui::icon::IconName;
+use crate::ui::input::{Input, InputState};
 
 use super::*;
 use crate::drivers::firestore::Firestore;
@@ -134,7 +134,7 @@ impl ImportWindow {
                 window_min_size: Some(size(px(480.), px(440.))),
                 focus: !crate::background(),
                 kind: crate::theme::secondary_window_kind(),
-                ..TitleBar::window_options()
+                ..crate::ui::titlebar::window_options()
             },
             move |window, cx| {
                 let view = cx.new(|cx| {
@@ -166,7 +166,7 @@ impl ImportWindow {
                 let busy = move |cx: &App| this.upgrade().is_some_and(|v| v.read(cx).busy);
                 windows::on_busy(window, busy, cx);
                 view.read(cx).focus.clone().focus(window, cx);
-                cx.new(|cx| Root::new(view, window, cx))
+                cx.new(|_| crate::ui::frame::Frame::new(view))
             },
         );
         match result {
@@ -677,6 +677,6 @@ impl Render for ImportWindow {
             .size_full()
             .relative()
             .child(self.render_inner(cx))
-            .children(Root::render_notification_layer(window, cx))
+            .children(crate::ui::toast::layer(window, cx))
     }
 }

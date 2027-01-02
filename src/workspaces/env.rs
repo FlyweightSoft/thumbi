@@ -389,20 +389,6 @@ impl Cli {
     }
 }
 
-/// A separate `gh` has its own github.com token in its folder. Only a
-/// name there isn't enough: the token is then in the computer's Keychain,
-/// where gh takes another account's once this one's is gone.
-fn gh_token_kept(folder: &Path) -> bool {
-    std::fs::read_to_string(folder.join("hosts.yml"))
-        .ok()
-        .and_then(|text| serde_norway::from_str::<serde_norway::Value>(&text).ok())
-        .is_some_and(|hosts| {
-            hosts[crate::github::HOST]["oauth_token"]
-                .as_str()
-                .is_some_and(|token| !token.is_empty())
-        })
-}
-
 /// Where a secret a terminal gets (or doesn't) comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum From {
@@ -944,45 +930,6 @@ impl Environment {
         Ok(self.assemble(&workspace.name, &folder, &shared, &text))
     }
 
-    /// How `gh` is run outside a terminal so that it is signed in as this
-    /// profile's terminals are. `None`: nobody is signed in. A separate
-    /// `gh` with no login of its own would quietly use this computer's,
-    /// which may be another client's.
-    pub fn gh(&self, workspace: &Workspace) -> Result<Option<crate::github::Access>, String> {
-        let set = self.build(workspace)?;
-        Ok(self.gh_access(set, &self.folder(workspace)))
-    }
-
-    fn gh_access(
-        &self,
-        set: Vec<(String, String)>,
-        folder: &Path,
-    ) -> Option<crate::github::Access> {
-        // Where gh will look: the profile's folder for it, unless a secret
-        // sends it elsewhere (which makes it separate too).
-        let elsewhere = set
-            .iter()
-            .find(|(name, value)| name == "GH_CONFIG_DIR" && !value.is_empty())
-            .map(|(_, value)| PathBuf::from(value));
-        let separate = is_separate(&self.private, Cli::Gh) || elsewhere.is_some();
-        let kept = elsewhere.unwrap_or_else(|| folder.join(Cli::Gh.folder()));
-        let token = Cli::Gh
-            .login_variables()
-            .iter()
-            .find(|name| set.iter().any(|(n, value)| n == *name && !value.is_empty()))
-            .map(|name| name.to_string());
-        if separate && token.is_none() && !gh_token_kept(&kept) {
-            return None;
-        }
-        // The app may have been started with someone's token around it.
-        let unset = if separate || token.is_some() {
-            [Cli::Gh.login_variables(), Cli::Gh.account_variables()].concat()
-        } else {
-            Vec::new()
-        };
-        Some(crate::github::Access { set, unset, token })
-    }
-
     /// A sign-in command with the CLI's own folder in it.
     pub fn sign_in_line(&self, workspace: &Workspace, cli: Cli, command: &str) -> String {
         let dir = self.folder(workspace).join(cli.folder());
@@ -1059,54 +1006,6 @@ mod tests {
         new_id, origins, parse, remove_line, set_line, set_separate,
     };
     use std::path::Path;
-
-    /// The wrong account is worse than none.
-    #[test]
-    fn a_separate_gh_never_falls_back_to_this_computers_login() {
-        let folder = std::env::temp_dir().join(format!("thumbi-gh-{}", super::new_id()));
-        let mut env = Environment::new("dev".into());
-        // As on this Mac: nothing held back, whoever is signed in here.
-        let same = env.gh_access(Vec::new(), &folder).unwrap();
-        assert!(same.unset.is_empty() && same.token.is_none());
-
-        env.private = vec![Cli::Gh];
-        assert_eq!(env.gh_access(Vec::new(), &folder), None);
-        let empty = vec![("GH_TOKEN".to_string(), String::new())];
-        assert_eq!(env.gh_access(empty, &folder), None);
-
-        // A token of its own, with the app's own ones kept out.
-        let own = vec![("GITHUB_TOKEN".to_string(), "t".to_string())];
-        let own = env.gh_access(own, &folder).unwrap();
-        assert_eq!(own.token.as_deref(), Some("GITHUB_TOKEN"));
-        assert!(own.unset.contains(&"GH_TOKEN"));
-
-        std::fs::create_dir_all(folder.join("gh")).unwrap();
-        let hosts = |text: &str| std::fs::write(folder.join("gh/hosts.yml"), text).unwrap();
-        // A name whose token is in the Keychain, another server's token,
-        // and a file that isn't one.
-        for text in [
-            "github.com:\n  user: me\n",
-            "ghe.example.com:\n  user: me\n  oauth_token: t\n",
-            "[",
-        ] {
-            hosts(text);
-            assert_eq!(env.gh_access(Vec::new(), &folder), None, "{text}");
-        }
-        hosts("github.com:\n  user: me\n  oauth_token: t\n");
-        let signed_in = env.gh_access(Vec::new(), &folder).unwrap();
-        assert!(signed_in.token.is_none() && signed_in.unset.contains(&"GH_TOKEN"));
-
-        // Sent to another folder, it is that one's login that counts.
-        let to = |dir: &str| {
-            let dir = folder.join(dir).to_string_lossy().into_owned();
-            vec![("GH_CONFIG_DIR".to_string(), dir)]
-        };
-        assert_eq!(env.gh_access(to("other"), &folder), None);
-        assert!(env.gh_access(to("gh"), &folder).is_some());
-        env.private.clear();
-        assert_eq!(env.gh_access(to("other"), &folder), None);
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
 
     #[test]
     fn reads_env_text() {

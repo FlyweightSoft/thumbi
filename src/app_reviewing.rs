@@ -153,19 +153,19 @@ pub(super) fn review_chip(
             .cursor_pointer()
             .hover(move |d| d.bg(color.opacity(0.3)))
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                crate::ui::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(move |_, window, cx| {
                 // (Not the card's click, which opens its details.)
                 cx.stop_propagation();
                 let place = first.place.clone();
-                app.update(cx, |this, cx| this.review_card(place, window, cx))
+                app.update(cx, |this, cx| this.review_pull(place, window, cx))
             })
             .into_any_element(),
     )
 }
 
-pub(in crate::app) fn need_color(need: Need, t: &gpui_kit::component::theme::Theme) -> Hsla {
+pub(in crate::app) fn need_color(need: Need, t: &crate::ui::theme::Theme) -> Hsla {
     match need {
         Need::Review => t.primary,
         Need::Conflicts | Need::Failing => t.red,
@@ -353,7 +353,7 @@ impl ThumbiApp {
                     .label(format!("Review #{}", place.number))
                     .tooltip("Read its changes, discussion and checks here, on the board")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.review_card(place.clone(), window, cx)
+                        this.review_pull(place.clone(), window, cx)
                     }))
             })
             .collect()

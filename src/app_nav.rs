@@ -291,7 +291,7 @@ impl ThumbiApp {
             .collect::<Vec<_>>()
             .join("\n\n");
         let editor = cx.new(|cx| {
-            let mut st = gpui_kit::component::input::EditorState::new(window, cx)
+            let mut st = crate::ui::editor::EditorState::new(window, cx)
                 .language("sql")
                 .line_number(true)
                 .soft_wrap(true)
@@ -344,11 +344,10 @@ impl ThumbiApp {
                         ),
                     )
                     .child(
-                        div().flex_1().min_h_0().child(
-                            gpui_kit::component::input::Editor::new(&editor)
-                                .bordered(false)
-                                .h_full(),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(crate::ui::editor::Editor::new(&editor)),
                     )
                     .child(
                         crate::ui::footer("Nothing is saved until you choose Save Changes", cx)

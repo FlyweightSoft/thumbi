@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
+use crate::ui::button::Button;
+use crate::ui::checkbox::Checkbox;
 
 use super::*;
 use crate::migrate::{Plan, Source};
@@ -358,8 +358,7 @@ impl ThumbiApp {
                             .items_center()
                             .justify_center()
                             .child(
-                                Icon::default()
-                                    .data(include_bytes!("../assets/icons/ui/docker.svg"))
+                                Icon::svg(include_bytes!("../assets/icons/ui/docker.svg"))
                                     .size(px(26.))
                                     .text_color(gpui::white()),
                             )
