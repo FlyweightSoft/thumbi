@@ -61,10 +61,7 @@ fn place_of(card: &Card) -> Option<github::pull::Place> {
 impl ThumbiApp {
     fn board_source(&self) -> Option<Source> {
         let workspace = self.board_workspace()?.clone();
-        Some(Source {
-            profile: workspace.board.clone().unwrap_or_default().profile,
-            workspace,
-        })
+        Some(Source { workspace })
     }
 
     fn change_card(&mut self, id: &str, change: impl FnOnce(&mut Card)) {

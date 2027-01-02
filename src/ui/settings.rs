@@ -530,6 +530,11 @@ impl SettingsState {
         cx.notify();
     }
 
+    /// Show a page, by its title.
+    pub fn show(&mut self, page: &'static str, cx: &mut Context<Self>) {
+        self.go(page.into(), None, cx);
+    }
+
     fn fold(&mut self, page: &SharedString, cx: &mut Context<Self>) {
         match self.unfolded.iter().position(|title| title == page) {
             Some(ix) => drop(self.unfolded.remove(ix)),

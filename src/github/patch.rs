@@ -136,62 +136,6 @@ fn lines_of(text: &str) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-/// A line of a file is the one that `gh` gave. It writes control
-/// characters, and in code their escapes too, as a terminal would:
-/// `\u001b` as `\^[`.
-fn same(file: &str, given: &str) -> bool {
-    let (mut file, mut given) = (file, given);
-    loop {
-        let alike = file
-            .bytes()
-            .zip(given.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        // (Up to a whole character.)
-        let alike = (0..=alike)
-            .rev()
-            .find(|&n| file.is_char_boundary(n) && given.is_char_boundary(n))
-            .unwrap_or(0);
-        (file, given) = (&file[alike..], &given[alike..]);
-        if file.is_empty() && given.is_empty() {
-            return true;
-        }
-        let (code, rest) = match file.strip_prefix('u') {
-            // (The backslash before it was alike.)
-            Some(escape) => match escape.get(..4).map(|hex| u32::from_str_radix(hex, 16)) {
-                Some(Ok(code)) => (code, &escape[4..]),
-                _ => return false,
-            },
-            None => match file.chars().next() {
-                Some(c) => (c as u32, &file[c.len_utf8()..]),
-                None => return false,
-            },
-        };
-        let caret = match code {
-            0..0x20 | 0x80..0xa0 => (code as u8 & 0x1f) + b'@',
-            0x7f => b'?',
-            _ => return false,
-        };
-        match given
-            .strip_prefix('^')
-            .and_then(|g| g.strip_prefix(caret as char))
-        {
-            Some(left) => (file, given) = (rest, left),
-            None => return false,
-        }
-    }
-}
-
-/// `gh` may have written some of these lines otherwise than they are
-/// (see [`same`]).
-pub fn rewritten(lines: &[Line]) -> bool {
-    lines.iter().any(|l| {
-        l.text
-            .match_indices("\\^")
-            .any(|(at, _)| matches!(l.text.as_bytes().get(at + 2), Some(b'?'..=b'_')))
-    })
-}
-
 /// About how many columns a line takes when drawn.
 pub fn width(text: &str) -> usize {
     visible(text, true)
@@ -225,18 +169,12 @@ pub fn within(changes: &[Line], text: &str) -> Option<Vec<Line>> {
             Kind::Note => out.push(line.clone()),
             _ => {
                 if line.new.is_some() {
-                    // (As it is in the file, not as gh wrote it.)
-                    if line.new != Some(new) || !same(at(new)?, &line.text) {
+                    if line.new != Some(new) || at(new)? != line.text {
                         return None;
                     }
-                    out.push(Line {
-                        text: at(new)?.to_string(),
-                        ..line.clone()
-                    });
                     new += 1;
-                } else {
-                    out.push(line.clone());
                 }
+                out.push(line.clone());
                 if line.old.is_some() {
                     old += 1;
                 }
@@ -417,18 +355,6 @@ mod tests {
             ["Added - 1 x", "Added - 2 "]
         );
         assert_eq!(plain("", Kind::Added), []);
-    }
-
-    #[test]
-    fn a_line_gh_wrote_otherwise_still_fits() {
-        assert!(same(r#"a\u0000b\u001b[0m é"#, r#"a\^@b\^[[0m é"#));
-        assert!(same("x\u{1b}[1m", "x^[[1m"));
-        assert!(same(r"\^[a-z]", r"\^[a-z]"));
-        assert!(!same(r"a\u0041", r"a\^A") && !same("é", "è") && !same("ab", "a"));
-        let (changes, _) = parse("@@ -1 +1 @@\n-a\n+b\\^@");
-        assert!(rewritten(&changes) && !rewritten(&parse(PATCH).0));
-        let all = within(&changes, "b\\u0000\n").unwrap();
-        assert_eq!(all[1].text, r"b\u0000");
     }
 
     #[test]

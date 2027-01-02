@@ -57,6 +57,8 @@ mod files;
 mod firestore_import;
 #[path = "app_firestore.rs"]
 mod firestore_view;
+#[path = "app_github.rs"]
+mod github_view;
 #[path = "app_guard.rs"]
 mod guard;
 pub use guard::{quit_guarded, restart_to_update_guarded};
@@ -583,6 +585,10 @@ impl ThumbiApp {
     ) -> Self {
         Self::watch_console(cx);
         Self::watch_pull_counts(cx);
+        cx.observe_global::<crate::github_sign_in::AccountsChanged>(|this, cx| {
+            this.github_changed(cx)
+        })
+        .detach();
         Self {
             screen: AppScreen::Connection,
             status_line: "Not connected".to_string(),

@@ -24,11 +24,10 @@ use crate::github::{
     self, Board, By, Card, Details, Group, Kind, Listing, Place, Problem, Project, Source, State,
 };
 use crate::workspaces::Workspace;
-use crate::workspaces::env::{Cli, is_separate};
 
 /// How old the cards get before they are read again.
 const STALE: Duration = Duration::from_secs(120);
-/// How often a login that was missing is looked for again.
+/// How often it is looked whether they are.
 const RETRY: Duration = Duration::from_secs(10);
 /// A card's height: its three rows, which grow with the text, and the
 /// room around them, which doesn't.
@@ -66,10 +65,8 @@ impl Column {
     ];
 }
 
-/// Choosing the project: whose login, and what it can see.
+/// Choosing the project, among what the account can see.
 struct Choosing {
-    /// A profile's id, or empty for this computer's login.
-    profile: String,
     search: Entity<InputState>,
     _search: Subscription,
     /// Whose projects to list, when looked up by name.
@@ -130,6 +127,22 @@ impl BoardPage {
     fn card(&self) -> Option<&Card> {
         let id = self.card.as_ref()?;
         self.project.as_ref()?.cards.iter().find(|c| c.id == *id)
+    }
+
+    /// Nothing of what was read stays: it is another project now, or read
+    /// with another account.
+    fn forget(&mut self) {
+        self.turn += 1;
+        self.loading = false;
+        self.project = None;
+        self.problem = None;
+        self.read_at = None;
+        self.saving.clear();
+        self.unsaved = None;
+        self.labels.clear();
+        self.card = None;
+        self.details = None;
+        self.detail_reads += 1;
     }
 
     /// Work out the groups again, for a project shown as `board` says.
@@ -344,13 +357,6 @@ fn card_place(card: &Card) -> String {
     }
 }
 
-/// This profile's `gh` keeps a login of its own.
-pub(super) fn own_gh(w: &Workspace, profile: &str) -> bool {
-    w.environments
-        .iter()
-        .any(|e| e.id == profile && is_separate(&e.private, Cli::Gh))
-}
-
 /// What to look for among the projects listed. The name or link that was
 /// looked up isn't also a search in what it found.
 fn search_words(typed: &str, looked_up: Option<&str>) -> String {
@@ -358,35 +364,6 @@ fn search_words(typed: &str, looked_up: Option<&str>) -> String {
         Some(Place::Owner(name)) if Some(name.as_str()) == looked_up => String::new(),
         _ => typed.trim().to_lowercase(),
     }
-}
-
-/// The command that puts a missing login right. A profile's own `gh`
-/// keeps its login in the profile's folder, not in this Mac's keychain.
-/// `scope`: the permission to ask for too.
-pub(super) fn cure(
-    problem: &Problem,
-    separate: bool,
-    scope: Option<&str>,
-) -> Option<(&'static str, String)> {
-    let (label, command, scope) = match problem {
-        Problem::SignedOut | Problem::NoLogin => ("Sign In", "login", scope),
-        Problem::NoPermission(None) => ("Give Permission", "refresh", scope),
-        // (Only asked for once something is changed.)
-        Problem::ReadOnly(None) => ("Give Permission", "refresh", Some("project")),
-        _ => return None,
-    };
-    let mut command = format!("gh auth {command} --hostname {}", github::HOST);
-    if let Some(scope) = scope {
-        command.push_str(&format!(" -s {scope}"));
-    }
-    Some((
-        label,
-        // (A profile sent to a folder by a secret has its own login too.)
-        match separate || *problem == Problem::NoLogin {
-            true => format!("{command} --insecure-storage"),
-            false => command,
-        },
-    ))
 }
 
 impl ThumbiApp {
@@ -486,8 +463,7 @@ impl ThumbiApp {
         } else {
             self.choose_project(window, cx);
         }
-        // Read again while it is in front: now and then, and soon when a
-        // login was missing (it is being put right in a terminal).
+        // Read again now and then while it is in front.
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor().timer(RETRY).await;
@@ -515,21 +491,8 @@ impl ThumbiApp {
         let Some(page) = self.board.as_ref().filter(|_| in_front) else {
             return;
         };
-        match &page.choosing {
-            Some(choosing) => {
-                if let Some(Err(problem)) = &choosing.listing
-                    && problem.fixable()
-                    && !choosing.looking
-                {
-                    self.list_projects(choosing.owner.clone(), cx);
-                }
-            }
-            None => {
-                let soon = page.problem.as_ref().is_some_and(Problem::fixable);
-                if soon || page.asked.elapsed() >= STALE {
-                    self.load_board(cx);
-                }
-            }
+        if page.choosing.is_none() && page.asked.elapsed() >= STALE {
+            self.load_board(cx);
         }
     }
 
@@ -539,7 +502,6 @@ impl ThumbiApp {
             let board = w.board.clone()?;
             let source = Source {
                 workspace: w.clone(),
-                profile: board.profile.clone(),
             };
             Some((source, board))
         }) else {
@@ -611,23 +573,6 @@ impl ThumbiApp {
     // ---- choosing the project ----
 
     fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(w) = self.board_workspace() else {
-            return;
-        };
-        // The login it has, or the project's own one if a profile has
-        // that, or this computer's.
-        let profile = match &w.board {
-            Some(board) if w.environments.iter().any(|e| e.id == board.profile) => {
-                board.profile.clone()
-            }
-            Some(board) if board.profile.is_empty() => String::new(),
-            _ => w
-                .environments
-                .iter()
-                .find(|e| is_separate(&e.private, Cli::Gh))
-                .map(|e| e.id.clone())
-                .unwrap_or_default(),
-        };
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(
                 "Find a project, or paste its link or an owner's name and press Return",
@@ -651,7 +596,6 @@ impl ThumbiApp {
         });
         if let Some(page) = &mut self.board {
             page.choosing = Some(Choosing {
-                profile,
                 search,
                 _search: sub,
                 owner: None,
@@ -687,10 +631,7 @@ impl ThumbiApp {
         let turn = page.listings;
         choosing.looking = true;
         choosing.owner = owner.clone();
-        let source = Source {
-            workspace,
-            profile: choosing.profile.clone(),
-        };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let read = cx
@@ -738,19 +679,10 @@ impl ThumbiApp {
         let Some(page) = &mut self.board else {
             return;
         };
-        let Some(choosing) = page.choosing.take() else {
+        if page.choosing.take().is_none() {
             return;
-        };
-        page.turn += 1;
-        page.loading = false;
-        page.project = None;
-        page.problem = None;
-        page.read_at = None;
-        page.saving.clear();
-        page.unsaved = None;
-        page.labels.clear();
-        page.card = None;
-        page.details = None;
+        }
+        page.forget();
         self.set_board(
             |board| {
                 // (How it is shown stays, unless it is another project.)
@@ -761,7 +693,6 @@ impl ThumbiApp {
                 board.owner = owner;
                 board.number = number;
                 board.title = title;
-                board.profile = choosing.profile;
             },
             cx,
         );
@@ -780,37 +711,16 @@ impl ThumbiApp {
         cx.notify();
     }
 
-    /// Run what puts the login right in a terminal, with the same profile.
-    fn cure_board(&mut self, command: String, cx: &mut Context<Self>) {
-        let Some(w) = self.board_workspace() else {
+    /// Another account reads GitHub now.
+    pub(super) fn board_anew(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.board else {
             return;
         };
-        let profile = match self.board.as_ref().and_then(|p| p.choosing.as_ref()) {
-            Some(choosing) => choosing.profile.clone(),
-            None => w.board.clone().unwrap_or_default().profile,
-        };
-        let name = w.name.clone();
-        self.sign_in_to_github(&name, &profile, command, cx);
-    }
-
-    pub(super) fn sign_in_to_github(
-        &mut self,
-        name: &str,
-        profile: &str,
-        command: String,
-        cx: &mut Context<Self>,
-    ) {
-        let title = "gh sign-in".to_string();
-        // (An older notice isn't about this.)
-        self.collection_notice = None;
-        if profile.is_empty() {
-            self.run_on_this_mac(name, title, command, cx);
+        page.forget();
+        if page.choosing.is_some() {
+            self.list_anew(None, cx);
         } else {
-            self.run_in_env(name, profile, None, Some((title, command)), cx);
-            // (A profile that can't start its terminal says why there.)
-            if let Some(notice) = self.collection_notice.take() {
-                self.toast(false, notice);
-            }
+            self.load_board(cx);
         }
     }
 
@@ -840,10 +750,7 @@ impl ThumbiApp {
         page.changes += 1;
         page.unsaved = None;
         let (opening, turn) = (page.id.clone(), page.turn);
-        let source = Source {
-            profile: workspace.board.clone().unwrap_or_default().profile,
-            workspace,
-        };
+        let source = Source { workspace };
         self.regroup_board(cx);
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let set = cx
@@ -942,10 +849,7 @@ impl ThumbiApp {
         if content.is_empty() {
             return;
         }
-        let source = Source {
-            profile: workspace.board.clone().unwrap_or_default().profile,
-            workspace,
-        };
+        let source = Source { workspace };
         page.detail_reads += 1;
         let (opening, turn) = (page.id.clone(), page.detail_reads);
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
@@ -1054,49 +958,45 @@ impl ThumbiApp {
             cx,
         );
         let line = div()
+            .flex()
+            .items_center()
+            .gap_2()
             .px(px(16.))
             .py(px(12.))
             .text_size(zrem(13.))
             .font_family(ui)
             .text_color(muted);
         let line = match &w.board {
-            None => line.child(
+            None => line.child(div().min_w_0().child(
                 "Show this project's GitHub board here: its issues and pull requests by status.",
-            ),
-            Some(board) => {
-                let login = match w.environments.iter().find(|e| e.id == board.profile) {
-                    Some(env) => format!("with the {} profile's login", env.name),
-                    None if board.profile.is_empty() => "with this computer's login".to_string(),
-                    None => "its profile was deleted".to_string(),
-                };
-                line.flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("ws-board-name")
-                            .flex_none()
-                            .max_w(px(420.))
-                            .truncate()
-                            .text_size(zrem(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .hover(|d| d.underline())
-                            .cursor_pointer()
-                            .child(match board.title.is_empty() {
-                                true => format!("Project #{}", board.number),
-                                false => board.title.clone(),
-                            })
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_board(window, cx)),
-                            ),
-                    )
-                    .child(div().min_w_0().truncate().child(format!(
-                        "{} · project #{} · {login}",
-                        board.owner, board.number
-                    )))
-            }
-        };
+            )),
+            Some(board) => line
+                .child(
+                    div()
+                        .id("ws-board-name")
+                        .flex_none()
+                        .max_w(px(420.))
+                        .truncate()
+                        .text_size(zrem(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .hover(|d| d.underline())
+                        .cursor_pointer()
+                        .child(match board.title.is_empty() {
+                            true => format!("Project #{}", board.number),
+                            false => board.title.clone(),
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| this.open_board(window, cx))),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("{} · project #{}", board.owner, board.number)),
+                ),
+        }
+        .child(div().flex_1())
+        .child(self.account_button("ws-github-account", w, cx));
         section_card(cx)
             .child(heading)
             .child(line)
@@ -1269,102 +1169,16 @@ impl ThumbiApp {
         )
     }
 
-    fn board_problem(
-        &self,
-        w: &Workspace,
-        profile: &str,
-        problem: &Problem,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let cure = cure(problem, own_gh(w, profile), Some("read:project"));
+    fn board_problem(&self, w: &Workspace, problem: &Problem, cx: &mut Context<Self>) -> Div {
         self.github_problem(
+            w,
             problem,
-            cure,
-            |this, cx| match this.board.as_ref().is_some_and(|p| p.choosing.is_some()) {
-                true => {
-                    let owner = this
-                        .board
-                        .as_ref()
-                        .and_then(|p| p.choosing.as_ref())
-                        .and_then(|c| c.owner.clone());
-                    this.list_projects(owner, cx)
-                }
-                false => this.load_board(cx),
+            |this, cx| match this.board.as_ref().and_then(|p| p.choosing.as_ref()) {
+                Some(choosing) => this.list_projects(choosing.owner.clone(), cx),
+                None => this.load_board(cx),
             },
-            |this, command, cx| this.cure_board(command, cx),
             cx,
         )
-    }
-
-    /// What went wrong, and the ways to put it right: the command for it,
-    /// with its button's label.
-    pub(super) fn github_problem(
-        &self,
-        problem: &Problem,
-        cure: Option<(&'static str, String)>,
-        retry: fn(&mut Self, &mut Context<Self>),
-        run: fn(&mut Self, String, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let muted = cx.theme().muted_foreground;
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .px(px(24.))
-            .py(px(40.))
-            .child(
-                Icon::new(IconName::SquareKanban)
-                    .size(px(28.))
-                    .text_color(muted),
-            )
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_size(zrem(13.))
-                    .text_color(muted)
-                    .child(problem.explain()),
-            )
-            .children(cure.as_ref().map(|(_, command)| {
-                div()
-                    .text_size(zrem(12.))
-                    .font_family(crate::settings::editor_font())
-                    .text_color(muted)
-                    .child(command.clone())
-            }))
-            .when(*problem == Problem::NoGh, |d| {
-                d.child(
-                    Button::new("board-get-gh")
-                        .small()
-                        .outline()
-                        .label("How to Install It")
-                        .on_click(|_, _, cx| cx.open_url("https://cli.github.com")),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("board-retry")
-                            .small()
-                            .outline()
-                            .label("Try Again")
-                            .on_click(cx.listener(move |this, _, _, cx| retry(this, cx))),
-                    )
-                    .children(cure.map(|(label, command)| {
-                        Button::new("board-cure")
-                            .small()
-                            .primary()
-                            .label(label)
-                            .tooltip("Runs the command above in a terminal here")
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| run(this, command.clone(), cx)),
-                            )
-                    })),
-            )
     }
 
     fn render_choosing(
@@ -1376,48 +1190,10 @@ impl ThumbiApp {
         let t = cx.theme();
         let (muted, border) = (t.muted_foreground, t.border);
         let hover = muted.opacity(0.08);
-        // Whose login reads it: said first, as it decides what is listed.
-        let mut logins = vec![(String::new(), "This Computer".to_string())];
-        logins.extend(
-            w.environments
-                .iter()
-                .map(|e| (e.id.clone(), e.name.clone())),
-        );
-        let picker = (logins.len() > 1).then(|| {
-            let mut track = crate::ui::segmented(cx);
-            for (ix, (id, name)) in logins.into_iter().enumerate() {
-                let active = id == choosing.profile;
-                track = track.child(
-                    crate::ui::segment(("board-login", ix), name, active, cx).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(choosing) =
-                                this.board.as_mut().and_then(|p| p.choosing.as_mut())
-                            {
-                                choosing.profile = id.clone();
-                            }
-                            let owner = this
-                                .board
-                                .as_ref()
-                                .and_then(|p| p.choosing.as_ref())
-                                .and_then(|c| c.owner.clone());
-                            this.list_anew(owner, cx);
-                        }),
-                    ),
-                );
-            }
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(zrem(13.))
-                        .text_color(muted)
-                        .child("GitHub login of"),
-                )
-                .child(track)
-        });
+        // The account that reads it: said first, as it decides what is listed.
+        let picker = div()
+            .flex()
+            .child(self.account_button("board-account", w, cx));
         let typed = choosing.search.read(cx).value();
         let words = search_words(&typed, choosing.owner.as_deref());
         let mut list = div().flex().flex_col();
@@ -1432,7 +1208,7 @@ impl ThumbiApp {
                 );
             }
             Some(Err(problem)) => {
-                list = list.child(self.board_problem(w, &choosing.profile, problem, cx));
+                list = list.child(self.board_problem(w, problem, cx));
             }
             Some(Ok(listing)) => {
                 let found: Vec<_> = listing
@@ -1545,7 +1321,7 @@ impl ThumbiApp {
                     .gap_3()
                     .px(px(20.))
                     .py(px(14.))
-                    .children(picker)
+                    .child(picker)
                     .child(
                         div()
                             .flex()
@@ -1583,7 +1359,7 @@ impl ThumbiApp {
         let Some(project) = page.project.clone() else {
             let waiting = div().flex_1().flex().items_center().justify_center();
             return match &page.problem {
-                Some(problem) => waiting.child(self.board_problem(w, &board.profile, problem, cx)),
+                Some(problem) => waiting.child(self.board_problem(w, problem, cx)),
                 None => waiting.child(Spinner::new()),
             }
             .into_any_element();
@@ -1603,7 +1379,6 @@ impl ThumbiApp {
             .children(page.problem.as_ref().map(|problem| {
                 self.board_trouble(
                     w,
-                    &board,
                     "board-old-cure",
                     "These cards couldn't be read again.",
                     problem,
@@ -1613,7 +1388,6 @@ impl ThumbiApp {
             .children(page.unsaved.as_ref().map(|problem| {
                 self.board_trouble(
                     w,
-                    &board,
                     "board-unsaved-cure",
                     "The status wasn't changed.",
                     problem,
@@ -1644,7 +1418,6 @@ impl ThumbiApp {
     fn board_trouble(
         &self,
         w: &Workspace,
-        board: &Board,
         id: &'static str,
         what: &str,
         problem: &Problem,
@@ -1665,20 +1438,7 @@ impl ThumbiApp {
                     .min_w_0()
                     .child(format!("{what} {}", problem.explain())),
             )
-            .children(
-                cure(problem, own_gh(w, &board.profile), Some("read:project")).map(
-                    |(label, command)| {
-                        Button::new(id)
-                            .small()
-                            .primary()
-                            .label(label)
-                            .tooltip(format!("Runs {command} in a terminal here"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.cure_board(command.clone(), cx)
-                            }))
-                    },
-                ),
-            )
+            .children(self.sign_in_button(id, w, problem, cx))
     }
 
     /// Board or table, by what, and which cards.
@@ -2304,7 +2064,7 @@ impl ThumbiApp {
                                     d.cursor_pointer().hover(|d| d.underline()).on_click(
                                         cx.listener(move |this, _, window, cx| match &pull {
                                             Some(pull) => {
-                                                this.review_card(pull.clone(), window, cx)
+                                                this.review_pull(pull.clone(), window, cx)
                                             }
                                             None => cx.open_url(&url),
                                         }),
@@ -2414,7 +2174,7 @@ impl ThumbiApp {
                                     .label("Review")
                                     .tooltip("Read its changes, discussion and checks here")
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.review_card(pull.clone(), window, cx)
+                                        this.review_pull(pull.clone(), window, cx)
                                     }))
                             }),
                     )
@@ -2822,7 +2582,7 @@ fn table_row(
 #[cfg(test)]
 mod tests {
     // (Not all of it: gpui has a `test` of its own.)
-    use super::{Problem, cure, search_words};
+    use super::search_words;
 
     #[test]
     fn an_owner_looked_up_is_not_also_searched_for() {
@@ -2836,35 +2596,5 @@ mod tests {
         // Then a search in what was found, or before anything was looked up.
         assert_eq!(search_words("Road Map", Some("acme")), "road map");
         assert_eq!(search_words("acme", None), "acme");
-    }
-
-    #[test]
-    fn the_cure_is_shown_for_what_a_terminal_can_put_right() {
-        let command =
-            |p: &Problem, separate| cure(p, separate, Some("read:project")).map(|(_, c)| c);
-        assert_eq!(
-            command(&Problem::SignedOut, true).as_deref(),
-            Some("gh auth login --hostname github.com -s read:project --insecure-storage")
-        );
-        assert_eq!(
-            command(&Problem::NoPermission(None), false).as_deref(),
-            Some("gh auth refresh --hostname github.com -s read:project")
-        );
-        // To change a status the login needs more than to read it.
-        assert_eq!(
-            command(&Problem::ReadOnly(None), true).as_deref(),
-            Some("gh auth refresh --hostname github.com -s project --insecure-storage")
-        );
-        // Pull requests need nothing beyond what any login has.
-        assert_eq!(
-            cure(&Problem::SignedOut, false, None)
-                .map(|(_, c)| c)
-                .as_deref(),
-            Some("gh auth login --hostname github.com")
-        );
-        // gh won't change a token that isn't its own.
-        let token = Problem::NoPermission(Some("GH_TOKEN".into()));
-        assert_eq!(command(&token, false), None);
-        assert_eq!(command(&Problem::Other("x".into()), false), None);
     }
 }

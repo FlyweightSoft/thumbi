@@ -296,7 +296,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         let Some(thread) = pull.threads.get(tix).cloned() else {
@@ -307,7 +307,7 @@ impl ThumbiApp {
         };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
@@ -430,16 +430,12 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let (Some((writing, _)), Some(pull), Some(profile)) = (
-            page.writing.clone(),
-            page.pull.clone(),
-            page.profile.clone(),
-        ) else {
+        let (Some((writing, _)), Some(pull)) = (page.writing.clone(), page.pull.clone()) else {
             return;
         };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let sent = cx
@@ -516,10 +512,9 @@ impl ThumbiApp {
         let Some(page) = self.review.as_ref().filter(|p| !p.sending) else {
             return;
         };
-        let (Some((event, text)), Some(pull), Some(profile), Some(place)) = (
+        let (Some((event, text)), Some(pull), Some(place)) = (
             page.finishing.clone(),
             page.pull.clone(),
-            page.profile.clone(),
             page.place.clone(),
         ) else {
             return;
@@ -541,7 +536,7 @@ impl ThumbiApp {
         if let Some(page) = &mut self.review {
             page.sending = true;
         }
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let sent = cx
@@ -581,12 +576,9 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.sending) else {
             return;
         };
-        let Some(profile) = page.profile.clone() else {
-            return;
-        };
         page.sending = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx

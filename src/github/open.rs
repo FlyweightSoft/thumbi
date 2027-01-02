@@ -522,7 +522,6 @@ mod tests {
     fn reads_real_ones() {
         let source = Source {
             workspace: Default::default(),
-            profile: String::new(),
         };
         let repos: Vec<String> = std::env::var("THUMBI_REPOS")
             .unwrap()

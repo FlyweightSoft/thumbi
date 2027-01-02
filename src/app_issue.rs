@@ -206,16 +206,12 @@ impl ThumbiApp {
             .unwrap_or_default()
     }
 
-    /// The workspace the form is of, and the login it is made with.
+    /// The workspace the form is of, whose account it is made with.
     fn issue_source(&self) -> Option<Source> {
         let form = self.issue.as_ref()?;
         let w = self.workspaces.iter().find(|w| w.id == form.workspace)?;
-        let profile = (w.board.as_ref().map(|b| b.profile.clone()))
-            .or_else(|| w.github.profile.clone())
-            .unwrap_or_default();
         Some(Source {
             workspace: w.clone(),
-            profile,
         })
     }
 

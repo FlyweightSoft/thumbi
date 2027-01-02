@@ -58,10 +58,7 @@ impl ThumbiApp {
     fn tend_with(&self) -> Option<(Source, String, Arc<Pull>)> {
         let workspace = self.review_workspace()?.clone();
         let page = self.review.as_ref()?;
-        let source = Source {
-            workspace,
-            profile: page.profile.clone()?,
-        };
+        let source = Source { workspace };
         Some((source, page.id.clone(), page.pull.clone()?))
     }
 

@@ -11,7 +11,7 @@ use crate::ui::checkbox::Checkbox;
 use crate::ui::input::{Input, InputState};
 use crate::ui::spinner::Spinner;
 
-use super::pulls_view::{count_of, login_of};
+use super::pulls_view::count_of;
 use super::*;
 use crate::github::Source;
 use crate::github::checkout::{self, Branch};
@@ -383,10 +383,7 @@ impl ThumbiApp {
         if ask.is_empty() {
             return;
         }
-        let source = Source {
-            profile: login_of(&w),
-            workspace: w,
-        };
+        let source = Source { workspace: w };
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let found = cx
                 .background_executor()

@@ -159,7 +159,7 @@ pub(super) fn review_chip(
                 // (Not the card's click, which opens its details.)
                 cx.stop_propagation();
                 let place = first.place.clone();
-                app.update(cx, |this, cx| this.review_card(place, window, cx))
+                app.update(cx, |this, cx| this.review_pull(place, window, cx))
             })
             .into_any_element(),
     )
@@ -353,7 +353,7 @@ impl ThumbiApp {
                     .label(format!("Review #{}", place.number))
                     .tooltip("Read its changes, discussion and checks here, on the board")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.review_card(place.clone(), window, cx)
+                        this.review_pull(place.clone(), window, cx)
                     }))
             })
             .collect()

@@ -41,7 +41,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut() else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         let Some(was) = page
@@ -69,7 +69,7 @@ impl ThumbiApp {
             page.open_file(next);
         }
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let sent = path.clone();

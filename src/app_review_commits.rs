@@ -54,7 +54,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut() else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         if page.scope == scope && !page.scope_loading {
@@ -75,7 +75,7 @@ impl ThumbiApp {
         };
         page.scope_loading = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         let place = pull.place.clone();
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {

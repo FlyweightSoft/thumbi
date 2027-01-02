@@ -35,6 +35,7 @@ mod erd_view;
 mod export;
 mod filter;
 mod github;
+mod github_sign_in;
 mod grid;
 mod hints;
 mod icons;

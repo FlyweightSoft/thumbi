@@ -1,20 +1,19 @@
-//! GitHub Projects, read through the GitHub CLI (`gh`) with the login of
-//! a workspace's profile or of this computer: which projects there are, a
-//! project's cards, and what a card's details show. One thing here changes
+//! GitHub Projects, read from GitHub's API with the account a workspace
+//! uses (see [`account`]): which projects there are, a project's cards, and
+//! what a card's details show. One thing here changes
 //! something on GitHub: [`set_status`], which moves a card to another
 //! status. Every other call is a GraphQL query, or a GET.
 
 use std::collections::HashSet;
-use std::io::Write as _;
-use std::path::PathBuf;
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::workspaces::Workspace;
 
+pub mod account;
 pub mod checkout;
 pub mod commit;
 pub mod create;
@@ -31,8 +30,9 @@ const PAGES: usize = 20;
 /// The one GitHub that boards are read from.
 pub const HOST: &str = "github.com";
 /// The most that is taken of one answer.
-const MOST: u64 = 64 * 1024 * 1024;
-/// A `gh` that hasn't answered by then is stopped.
+const MOST: usize = 64 * 1024 * 1024;
+const API: &str = "https://api.github.com";
+/// An answer that isn't here by then is given up.
 const WAIT: Duration = Duration::from_secs(60);
 
 /// The project a workspace shows, and how (kept in `workspaces.json`).
@@ -44,8 +44,9 @@ pub struct Board {
     pub number: u32,
     /// As it was called when last read.
     pub title: String,
-    /// The profile (by id) whose `gh` login reads it; empty: this
-    /// computer's own.
+    /// Until 0.15: the profile (by id) whose `gh` login read it. Kept until
+    /// the workspace's account is chosen ([`account::of`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub profile: String,
     /// Shown as cards in columns; else (the default) as a table. (A
     /// `table` kept by older versions is let go: every board starts as a
@@ -59,17 +60,16 @@ pub struct Board {
     pub groups: String,
 }
 
-/// Whose logins a workspace reads pull requests with (kept in
-/// `workspaces.json`).
+/// Which GitHub account a workspace uses (kept in `workspaces.json`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Logins {
-    /// The profile (by id; empty: this computer's own login) chosen for
-    /// pull requests opened by their link.
+    /// Its own account, by id. `None`: the shared one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Until 0.15: the profile whose `gh` login read its pull requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// The account that each profile's login was. Another one is never
-    /// shown unasked.
-    pub accounts: std::collections::BTreeMap<String, String>,
 }
 
 impl Logins {
@@ -81,127 +81,58 @@ impl Logins {
 /// Why GitHub couldn't be read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
-    /// `gh` isn't installed.
-    NoGh,
-    /// Nobody is signed in.
+    /// There is no shared account.
     SignedOut,
-    /// A profile with a `gh` of its own, and no login kept in it.
-    NoLogin,
-    /// GitHub no longer takes the token in this variable.
-    BadToken(String),
-    /// The login may not read projects. With the name of the variable that
-    /// holds its token, when it comes from one.
-    NoPermission(Option<String>),
-    /// The same for a login that may read projects, but not change them.
-    ReadOnly(Option<String>),
+    /// The workspace's own account was signed out.
+    Gone,
+    /// The workspace read GitHub with a profile's `gh` login before, and no
+    /// account was chosen for it since.
+    Unchosen,
+    /// GitHub no longer takes the account's token.
+    Expired,
+    /// The account's token may not read projects.
+    NoPermission,
+    /// The same for one that may read projects, but not change them.
+    ReadOnly,
     Other(String),
 }
 
 impl Problem {
     pub fn explain(&self) -> String {
         match self {
-            Problem::NoGh => "GitHub is read with the GitHub CLI (gh), which isn't installed.",
-            Problem::SignedOut => "The GitHub CLI (gh) isn't signed in here.",
-            Problem::NoLogin => {
-                "This profile's GitHub CLI (gh) has no login of its own. Sign in, so that \
-                 GitHub is never read with another account of this computer."
+            Problem::SignedOut => "Sign in to GitHub to see this here.",
+            Problem::Gone => {
+                "This workspace's own GitHub account is signed out. Sign in again, or choose \
+                 another account for it."
             }
-            Problem::BadToken(name) => {
-                return format!(
-                    "GitHub no longer accepts the token in {name}. Replace it with a new one \
-                     (boards need the read:project scope)."
-                );
+            Problem::Unchosen => {
+                "This workspace used the GitHub login of one of its profiles. Choose the \
+                 account it uses from now on, so that it is never read with another one."
             }
-            Problem::NoPermission(None) => {
-                "This GitHub login isn't allowed to read projects yet. Give it the permission in \
-                 a terminal here: it opens GitHub in your browser to confirm."
+            Problem::Expired => "GitHub no longer accepts this sign-in. Sign in again.",
+            Problem::NoPermission => {
+                "This GitHub sign-in isn't allowed to read projects. Sign in again to allow it \
+                 (a token needs the project scope)."
             }
-            Problem::NoPermission(Some(name)) => {
-                return format!(
-                    "The token in {name} isn't allowed to read projects. Give the token the \
-                     read:project scope on GitHub, or replace it with one that has it."
-                );
-            }
-            Problem::ReadOnly(None) => {
-                "This GitHub login may read projects, but not change them. Give it the \
-                 permission in a terminal here: it opens GitHub in your browser to confirm."
-            }
-            Problem::ReadOnly(Some(name)) => {
-                return format!(
-                    "The token in {name} may read projects, but not change them. Give the token \
-                     the project scope on GitHub, or replace it with one that has it."
-                );
+            Problem::ReadOnly => {
+                "This GitHub sign-in may read projects, but not change them. Sign in again to \
+                 allow it (a token needs the project scope)."
             }
             Problem::Other(e) => e,
         }
         .to_string()
     }
 
-    /// The user can put it right in a terminal: worth looking again soon.
+    /// Signing in, or choosing another account, puts it right.
     pub fn fixable(&self) -> bool {
-        matches!(
-            self,
-            Problem::NoGh | Problem::SignedOut | Problem::NoLogin | Problem::NoPermission(None)
-        )
+        !matches!(self, Problem::Other(_))
     }
 }
 
-/// How `gh` is started so that it uses one login and no other.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Access {
-    pub set: Vec<(String, String)>,
-    /// Variables of the app's own that would sign it in as someone else.
-    pub unset: Vec<&'static str>,
-    /// The variable the login comes from, when it is a token in one.
-    pub token: Option<String>,
-}
-
-/// Whose login to read GitHub with.
+/// Which workspace asks: its account is the one GitHub is read with.
 #[derive(Clone)]
 pub struct Source {
     pub workspace: Workspace,
-    /// A profile's id, or empty for this computer's own login.
-    pub profile: String,
-}
-
-impl Source {
-    /// Reads the keychain, so not for the main thread.
-    fn access(&self) -> Result<Access, Problem> {
-        // A token around the app itself, which gh uses before any login.
-        let around = || {
-            ["GH_TOKEN", "GITHUB_TOKEN"]
-                .into_iter()
-                .find(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
-                .map(String::from)
-        };
-        if self.profile.is_empty() {
-            return Ok(Access {
-                token: around(),
-                ..Default::default()
-            });
-        }
-        // (Never this computer's login instead: it may be another client's.)
-        let Some(profile) = self
-            .workspace
-            .environments
-            .iter()
-            .find(|e| e.id == self.profile)
-        else {
-            return Err(Problem::Other(
-                "The profile whose login this used was deleted. Choose another login.".to_string(),
-            ));
-        };
-        match profile.gh(&self.workspace) {
-            Ok(Some(mut access)) => {
-                if access.unset.is_empty() {
-                    access.token = access.token.or_else(around);
-                }
-                Ok(access)
-            }
-            Ok(None) => Err(Problem::NoLogin),
-            Err(e) => Err(Problem::Other(e)),
-        }
-    }
 }
 
 // ---- what GitHub says ----
@@ -1302,19 +1233,50 @@ pub fn ago(when: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     }
 }
 
-// ---- gh itself ----
+// ---- asking GitHub ----
 
+static CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("Thumbi")
+        .timeout(WAIT)
+        .build()
+        .map_err(|e| e.to_string())
+});
+
+fn client() -> Result<&'static reqwest::Client, String> {
+    CLIENT.as_ref().map_err(String::clone)
+}
+
+/// Send a question: the answer's status, and what it says.
+async fn fetch(ask: reqwest::RequestBuilder) -> Result<(u16, String), String> {
+    // (Without the address: a log's has a key in it.)
+    let failed = |e: reqwest::Error| match e.is_timeout() {
+        true => "GitHub didn't answer within a minute.".to_string(),
+        false => format!("GitHub couldn't be reached: {}", e.without_url()),
+    };
+    let mut answer = ask.send().await.map_err(failed)?;
+    let status = answer.status().as_u16();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(failed)? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() >= MOST {
+            return Err("It is too much to show here. Open it on GitHub instead.".to_string());
+        }
+    }
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// GitHub, asked with a workspace's account. (Reads the credential store
+/// and waits for the answers, so not for the main thread.)
 struct Gh {
-    program: PathBuf,
-    access: Access,
+    token: String,
 }
 
 impl Gh {
     fn new(source: &Source) -> Result<Gh, Problem> {
-        let program = crate::acp_registry::which("gh").ok_or(Problem::NoGh)?;
+        let account = account::of(&source.workspace)?;
         Ok(Gh {
-            program,
-            access: source.access()?,
+            token: account::token(&account.id)?,
         })
     }
 
@@ -1339,123 +1301,87 @@ impl Gh {
 
     /// The same, with the variables as they are sent.
     fn ask_raw(&self, query: &str, variables: Value) -> Result<(Value, Option<String>), Problem> {
-        let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
-        // (Named, or gh would ask whichever server its settings put first.)
-        let (ok, out, err) = self.run(
-            &["api", "graphql", "--hostname", HOST, "--input", "-"],
-            &body,
-        )?;
-        read_answer(ok, &out, &err, self.access.token.as_deref())
+        let body = serde_json::json!({ "query": query, "variables": variables });
+        let (status, out) = self.run(reqwest::Method::POST, "graphql", Some(body))?;
+        read_answer(status, &out)
     }
 
     /// Read one of GitHub's addresses (`repos/…`).
     fn get(&self, path: &str) -> Result<Value, Problem> {
-        let (ok, out, err) = self.run(&["api", "--method", "GET", "--hostname", HOST, path], "")?;
-        read_page(ok, &out, &err, self.access.token.as_deref())
+        let (status, out) = self.run(reqwest::Method::GET, path, None)?;
+        read_page(status, &out)
     }
 
     /// Read one of GitHub's addresses that answers with text, not JSON
     /// (a job's log).
     fn get_text(&self, path: &str) -> Result<String, Problem> {
-        let (ok, out, err) = self.run(&["api", "--method", "GET", "--hostname", HOST, path], "")?;
-        match ok {
+        let (status, out) = self.run(reqwest::Method::GET, path, None)?;
+        match fine(status) {
             true => Ok(out),
-            false => Err(read_page(ok, &out, &err, self.access.token.as_deref())
-                .err()
-                .unwrap_or_else(|| failure(ok, &out, &err, None))),
+            false => Err(failure(status, &out)),
         }
     }
 
     /// Change something at one of GitHub's addresses (`POST`, `DELETE`),
     /// with these fields (`name[]` for each of a list).
     fn send(&self, method: &str, path: &str, fields: &[(&str, &str)]) -> Result<Value, Problem> {
-        let mut args = vec!["api", "--method", method, "--hostname", HOST, path];
-        let fields: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        for field in &fields {
-            args.extend(["-f", field.as_str()]);
-        }
-        let (ok, out, err) = self.run(&args, "")?;
+        let method = method
+            .parse()
+            .map_err(|_| Problem::Other(format!("{method} isn't a way to ask GitHub.")))?;
+        let (status, out) = self.run(method, path, body(fields))?;
         // (Some answer with nothing at all.)
-        if ok && out.trim().is_empty() {
+        if fine(status) && out.trim().is_empty() {
             return Ok(Value::Null);
         }
-        read_page(ok, &out, &err, self.access.token.as_deref())
+        read_page(status, &out)
     }
 
-    fn run(&self, args: &[&str], input: &str) -> Result<(bool, String, String), Problem> {
-        let failed = |e: std::io::Error| Problem::Other(format!("gh didn't start: {e}"));
-        let mut command = std::process::Command::new(&self.program);
-        command
-            .args(args)
-            .env("PATH", crate::acp_registry::search_path())
-            .env("GH_PROMPT_DISABLED", "1")
-            .env("GH_NO_UPDATE_NOTIFIER", "1")
-            .env("NO_COLOR", "1");
-        for name in &self.access.unset {
-            command.env_remove(name);
+    fn run(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, String), Problem> {
+        let mut ask = client()
+            .map_err(Problem::Other)?
+            .request(method, format!("{API}/{path}"))
+            .bearer_auth(&self.token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(body) = body {
+            ask = ask.json(&body);
         }
-        command
-            .envs(self.access.set.iter().cloned())
-            // (Colours and a debug log would be in the way of the answer.)
-            .env_remove("GH_HOST")
-            .env_remove("GH_DEBUG")
-            .env_remove("DEBUG")
-            .env_remove("CLICOLOR_FORCE")
-            .env_remove("GH_FORCE_TTY")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn().map_err(failed)?;
-        let (input, stdin) = (input.to_string(), child.stdin.take());
-        std::thread::spawn(move || {
-            // (Dropped here: the end of the question.)
-            if let Some(mut stdin) = stdin {
-                let _ = stdin.write_all(input.as_bytes());
-            }
+        let (tell, told) = std::sync::mpsc::channel();
+        crate::db::runtime().spawn(async move {
+            let _ = tell.send(fetch(ask).await);
         });
-        let out = child.stdout.take().map(collect);
-        let err = child.stderr.take().map(collect);
-        let end = Instant::now() + WAIT;
-        let status = loop {
-            match child.try_wait().map_err(failed)? {
-                Some(status) => break status,
-                None if Instant::now() > end => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Problem::Other(
-                        "GitHub didn't answer within a minute.".to_string(),
-                    ));
-                }
-                None => std::thread::sleep(Duration::from_millis(20)),
-            }
-        };
-        let all = |pipe: Option<std::thread::JoinHandle<String>>| {
-            pipe.and_then(|p| p.join().ok()).unwrap_or_default()
-        };
-        let out = all(out);
-        if out.len() as u64 >= MOST {
-            return Err(Problem::Other(
-                "It is too much to show here. Open it on GitHub instead.".to_string(),
-            ));
-        }
-        Ok((status.success(), out, all(err)))
+        told.recv()
+            .unwrap_or_else(|_| Err("GitHub wasn't asked: Thumbi is closing.".to_string()))
+            .map_err(Problem::Other)
     }
 }
 
-/// Read a pipe to its end on a thread of its own, so `gh` never waits for
-/// room in it.
-fn collect(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut pipe.take(MOST), &mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+fn fine(status: u16) -> bool {
+    (200..300).contains(&status)
+}
+
+/// Fields as GitHub takes them: every `name[]` goes in one list.
+fn body(fields: &[(&str, &str)]) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for (name, value) in fields {
+        match name.strip_suffix("[]") {
+            Some(name) => {
+                let list = out.entry(name).or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(list) = list.as_array_mut() {
+                    list.push(Value::from(*value));
+                }
+            }
+            None => {
+                out.insert(name.to_string(), Value::from(*value));
+            }
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// GitHub refused for want of a permission. (It names the ones the token
@@ -1467,14 +1393,9 @@ fn lacks(message: &str, scope: &str) -> bool {
         .is_some_and(|(wanted, _)| wanted.contains(scope))
 }
 
-/// `gh`'s answer: the data, with why GitHub kept a part of it back, or the
-/// problem.
-fn read_answer(
-    ok: bool,
-    out: &str,
-    err: &str,
-    token: Option<&str>,
-) -> Result<(Value, Option<String>), Problem> {
+/// The answer to a question: the data, with why GitHub kept a part of it
+/// back, or the problem.
+fn read_answer(status: u16, out: &str) -> Result<(Value, Option<String>), Problem> {
     let answer: Value = serde_json::from_str(out).unwrap_or_default();
     let errors: Vec<&Value> = answer["errors"].as_array().into_iter().flatten().collect();
     let message = errors
@@ -1488,14 +1409,14 @@ fn read_answer(
         .filter_map(|e| e["message"].as_str())
         .any(|m| lacks(m, "'project'"))
     {
-        return Err(Problem::ReadOnly(token.map(String::from)));
+        return Err(Problem::ReadOnly);
     }
     if errors
         .iter()
         .filter_map(|e| e["message"].as_str())
         .any(|m| lacks(m, "read:project"))
     {
-        return Err(Problem::NoPermission(token.map(String::from)));
+        return Err(Problem::NoPermission);
     }
     // Something asked for isn't there (its part of the answer is null), or
     // one organisation keeps its part back: the rest still counts.
@@ -1512,50 +1433,28 @@ fn read_answer(
     }
     Err(match message {
         Some(message) => Problem::Other(format!("GitHub says: {message}")),
-        None => failure(ok, out, err, token),
+        None => failure(status, out),
     })
 }
 
 /// The same for an address that was read: what is there, or the problem.
-fn read_page(ok: bool, out: &str, err: &str, token: Option<&str>) -> Result<Value, Problem> {
+fn read_page(status: u16, out: &str) -> Result<Value, Problem> {
     match serde_json::from_str::<Value>(out) {
-        Ok(page) if ok => Ok(page),
-        Ok(page) if page["status"] != "401" && page["message"].is_string() => Err(Problem::Other(
-            format!("GitHub says: {}", text(&page["message"])),
-        )),
-        _ => Err(failure(ok, out, err, token)),
+        Ok(page) if fine(status) => Ok(page),
+        _ => Err(failure(status, out)),
     }
 }
 
-/// Why `gh` has no answer, from what it printed.
-fn failure(ok: bool, out: &str, err: &str, token: Option<&str>) -> Problem {
-    let signed_out = [
-        "gh auth login",
-        "Bad credentials",
-        "HTTP 401",
-        "authentication token",
-    ];
-    if !ok
-        && signed_out
-            .iter()
-            .any(|s| err.contains(s) || out.contains(s))
-    {
-        return match token {
-            Some(name) => Problem::BadToken(name.to_string()),
-            None => Problem::SignedOut,
-        };
+/// Why there is no answer, from what GitHub sent instead.
+fn failure(status: u16, out: &str) -> Problem {
+    if status == 401 {
+        return Problem::Expired;
     }
-    // (After the error come its hints on using gh, for scripts.)
-    let said: Vec<&str> = err
-        .lines()
-        .map(str::trim)
-        .take_while(|l| !l.starts_with("hint:"))
-        .filter(|l| !l.is_empty())
-        .take(3)
-        .collect();
-    Problem::Other(match said.is_empty() {
-        true => "GitHub's answer couldn't be read.".to_string(),
-        false => said.join(" "),
+    let said = serde_json::from_str::<Value>(out).unwrap_or_default();
+    Problem::Other(match text(&said["message"]) {
+        said if !said.is_empty() => format!("GitHub says: {said}"),
+        _ if fine(status) => "GitHub's answer couldn't be read.".to_string(),
+        _ => format!("GitHub couldn't answer (HTTP {status}). Try again in a moment."),
     })
 }
 
@@ -1798,19 +1697,15 @@ mod tests {
                  token has only been granted the: ['{has}'] scopes.")}]})
             .to_string()
         };
-        let read = |out: &str, err: &str, token| read_answer(false, out, err, token).unwrap_err();
+        let read = |status, out: &str| read_answer(status, out).unwrap_err();
         assert_eq!(
-            read(&refused("read:project", "repo"), "", None),
-            Problem::NoPermission(None)
-        );
-        assert_eq!(
-            read(&refused("read:project", "repo"), "", Some("GH_TOKEN")),
-            Problem::NoPermission(Some("GH_TOKEN".into()))
+            read(200, &refused("read:project", "repo")),
+            Problem::NoPermission
         );
         // It may read, but not change.
         assert_eq!(
-            read(&refused("project", "read:project"), "", None),
-            Problem::ReadOnly(None)
+            read(200, &refused("project", "read:project")),
+            Problem::ReadOnly
         );
         // A change is refused for both, where the login has neither.
         let both = json!({"errors": [
@@ -1818,28 +1713,19 @@ mod tests {
                 but your token has only been granted the: ['repo'] scopes."},
             {"message": "The 'x' field requires one of the following scopes: ['project'], \
                 but your token has only been granted the: ['repo'] scopes."}]});
-        assert_eq!(read(&both.to_string(), "", None), Problem::ReadOnly(None));
+        assert_eq!(read(200, &both.to_string()), Problem::ReadOnly);
         // It has read:project; what it wants is something else.
         assert!(matches!(
-            read(&refused("read:org", "read:project"), "", None),
+            read(200, &refused("read:org", "read:project")),
             Problem::Other(e) if lacks(&e, "read:org")
         ));
-        let signed_out = "To get started with GitHub CLI, please run:  gh auth login";
-        assert_eq!(read("", signed_out, None), Problem::SignedOut);
         let bad = r#"{"message":"Bad credentials","status":"401"}"#;
+        assert_eq!(read(401, bad), Problem::Expired);
         assert_eq!(
-            read(bad, "gh: Bad credentials (HTTP 401)", None),
-            Problem::SignedOut
+            read(403, r#"{"message":"API rate limit exceeded"}"#),
+            Problem::Other("GitHub says: API rate limit exceeded".into())
         );
-        // Signing in wouldn't help: gh uses the variable's token first.
-        assert_eq!(
-            read(bad, "gh: Bad credentials (HTTP 401)", Some("GH_TOKEN")),
-            Problem::BadToken("GH_TOKEN".into())
-        );
-        assert_eq!(
-            read("", "error connecting to api.github.com", None),
-            Problem::Other("error connecting to api.github.com".into())
-        );
+        assert!(matches!(read(502, "<html>"), Problem::Other(e) if e.contains("502")));
     }
 
     #[test]
@@ -1892,30 +1778,67 @@ mod tests {
 
     #[test]
     fn reads_an_address_or_says_why_not() {
-        assert_eq!(read_page(true, "[1]", "", None), Ok(json!([1])));
+        assert_eq!(read_page(200, "[1]"), Ok(json!([1])));
         let gone = r#"{"message":"Not Found","status":"404"}"#;
         assert_eq!(
-            read_page(false, gone, "gh: Not Found (HTTP 404)", None),
+            read_page(404, gone),
             Err(Problem::Other("GitHub says: Not Found".into()))
         );
         let bad = r#"{"message":"Bad credentials","status":"401"}"#;
+        assert_eq!(read_page(401, bad), Err(Problem::Expired));
         assert_eq!(
-            read_page(
-                false,
-                bad,
-                "gh: Bad credentials (HTTP 401)",
-                Some("GH_TOKEN")
-            ),
-            Err(Problem::BadToken("GH_TOKEN".into()))
-        );
-        // The hints gh prints for scripts aren't the reason.
-        assert_eq!(
-            read_page(false, "", "error connecting\nhint: do this", None),
-            Err(Problem::Other("error connecting".into()))
-        );
-        assert_eq!(
-            read_page(true, "", "hint: do this", None),
+            read_page(200, ""),
             Err(Problem::Other("GitHub's answer couldn't be read.".into()))
+        );
+    }
+
+    /// A job's log is kept elsewhere: GitHub sends us there, and that place
+    /// has no business with the account's token.
+    #[test]
+    fn the_token_stays_with_github_when_it_sends_us_on() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        // (What was asked, once `answer` was given to it.)
+        let serve = |at: TcpListener, answer: String| {
+            std::thread::spawn(move || {
+                let (mut to, _) = at.accept().unwrap();
+                let (mut asked, mut part) = (Vec::new(), [0; 1024]);
+                while !asked.ends_with(b"\r\n\r\n") {
+                    let n = to.read(&mut part).unwrap();
+                    assert!(n > 0);
+                    asked.extend_from_slice(&part[..n]);
+                }
+                to.write_all(answer.as_bytes()).unwrap();
+                String::from_utf8_lossy(&asked).to_lowercase()
+            })
+        };
+        let github = TcpListener::bind("127.0.0.1:0").unwrap();
+        let store = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (first, second) = (github.local_addr().unwrap(), store.local_addr().unwrap());
+        let github = serve(
+            github,
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{second}/log\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        let store = serve(
+            store,
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nlog".into(),
+        );
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let ask = client.get(format!("http://{first}/")).bearer_auth("secret");
+        let said = crate::db::runtime().block_on(fetch(ask));
+        assert_eq!(said, Ok((200, "log".to_string())));
+        assert!(github.join().unwrap().contains("bearer secret"));
+        assert!(!store.join().unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn fields_are_sent_as_text_and_lists() {
+        assert_eq!(body(&[]), None);
+        assert_eq!(
+            body(&[("title", "1"), ("labels[]", "a"), ("labels[]", "b")]),
+            Some(json!({"title": "1", "labels": ["a", "b"]}))
         );
     }
 
@@ -1923,7 +1846,7 @@ mod tests {
     fn one_organisation_keeping_out_leaves_the_rest() {
         let out = json!({"data": {"viewer": {"login": "me"}},
             "errors": [{"type": "FORBIDDEN", "message": "SAML"}]});
-        let (data, note) = read_answer(false, &out.to_string(), "gh: SAML", None).unwrap();
+        let (data, note) = read_answer(200, &out.to_string()).unwrap();
         assert_eq!(data["viewer"]["login"], "me");
         assert_eq!(note.as_deref(), Some("SAML"));
         assert_eq!(
@@ -1933,7 +1856,7 @@ mod tests {
         // Not there at all: our own words say it better.
         let out = json!({"data": {"repositoryOwner": null},
             "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]});
-        let (_, note) = read_answer(false, &out.to_string(), "", None).unwrap();
+        let (_, note) = read_answer(200, &out.to_string()).unwrap();
         assert_eq!(note, None);
     }
 

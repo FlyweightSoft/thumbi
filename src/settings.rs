@@ -644,7 +644,7 @@ pub fn toggle_group_collapsed(cx: &mut App, name: &str) {
 // ---------------------------------------------------------------------------
 
 #[derive(Default)]
-struct OpenSettings(Option<AnyWindowHandle>);
+struct OpenSettings(Option<(AnyWindowHandle, WeakEntity<SettingsState>)>);
 impl Global for OpenSettings {}
 
 type FontSelect = Entity<SelectState>;
@@ -662,13 +662,26 @@ pub struct SettingsWindow {
 impl SettingsWindow {
     /// Open (or focus) the settings window.
     pub fn open(cx: &mut App) {
-        if let Some(handle) = cx.default_global::<OpenSettings>().0
+        Self::show(None, cx);
+    }
+
+    /// The same, at one of its pages.
+    pub fn open_at(page: &'static str, cx: &mut App) {
+        Self::show(Some(page), cx);
+    }
+
+    fn show(page: Option<&'static str>, cx: &mut App) {
+        if let Some((handle, pages)) = cx.default_global::<OpenSettings>().0.clone()
             && cx
                 .update_window(handle, |_, window, _| window.activate_window())
                 .is_ok()
         {
+            if let Some(page) = page {
+                let _ = pages.update(cx, |pages, cx| pages.show(page, cx));
+            }
             return;
         }
+        let mut opened = None;
         let bounds = Bounds::centered(None, size(px(860.), px(600.)), cx);
         let result = cx.open_window(
             WindowOptions {
@@ -680,6 +693,11 @@ impl SettingsWindow {
             },
             |window, cx| {
                 let view = cx.new(|cx| SettingsWindow::new(window, cx));
+                let pages = view.read(cx).pages.clone();
+                if let Some(page) = page {
+                    pages.update(cx, |pages, cx| pages.show(page, cx));
+                }
+                opened = Some(pages.downgrade());
                 view.read(cx).focus.clone().focus(window, cx);
                 // Follow the system's light / dark with only this window
                 // open, as the main window does.
@@ -698,7 +716,7 @@ impl SettingsWindow {
             },
         );
         match result {
-            Ok(handle) => cx.set_global(OpenSettings(Some(handle.into()))),
+            Ok(handle) => cx.set_global(OpenSettings(opened.map(|pages| (handle.into(), pages)))),
             Err(e) => log::warn!("settings window failed to open: {e}"),
         }
     }
@@ -941,6 +959,115 @@ impl SettingsWindow {
         });
         Item::new("Custom Themes", custom)
             .about("JSON file, themes folder")
+            .wide()
+    }
+
+    /// The GitHub accounts signed in, and which one is shared.
+    fn github_accounts() -> Item {
+        use crate::github::account;
+        use crate::github_sign_in::{self, SignInWindow};
+        use crate::theme::TextCaption as _;
+        use crate::ui::button::Button;
+        use gpui::prelude::FluentBuilder as _;
+        let accounts = Control::drawn(move |_, cx| {
+            let t = cx.theme();
+            let (muted, border) = (t.muted_foreground, t.border);
+            let shared = account::shared().map(|a| a.id);
+            let all = account::all();
+            let none = all.is_empty();
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(none, |d| {
+                    d.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Nobody is signed in."),
+                    )
+                })
+                .children(all.into_iter().enumerate().map(|(ix, a)| {
+                    let is_shared = shared.as_ref() == Some(&a.id);
+                    let (share, out, page) =
+                        (a.id.clone(), a.clone(), account::permissions_page(&a));
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().text_sm().child(a.login.clone()))
+                                .child(div().text_caption().text_color(muted).child(
+                                    match is_shared {
+                                        true => "Shared: every workspace without its own account",
+                                        false => "Only the workspaces that chose it",
+                                    },
+                                )),
+                        )
+                        .when(!is_shared, |d| {
+                            d.child(
+                                Button::new(("github-share", ix))
+                                    .small()
+                                    .label("Make Shared")
+                                    .on_click(move |_, window, cx| {
+                                        if let Err(why) = account::share(&share) {
+                                            say_why(why, window, cx);
+                                        }
+                                        github_sign_in::changed(cx);
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new(("github-permissions", ix))
+                                .small()
+                                .label("Permissions")
+                                .tooltip(
+                                    "On GitHub: what Thumbi may do, in which organisations, and \
+                                     how to take it back",
+                                )
+                                .on_click(move |_, _, cx| cx.open_url(&page)),
+                        )
+                        .child(
+                            Button::new(("github-sign-out", ix))
+                                .small()
+                                .label("Sign Out…")
+                                .on_click(move |_, window, cx| sign_out(&out, window, cx)),
+                        )
+                }))
+                .child(
+                    div().flex().child(
+                        Button::new("github-add")
+                            .small()
+                            .when(none, |b| b.primary())
+                            .label(match shared.is_some() {
+                                true => "Add Account…",
+                                false => "Sign In the Shared Account…",
+                            })
+                            .on_click(move |_, _, cx| match shared.is_some() {
+                                true => SignInWindow::open(
+                                    "One more account, for the workspaces that choose it.".into(),
+                                    false,
+                                    std::rc::Rc::new(|_, _| {}),
+                                    cx,
+                                ),
+                                false => SignInWindow::open_shared(|_| {}, cx),
+                            }),
+                    ),
+                )
+        });
+        Item::new("Accounts", accounts)
+            .about("sign in, sign out, shared account, token")
             .wide()
     }
 
@@ -1199,6 +1326,12 @@ impl SettingsWindow {
             .group(grouping)
             .group(workspaces),
             Page::new(
+                "GitHub",
+                IconName::GitPullRequest,
+                "The shared account, and any that a workspace uses in its place.",
+            )
+            .group(Group::new("Accounts").item(Self::github_accounts())),
+            Page::new(
                 "SQL Editor",
                 IconName::SquareTerminal,
                 "How the query editor looks and how it types for you.",
@@ -1219,6 +1352,44 @@ impl SettingsWindow {
             .group(confirm),
         ]
     }
+}
+
+fn say_why(why: String, window: &mut Window, cx: &mut App) {
+    let answers = [PromptButton::ok("OK")];
+    drop(window.prompt(PromptLevel::Warning, &why, None, &answers, cx));
+}
+
+/// Ask, then sign a GitHub account out of this computer.
+fn sign_out(account: &crate::github::account::Account, window: &mut Window, cx: &mut App) {
+    let id = account.id.clone();
+    let sure = crate::dialog_keys::confirm(
+        window,
+        PromptLevel::Warning,
+        &format!("Sign {} out of Thumbi?", account.login),
+        Some(
+            "Workspaces that use this account stop showing GitHub until you sign in again. To take \
+             back what Thumbi may do, use Permissions first.",
+        ),
+        "Sign Out",
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if !sure.await {
+                return;
+            }
+            let gone = cx
+                .background_executor()
+                .spawn(async move { crate::github::account::forget(&id) })
+                .await;
+            let _ = cx.update(|window, cx| {
+                if let Err(why) = gone {
+                    say_why(why, window, cx);
+                }
+                crate::github_sign_in::changed(cx);
+            });
+        })
+        .detach();
 }
 
 fn names(names: impl Iterator<Item = &'static str>) -> Vec<(SharedString, SharedString)> {

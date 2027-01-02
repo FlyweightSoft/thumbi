@@ -13,7 +13,7 @@ use crate::ui::input::Copy;
 use crate::ui::input::InputEvent;
 use crate::ui::spinner::Spinner;
 
-use super::board_view::{cure, face, markdown, own_gh, pill, state_look};
+use super::board_view::{face, markdown, pill, state_look};
 use crate::github::review::{self as said_back, Event};
 use crate::ui::input::InputState;
 use write::Writing;
@@ -117,17 +117,12 @@ pub(super) struct ReviewPage {
     /// It was opened by its link, so there is a form to go back to.
     asked_for: bool,
     place: Option<Place>,
-    /// Whose login reads it (a profile's id, or empty for this
-    /// computer's). `None`: not chosen, and then nothing is read.
-    profile: Option<String>,
     /// Counts the readings asked for: only the last one's answer is taken.
     turn: u64,
     loading: bool,
     asked: Instant,
     read_at: Option<chrono::DateTime<chrono::Local>>,
     problem: Option<Problem>,
-    /// The login answers as this account, and was another one.
-    stranger: Option<String>,
     pull: Option<Arc<Pull>>,
     files: Option<Arc<Files>>,
     /// A newer version, kept until asked for: what is being read doesn't
@@ -569,30 +564,14 @@ impl ThumbiApp {
         self.workspaces.iter().find(|w| w.id == page.workspace)
     }
 
-    /// Review a pull request of the board, with the board's login.
-    pub(super) fn review_card(
+    /// Review a pull request, with the workspace's account.
+    pub(super) fn review_pull(
         &mut self,
         place: Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
-            return;
-        };
-        let profile = w.board.as_ref().map(|b| b.profile.clone());
-        self.review_with(place, profile, window, cx);
-    }
-
-    /// Review a pull request with this login (a profile's id, or empty for
-    /// this computer's).
-    pub(super) fn review_with(
-        &mut self,
-        place: Place,
-        profile: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_review(profile, window, cx);
+        self.open_review(window, cx);
         if let Some(page) = &mut self.review {
             page.place = Some(place);
             page.asked_for = false;
@@ -603,24 +582,13 @@ impl ThumbiApp {
 
     /// Ask which pull request to open.
     pub(super) fn ask_for_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
-            return;
-        };
-        // (The board's login was chosen for this workspace too.)
-        let login = w.github.profile.clone();
-        let profile = login.or_else(|| w.board.as_ref().map(|b| b.profile.clone()));
-        self.open_review(profile, window, cx);
+        self.open_review(window, cx);
         if let Some(page) = &self.review {
             page.link.update(cx, |s, cx| s.focus(window, cx));
         }
     }
 
-    fn open_review(
-        &mut self,
-        profile: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(w) = self.collection_ix().map(|ix| &self.workspaces[ix]) else {
             return;
         };
@@ -675,13 +643,11 @@ impl ThumbiApp {
             complaint: None,
             asked_for: true,
             place: None,
-            profile,
             turn: 0,
             loading: false,
             asked: Instant::now(),
             read_at: None,
             problem: None,
-            stranger: None,
             pull: None,
             files: None,
             newer: None,
@@ -741,8 +707,7 @@ impl ThumbiApp {
         let Some(page) = self.review.as_ref().filter(|_| in_front) else {
             return;
         };
-        let soon = page.problem.as_ref().is_some_and(Problem::fixable);
-        if page.stranger.is_none() && (soon || page.asked.elapsed() >= STALE) {
+        if page.asked.elapsed() >= STALE {
             self.load_review(false, cx);
         }
     }
@@ -760,11 +725,6 @@ impl ThumbiApp {
             cx.notify();
             return;
         };
-        if page.profile.is_none() {
-            page.complaint = Some("Choose whose GitHub login to read it with.");
-            cx.notify();
-            return;
-        }
         page.complaint = None;
         page.place = Some(place);
         page.focus.focus(window, cx);
@@ -782,16 +742,14 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.loading) else {
             return;
         };
-        let (Some(place), Some(profile)) = (page.place.clone(), page.profile.clone()) else {
+        let Some(place) = page.place.clone() else {
             return;
         };
-        // The account this login was, when it was read with before.
-        let account = workspace.github.accounts.get(&profile).cloned();
         page.loading = true;
         page.asked = Instant::now();
         page.turn += 1;
         let (id, turn) = (page.id.clone(), page.turn);
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             for _ in 0..TRIES {
@@ -800,9 +758,8 @@ impl ThumbiApp {
                     .background_executor()
                     .spawn(async move { pull::pull(&from, &at) })
                     .await;
-                let known = account.clone();
                 let go_on = weak.update(cx, |this: &mut ThumbiApp, cx| {
-                    this.take_review(&id, turn, read, known, all, cx)
+                    this.take_review(&id, turn, read, all, cx)
                 });
                 let Ok(Some(pull)) = go_on else {
                     return;
@@ -874,7 +831,6 @@ impl ThumbiApp {
         id: &str,
         turn: u64,
         read: Result<Pull, Problem>,
-        known: Option<String>,
         all: bool,
         cx: &mut Context<Self>,
     ) -> Option<Arc<Pull>> {
@@ -888,15 +844,6 @@ impl ThumbiApp {
                 return None;
             }
         };
-        if known.as_ref().is_some_and(|known| *known != pull.login) {
-            // Someone else signed in: nothing that they see shows before
-            // the user says so.
-            page.loading = false;
-            page.problem = None;
-            page.stranger = Some(pull.login.clone());
-            return None;
-        }
-        page.stranger = None;
         let changed = page.pull.as_ref().is_some_and(|shown| moved(shown, &pull));
         let files = all || changed || page.files.is_none();
         if !changed {
@@ -912,9 +859,6 @@ impl ThumbiApp {
             // (What was newer was taken back.)
             page.newer = None;
         }
-        let profile = page.profile.clone().unwrap_or_default();
-        let account = pull.login.clone();
-        self.keep_github_login(profile, account, cx);
         files.then_some(pull)
     }
 
@@ -955,15 +899,13 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
             return;
         };
-        let (Some((method, delete)), Some(pull), Some(profile)) =
-            (page.merge, page.pull.clone(), page.profile.clone())
-        else {
+        let (Some((method, delete)), Some(pull)) = (page.merge, page.pull.clone()) else {
             return;
         };
         page.merging = true;
         let later = page.merge_later;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
@@ -1189,12 +1131,12 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.merging) else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         page.merging = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
@@ -1227,12 +1169,12 @@ impl ThumbiApp {
         let Some(page) = self.review.as_mut().filter(|p| !p.updating) else {
             return;
         };
-        let (Some(pull), Some(profile)) = (page.pull.clone(), page.profile.clone()) else {
+        let Some(pull) = page.pull.clone() else {
             return;
         };
         page.updating = true;
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let done = cx
@@ -1327,50 +1269,23 @@ impl ThumbiApp {
         .detach();
     }
 
-    /// Remember which account a login is, and the login itself when it was
-    /// chosen for pull requests.
-    fn keep_github_login(&mut self, profile: String, account: String, cx: &mut Context<Self>) {
-        let Some(page) = &self.review else {
-            return;
-        };
-        let (id, chosen) = (page.workspace.clone(), page.asked_for);
-        let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) else {
-            return;
-        };
-        let mut logins = w.github.clone();
-        if chosen {
-            logins.profile = Some(profile.clone());
-        }
-        logins.accounts.insert(profile, account);
-        if w.github == logins {
-            return;
-        }
-        w.github = logins;
-        let earlier = self.collection_notice.take();
-        self.persist_workspaces(cx);
-        if let Some(notice) = std::mem::replace(&mut self.collection_notice, earlier) {
-            self.toast(false, notice);
-        }
-    }
-
-    /// Go on with the account that the login is now.
-    fn accept_account(&mut self, cx: &mut Context<Self>) {
+    /// Another account reads GitHub now. (What the earlier one saw isn't
+    /// this one's to see.)
+    pub(super) fn review_anew(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.review else {
             return;
         };
-        if let (Some(account), Some(profile)) = (page.stranger.take(), page.profile.clone()) {
-            // (What the other account saw isn't this one's to see.)
-            page.pull = None;
-            page.files = None;
-            page.newer = None;
-            page.shown = None;
-            page.whole.clear();
-            page.unfolded.clear();
-            // (What is being read was asked for with the other account known.)
-            page.loading = false;
-            self.keep_github_login(profile, account, cx);
-            self.load_review(true, cx);
-        }
+        page.problem = None;
+        page.pull = None;
+        page.files = None;
+        page.newer = None;
+        page.shown = None;
+        page.whole.clear();
+        page.unfolded.clear();
+        // (What is being read was asked for with the other account.)
+        page.turn += 1;
+        page.loading = false;
+        self.load_review(true, cx);
     }
 
     /// What has the focus when nothing else does.
@@ -1422,24 +1337,13 @@ impl ThumbiApp {
         match &self.review {
             // To the form it was opened from, to open another.
             Some(page) if page.asked_for && page.place.is_some() => {
-                let (text, profile) = (page.link.read(cx).value(), page.profile.clone());
+                let text = page.link.read(cx).value();
                 self.ask_for_pull(window, cx);
                 if let Some(page) = &mut self.review {
-                    page.profile = profile;
                     page.link.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
             }
             _ => self.review = None,
-        }
-    }
-
-    fn cure_review(&mut self, command: String, cx: &mut Context<Self>) {
-        let Some(name) = self.review_workspace().map(|w| w.name.clone()) else {
-            return;
-        };
-        let profile = self.review.as_ref().and_then(|p| p.profile.clone());
-        if let Some(profile) = profile {
-            self.sign_in_to_github(&name, &profile, command, cx);
         }
     }
 
@@ -1554,14 +1458,14 @@ impl ThumbiApp {
             cx.notify();
             return;
         }
-        let (Some(place), Some(profile)) = (page.place.clone(), page.profile.clone()) else {
+        let Some(place) = page.place.clone() else {
             return;
         };
         if !page.reading.insert(path.clone()) {
             return;
         }
         let id = page.id.clone();
-        let source = Source { workspace, profile };
+        let source = Source { workspace };
         cx.notify();
         cx.spawn(async move |weak, cx: &mut AsyncApp| {
             let (at, of) = (place.clone(), file.clone());
@@ -1750,12 +1654,13 @@ impl ThumbiApp {
         };
         let w = &self.workspaces[wix];
         let on_board = self.board.is_some() && !page.asked_for;
-        let body = match (&page.place, &page.stranger, &page.pull) {
-            (None, _, _) => self.review_form(w, page, cx),
-            (_, Some(account), _) => self.review_stranger(w, account, cx),
-            (_, _, Some(pull)) => self.review_body(page, pull, cx),
-            (_, _, None) => match &page.problem {
-                Some(problem) => self.review_problem(w, page, problem, cx).into_any_element(),
+        let body = match (&page.place, &page.pull) {
+            (None, _) => self.review_form(w, page, cx),
+            (_, Some(pull)) => self.review_body(page, pull, cx),
+            (_, None) => match &page.problem {
+                Some(problem) => self
+                    .github_problem(w, problem, |this, cx| this.load_review(true, cx), cx)
+                    .into_any_element(),
                 None => div()
                     .flex_1()
                     .flex()
@@ -1804,89 +1709,10 @@ impl ThumbiApp {
         }
     }
 
-    fn review_problem(
-        &self,
-        w: &Workspace,
-        page: &ReviewPage,
-        problem: &Problem,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let profile = page.profile.as_deref().unwrap_or_default();
-        self.github_problem(
-            problem,
-            cure(problem, own_gh(w, profile), None),
-            |this, cx| this.load_review(true, cx),
-            |this, command, cx| this.cure_review(command, cx),
-            cx,
-        )
-    }
-
-    /// The login became another account.
-    fn review_stranger(&self, w: &Workspace, account: &str, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let profile = self.review.as_ref().and_then(|p| p.profile.as_ref());
-        let before = profile
-            .and_then(|p| w.github.accounts.get(p))
-            .map_or("another account", String::as_str);
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_3()
-            .px(px(24.))
-            .py(px(40.))
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(28.))
-                    .text_color(muted),
-            )
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_size(zrem(13.))
-                    .text_color(muted)
-                    .child(format!(
-                        "{} read GitHub as {before} before, and this login is {account} now. \
-                         Nothing more is shown until you say that this is right.",
-                        w.name
-                    )),
-            )
-            .child(
-                Button::new("review-account")
-                    .small()
-                    .outline()
-                    .label(format!("Use {account}"))
-                    .on_click(cx.listener(|this, _, _, cx| this.accept_account(cx))),
-            )
-            .into_any_element()
-    }
-
-    /// Which pull request, and whose login reads it.
+    /// Which pull request, and the account that reads it.
     fn review_form(&self, w: &Workspace, page: &ReviewPage, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme();
         let (muted, red) = (t.muted_foreground, t.red);
-        let mut logins = vec![(String::new(), "This Computer".to_string())];
-        logins.extend(
-            w.environments
-                .iter()
-                .map(|e| (e.id.clone(), e.name.clone())),
-        );
-        let mut track = crate::ui::segmented(cx);
-        for (ix, (id, name)) in logins.into_iter().enumerate() {
-            let active = page.profile.as_ref() == Some(&id);
-            track = track.child(
-                crate::ui::segment(("review-login", ix), name, active, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(page) = &mut this.review {
-                            page.profile = Some(id.clone());
-                            page.complaint = None;
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
-        }
         let label = |text: &'static str| {
             div()
                 .flex_none()
@@ -1920,14 +1746,8 @@ impl ThumbiApp {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(label("GitHub login of"))
-                            .child(
-                                div()
-                                    .id("review-logins")
-                                    .min_w_0()
-                                    .overflow_x_scroll()
-                                    .child(track),
-                            ),
+                            .child(label("Read with"))
+                            .child(self.account_button("review-account", w, cx)),
                     )
                     .child(
                         div()
@@ -2048,14 +1868,14 @@ impl ThumbiApp {
             (self.board.is_some() && !page.asked_for)
                 .then(|| self.next_pull(place))
                 .flatten()
-                .map(|(next, title, profile)| {
+                .map(|(next, title)| {
                     Button::new("review-next-pull")
                         .toolbar()
                         .outline()
                         .label("Next")
                         .tooltip(format!("Next pull request: #{} {title}", next.number))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.review_with(next.clone(), Some(profile.clone()), window, cx)
+                            this.review_pull(next.clone(), window, cx)
                         }))
                 }),
         )
@@ -2114,17 +1934,15 @@ impl ThumbiApp {
             Tone::Waiting => t.yellow,
             Tone::Over => muted,
         };
-        let w = self.review_workspace();
-        let profile = w.and_then(|w| {
-            let id = page.profile.as_deref()?;
-            let env = w.environments.iter().find(|e| e.id == id);
-            Some(env.map_or("this computer", |e| e.name.as_str()).to_string())
-        });
+        let shared = (self.review_workspace()).is_some_and(|w| w.github.account.is_none());
         let facts = [
             format!("{} wants {} in {}", pull.author, pull.branch, pull.base),
             count(pull.commits as usize, "commit"),
             github::ago(&pull.created, chrono::Utc::now()),
-            format!("as {} ({})", pull.login, profile.unwrap_or_default()),
+            match shared {
+                true => format!("as {} (shared)", pull.login),
+                false => format!("as {}", pull.login),
+            },
         ];
         let mut head = div()
             .flex_none()
@@ -2740,14 +2558,6 @@ impl ThumbiApp {
         if unmarked {
             body = body.child(note(
                 "Whole file: changes not marked, as GitHub left them out.".into(),
-                muted,
-            ));
-        }
-        if !whole && file.lines.as_ref().is_some_and(|l| patch::rewritten(l)) {
-            body = body.child(note(
-                "The GitHub CLI writes codes like \\u001b as \\^[ here. Whole File shows the new \
-                 lines as they are."
-                    .into(),
                 muted,
             ));
         }
