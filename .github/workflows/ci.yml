@@ -139,7 +139,7 @@ jobs:
       # read it run on the other two.
       - name: Test (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
-        run: cargo test --locked -- --skip db::tests::
+        run: cargo test --locked -- --skip db::tests
 
   # The one check that the ruleset of main requires.
   gate:
