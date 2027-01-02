@@ -462,6 +462,8 @@ contexts:
     /// THUMBI_TEST_KUBE_CA=<CA PEM file>, THUMBI_TEST_KUBE_TOKEN=<a token>.
     /// Signs in through a sign-in tool (a script printing the token), from
     /// a kubeconfig file a saved profile reads each time.
+    // (The sign-in tool it makes is a shell script.)
+    #[cfg(unix)]
     #[test]
     fn signs_in_with_a_tool_from_a_linked_file() {
         let (Ok(server), Ok(token)) = (

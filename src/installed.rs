@@ -19,9 +19,11 @@ use std::time::{Duration, Instant, SystemTime};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PathFrom {
     /// The login shell printed it (the shell's name).
+    #[cfg_attr(not(unix), allow(dead_code))]
     Shell(String),
     /// The shell didn't answer (why): the app's own PATH and the places
     /// tools usually live.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Guess(String),
     /// No login shell to ask on this system: the app's own PATH.
     App,
@@ -596,7 +598,9 @@ pub fn scan() -> Scan {
     scan
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 const START: &str = "__THUMBI_PATH_START__";
+#[cfg_attr(not(unix), allow(dead_code))]
 const END: &str = "__THUMBI_PATH_END__";
 
 /// The PATH a terminal gets, and where it came from.
@@ -762,6 +766,7 @@ fn ask_shell(
 }
 
 /// The PATH line between the markers.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn between_markers(out: &str) -> Option<String> {
     let after = out.split_once(START)?.1;
     let body = after.split_once(END)?.0;
