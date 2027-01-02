@@ -66,6 +66,8 @@ pub use guard::{quit_guarded, restart_to_update_guarded};
 mod home_view;
 #[path = "app_installed.rs"]
 mod installed_view;
+#[path = "app_launcher.rs"]
+mod launcher_view;
 #[path = "app_migrate.rs"]
 pub mod migrate_sheet;
 #[path = "app_nav.rs"]
@@ -3924,10 +3926,10 @@ impl ThumbiApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .font_family(crate::settings::ui_font())
                                     .text_color(fg)
-                                    // On its workspace's page just its name;
+                                    // Listed under its workspace, just its name;
                                     // in the connection manager, with whose
                                     // it is.
-                                    .child(if scope == "ws-conn" {
+                                    .child(if matches!(scope, "ws-conn" | "pane-conn") {
                                         conn.name.clone()
                                     } else {
                                         crate::workspaces::qualified_name(&self.workspaces, conn)

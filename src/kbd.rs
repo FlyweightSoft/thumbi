@@ -24,6 +24,11 @@ pub fn caps_sized(keys: &str, size: Pixels) -> AnyElement {
     caps_styled(keys, None, size)
 }
 
+/// [`caps`] on a surface of a color of its own, drawn in `color`.
+pub fn caps_colored(keys: &str, color: Hsla) -> AnyElement {
+    caps_styled(keys, Some(color), px(11.))
+}
+
 /// Caps drawn in `color` (label + a faint border of it), for caps inside a
 /// sentence of that color.
 fn caps_styled(keys: &str, color: Option<Hsla>, size: Pixels) -> AnyElement {
