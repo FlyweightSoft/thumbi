@@ -131,7 +131,14 @@ And it's built the way developers like their tools:
 
 <img src="docs/screenshots/welcome.png" alt="Welcome screen with workspaces" width="100%">
 
-The home page shows your workspaces, the one you used last first; <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd> open the latest five. Each card also names the connection you had open last, and a click on it goes straight there. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
+The home page comes in four layouts, chosen in **Settings ▸ Interface ▸ Launcher Layout**:
+
+- **Two Panes** (the default): your workspaces on the left; the chosen one on the right, with its connections, terminal, code, reviews and board.
+- **Recent**: the three connections you used last, then your workspaces.
+- **Cards**: a card for each workspace, with connections that open in one click.
+- **Search**: one large search box with what you used last under it, all from the keyboard.
+
+In each, <kbd>⌘</kbd><kbd>1</kbd>–<kbd>⌘</kbd><kbd>5</kbd> open the first five workspaces. Start typing to find any connection or workspace, and press Enter to open it. Create a connection, import one from a connection URL or a Docker Compose file, or start a local database server with one click.
 
 Connections, Local Services and Installed Tools open in windows of their own. Keep them beside your work or on a second screen; a connection you pick there opens in the main window they were opened from, which asks first if unsaved work would go.
 

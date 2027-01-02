@@ -126,6 +126,8 @@ pub struct Prefs {
     /// Accent (primary) color name, see [`ACCENTS`]; "Theme" = the theme's own.
     pub accent: String,
     // ---- sidebar ----
+    /// How the home page is laid out: see [`LAUNCHERS`].
+    pub launcher: String,
     /// What the left sidebar lists: see [`SIDEBAR_LAYOUTS`].
     pub sidebar_layout: String,
     /// Connection groups folded in the "Connections tree" sidebar.
@@ -170,6 +172,26 @@ pub const FILTER_DEFAULT_COLUMNS: [&str; 3] = ["First column", "Primary key", "R
 pub const TABLE_SORTS: [&str; 3] = ["Primary key ascending", "Primary key descending", "None"];
 /// Sidebar layouts: the connected database's objects only, or every saved
 /// connection (grouped) with the connected one's objects nested under it.
+pub const LAUNCHERS: [&str; 4] = ["Two Panes", "Recent", "Cards", "Search"];
+
+/// One of [`LAUNCHERS`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Launcher {
+    Panes,
+    Recent,
+    Cards,
+    Search,
+}
+
+pub fn launcher() -> Launcher {
+    with(|p| match p.launcher.as_str() {
+        "Recent" => Launcher::Recent,
+        "Cards" => Launcher::Cards,
+        "Search" => Launcher::Search,
+        _ => Launcher::Panes,
+    })
+}
+
 pub const SIDEBAR_LAYOUTS: [&str; 2] = ["Objects", "Connections tree"];
 
 /// Editors for a workspace's code links; "Automatic" takes whichever is
@@ -221,6 +243,7 @@ impl Default for Prefs {
             confirm_destructive: true,
             confirm_save: false,
             accent: "Theme".to_string(),
+            launcher: LAUNCHERS[0].into(),
             sidebar_layout: SIDEBAR_LAYOUTS[0].into(),
             sidebar_collapsed_groups: Vec::new(),
             sidebar_group_by_prefix: true,
@@ -294,6 +317,9 @@ impl Prefs {
         }
         if !DEFAULT_EDITORS.contains(&self.default_editor.as_str()) {
             self.default_editor = d.default_editor.clone();
+        }
+        if !LAUNCHERS.contains(&self.launcher.as_str()) {
+            self.launcher = d.launcher.clone();
         }
         if !SIDEBAR_LAYOUTS.contains(&self.sidebar_layout.as_str()) {
             self.sidebar_layout = d.sidebar_layout.clone();
@@ -373,6 +399,17 @@ mod tests {
         assert_eq!(prefs.clone().sanitized().gpu_device, "2520");
         prefs.gpu_device = "not-a-device".into();
         assert!(prefs.sanitized().gpu_device.is_empty());
+    }
+
+    #[test]
+    fn launcher_defaults_to_two_panes_and_rejects_unknown() {
+        // A file from before there was a choice.
+        let p: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(p.sanitized().launcher, "Two Panes");
+        let p: Prefs = serde_json::from_str(r#"{"launcher": "Carousel"}"#).unwrap();
+        assert_eq!(p.sanitized().launcher, "Two Panes");
+        let p: Prefs = serde_json::from_str(r#"{"launcher": "Cards"}"#).unwrap();
+        assert_eq!(p.sanitized().launcher, "Cards");
     }
 
     #[test]
@@ -1195,6 +1232,19 @@ impl SettingsWindow {
                 |p| p.editor_font_size,
                 |p, v| p.editor_font_size = v,
             ));
+        let home = Group::new("Launcher").item(
+            choice(
+                "Launcher Layout",
+                names(LAUNCHERS.iter().copied()),
+                |p| &p.launcher,
+                |p, v| p.launcher = v,
+            )
+            .about(
+                "The page Thumbi opens with. Two Panes shows one workspace beside the list, \
+                 Recent starts with the connections used last, Cards lists every workspace's \
+                 connections, and Search is for the keyboard.",
+            ),
+        );
         let layout = Group::new("Layout").item(
             choice(
                 "Sidebar Layout",
@@ -1320,8 +1370,9 @@ impl SettingsWindow {
             Page::new(
                 "Interface",
                 IconName::PanelLeft,
-                "How the sidebar lists your databases, and which editor opens code.",
+                "The launcher, how the sidebar lists your databases, and which editor opens code.",
             )
+            .group(home)
             .group(layout)
             .group(grouping)
             .group(workspaces),
